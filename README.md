@@ -13,7 +13,7 @@
 | 🧩 Extensible game hub | `GameModule` plugin architecture — a new game plugs in by filling fixed slots |
 
 > The actual product code lives only in **`apps/oneshot/`**.
-> Development rules and the **new-game recipe** are in [`CLAUDE.md`](./CLAUDE.md). Read it first before adding a game.
+> Development rules and the **new-game recipe** are in [`AGENTS.md`](./AGENTS.md). Read it first before adding a game.
 
 ---
 
@@ -76,7 +76,7 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
 
 - Routing, lobby, seating, reconnect, themes, and i18n are **already provided by the hub**. A game only implements its rules (server) and its screen (client).
 - A single catalog field — `status: "coming_soon" | "available"` — controls visibility. Register a game early, flip the value to ship.
-- The traps are documented too: kick/disconnect robustness (the game must not stall when the actor of a waiting phase gets kicked), quorums counted against connected players, and more — all in [`CLAUDE.md`](./CLAUDE.md) §4 as a **complete recipe + checklist**. A game isn't done until its bot tests pass (full 2–10 player playthroughs + kick/reconnect edges).
+- The traps are documented too: kick/disconnect robustness (the game must not stall when the actor of a waiting phase gets kicked), quorums counted against connected players, and more — all in [`AGENTS.md`](./AGENTS.md) §4 as a **complete recipe + checklist**. A game isn't done until its bot tests pass (full 2–10 player playthroughs + kick/reconnect edges).
 
 ---
 
@@ -146,7 +146,7 @@ corepack pnpm test:e2e                        # Playwright user journeys (option
 
 ## ✅ QA Philosophy — Screens, Journeys, Gestures
 
-The definition of done has three layers (full checklists: CLAUDE.md §5 · §6 · §7):
+The definition of done has three layers (full checklists: AGENTS.md §5 · §6 · §7):
 
 1. **Per screen** — all **2 themes × 2 languages = 4 combinations** work, plus the `/_states` page and mobile widths (top bar collapses, 44px touch targets, no horizontal overflow). "Works" includes **feature parity**: both themes expose the same controls and information, and nothing that looks selectable is inert.
 2. **Per journey** — catching the bugs that hide *between* screens: the right first screen per entry path (direct URL / invite link `/r/CODE` / QR / bad code), Enter pressing the button the user *meant*, the address bar always matching the room you're actually seated in, copy buttons copying exactly what their label says, and refresh/back/kick landing on a sensible screen.
@@ -240,7 +240,7 @@ apps/oneshot/
   ops/      Dockerfile, docker-compose.yml
 ```
 
-Detailed area map, theme/i18n rules, and the **new-game recipe** live in [`CLAUDE.md`](./CLAUDE.md).
+Detailed area map, theme/i18n rules, and the **new-game recipe** live in [`AGENTS.md`](./AGENTS.md).
 
 ---
 

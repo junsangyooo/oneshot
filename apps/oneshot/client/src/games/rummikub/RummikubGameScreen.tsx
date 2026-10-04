@@ -828,7 +828,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
       </div>
 
       {/* why you can (or can't) end the turn — the button alone never explains
-          itself, so the coach line is always on screen (CLAUDE.md §7-5) */}
+          itself, so the coach line is always on screen (AGENTS.md §7-5) */}
       <p className={`rk-coach ${lockHint ? "is-warn" : ""}`} role="status">
         {lockHint
           ? t("rummikub.lockedBoard")

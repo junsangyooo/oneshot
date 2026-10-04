@@ -147,7 +147,7 @@ export const SettingsModal = ({
   onSaveNickname?: (nickname: string) => void;
   // Slot for screen-specific actions (e.g. a game's "end game vote"). Rendered
   // at the top of the body so leaving a game is where players look for it,
-  // instead of every game inventing its own modal (CLAUDE.md §3-8).
+  // instead of every game inventing its own modal (AGENTS.md §3-8).
   extra?: ReactNode;
 }) => {
   const t = useT();

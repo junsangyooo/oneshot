@@ -12,7 +12,7 @@ import { create } from "zustand";
 //     touch takes us fullscreen.
 //  2. iOS Safari on iPhone has no element fullscreen API at all. `supported`
 //     is false there and callers hide the control instead of offering a dead
-//     button (CLAUDE.md §3-12).
+//     button (AGENTS.md §3-12).
 
 const doc = (): Document | null => (typeof document === "undefined" ? null : document);
 

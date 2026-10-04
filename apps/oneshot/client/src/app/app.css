@@ -1043,14 +1043,14 @@ button { font: inherit; }
 /* Tile faces are theme-INDEPENDENT game content (like card suits): the iconic
    cream tile + red/blue/orange/black numbers stay identical in cyber & cozy.
    Everything else (board frame, rail, buttons, timers) uses design tokens so it
-   themes normally. See CLAUDE.md §3-7 — the game sits ON TOP of the theme. */
+   themes normally. See AGENTS.md §3-7 — the game sits ON TOP of the theme. */
 .scr--rummikub {
   position: relative;
   height: 100svh;
   overflow: hidden;
   /* The FIELD is the screen. Rail, tools, hand and buttons all float on top of
      it; the board reserves matching insets so a tile is never dropped under a
-     floating control (CLAUDE.md §3-13 — looks overlapped, isn't). */
+     floating control (AGENTS.md §3-13 — looks overlapped, isn't). */
   display: block;
   /* tile palette (deliberate literals — game content, not chrome) */
   --tile-face: #f1e7cd;
