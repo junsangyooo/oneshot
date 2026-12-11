@@ -7,7 +7,7 @@ const mkPlayers = (n: number): PublicPlayerState[] =>
     id: `p${i}`,
     nickname: `P${i}`,
     avatarKey: "a",
-    themeId: "cyber",
+    themeId: "arcade",
     seatIndex: i,
     isHost: i === 0,
     connectionStatus: "online" as const,

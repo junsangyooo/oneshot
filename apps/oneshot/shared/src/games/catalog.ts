@@ -1,8 +1,11 @@
 import type { GameCatalogItem } from "../schema/domain";
 import { defaultAlloutOptions } from "./allout";
+import { defaultChessOptions } from "./chess";
 import { defaultDiceOptions } from "./dice";
+import { defaultGomokuOptions } from "./gomoku";
 import { defaultKingGameOptions } from "./kinggame";
 import { defaultRouletteOptions } from "./roulette";
+import { defaultSudokuOptions } from "./sudoku";
 import { defaultUpstageOptions } from "./upstage";
 
 export const gameCatalog: GameCatalogItem[] = [
@@ -85,6 +88,36 @@ export const gameCatalog: GameCatalogItem[] = [
     complexity: 3,
     supportsJoinInProgress: false,
     defaultOptions: {},
+    status: "available",
+  },
+  {
+    id: "sudoku",
+    title: "스도쿠",
+    minPlayers: 1, // solo solving is a valid way to play
+    maxPlayers: 8,
+    complexity: 2,
+    supportsJoinInProgress: false,
+    defaultOptions: defaultSudokuOptions,
+    status: "available",
+  },
+  {
+    id: "gomoku",
+    title: "오목",
+    minPlayers: 2,
+    maxPlayers: 2,
+    complexity: 1,
+    supportsJoinInProgress: false,
+    defaultOptions: defaultGomokuOptions,
+    status: "available",
+  },
+  {
+    id: "chess",
+    title: "체스",
+    minPlayers: 2,
+    maxPlayers: 2, // two play; anyone else in the room watches
+    complexity: 3,
+    supportsJoinInProgress: false,
+    defaultOptions: defaultChessOptions,
     status: "available",
   },
   {

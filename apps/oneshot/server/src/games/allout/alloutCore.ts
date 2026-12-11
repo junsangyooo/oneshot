@@ -2,6 +2,7 @@ import type {
   AlloutCard,
   AlloutColor,
   AlloutKind,
+  AlloutLastAuto,
   AlloutPlayerPublic,
   AlloutPrivateState,
   AlloutPublicState,
@@ -9,8 +10,13 @@ import type {
   ErrorCode,
   GameResult,
   PublicPlayerState,
+  TurnSecondsOption,
 } from "@oneshot/shared";
 import {
+  ALLOUT_AUTO_PASS_MS,
+  ALLOUT_AUTO_TAKE_MS,
+  DEFAULT_TURN_SECONDS,
+  TURN_SECONDS_OPTIONS,
   ALLOUT_BANKRUPT_MAX,
   ALLOUT_BANKRUPT_MIN,
   ALLOUT_COLORS,
@@ -24,6 +30,7 @@ import {
   alloutDeckCopies,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
+import { endVoteTally } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -104,6 +111,15 @@ export class AlloutCore {
   private lastDraw: { playerId: string; count: number; seq: number } | null = null;
   private moveSeq = 0;
 
+  // timers (server-authoritative; driven by tick())
+  private turnSeconds: TurnSecondsOption = DEFAULT_TURN_SECONDS;
+  private turnDeadline: number | null = null;
+  private autoActAt: number | null = null; // no decision left → the server acts
+  private autoActKind: "take" | "pass" | null = null;
+  private lastAuto: AlloutLastAuto | null = null;
+  private autoSeq = 0;
+  private tickNow: number | null = null;
+
   start(input: { players: PublicPlayerState[]; randomSeed: string }): void {
     if (input.players.length < this.minPlayers) {
       throw new Error(`ALL OUT requires at least ${this.minPlayers} players`);
@@ -133,6 +149,12 @@ export class AlloutCore {
     this.disconnected.clear();
     this.endVote = null;
     this.result = null;
+    this.turnSeconds = DEFAULT_TURN_SECONDS;
+    this.turnDeadline = null;
+    this.autoActAt = null;
+    this.autoActKind = null;
+    this.lastAuto = null;
+    this.autoSeq = 0;
   }
 
   // ---- host: configure (setup -> play round 1) ----
@@ -140,13 +162,25 @@ export class AlloutCore {
     if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 게임이 시작됐습니다.");
     if (!isHost) return fail("HOST_ONLY", "방장만 게임을 설정할 수 있습니다.");
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정이 올바르지 않습니다.");
-    const rec = payload as { totalRounds?: unknown; bankruptcyOn?: unknown; bankruptcyLimit?: unknown };
+    const rec = payload as {
+      totalRounds?: unknown;
+      bankruptcyOn?: unknown;
+      bankruptcyLimit?: unknown;
+      turnSeconds?: unknown;
+    };
     if (typeof rec.totalRounds !== "number" || !Number.isInteger(rec.totalRounds)) {
       return fail("INVALID_ACTION", "판 수가 올바르지 않습니다.");
     }
     if (typeof rec.bankruptcyOn !== "boolean") return fail("INVALID_ACTION", "파산 설정이 올바르지 않습니다.");
     if (typeof rec.bankruptcyLimit !== "number" || !Number.isInteger(rec.bankruptcyLimit)) {
       return fail("INVALID_ACTION", "파산 한도가 올바르지 않습니다.");
+    }
+    // turnSeconds is optional (older clients): omitted = the 60s default.
+    if (rec.turnSeconds !== undefined) {
+      if (typeof rec.turnSeconds !== "number" || !TURN_SECONDS_OPTIONS.includes(rec.turnSeconds as TurnSecondsOption)) {
+        return fail("INVALID_ACTION", "제한 시간이 올바르지 않습니다.");
+      }
+      this.turnSeconds = rec.turnSeconds as TurnSecondsOption;
     }
     this.totalRounds = Math.min(ALLOUT_ROUNDS_MAX, Math.max(ALLOUT_ROUNDS_MIN, rec.totalRounds));
     this.bankruptcyOn = rec.bankruptcyOn;
@@ -227,6 +261,7 @@ export class AlloutCore {
 
     this.advanceAfterEffect(playerId, parsed);
     this.checkRoundOver();
+    this.armTurn(true);
     return ok();
   }
 
@@ -246,6 +281,7 @@ export class AlloutCore {
       if (this.isActive(playerId)) this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       else this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       this.checkRoundOver();
+      this.armTurn(true);
       return ok();
     }
 
@@ -254,6 +290,7 @@ export class AlloutCore {
       // No cards anywhere to draw — just pass the turn.
       this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       this.checkRoundOver();
+      this.armTurn(true);
       return ok();
     }
     this.hands.set(playerId, sortHand([...(this.hands.get(playerId) ?? []), card]));
@@ -264,7 +301,11 @@ export class AlloutCore {
       this.drawnPending = null;
       this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       this.checkRoundOver();
+      this.armTurn(true);
+      return ok();
     }
+    // Same turn, same deadline — only the "drew an unplayable card" beat starts.
+    this.armTurn(false);
     return ok();
   }
 
@@ -278,7 +319,121 @@ export class AlloutCore {
     this.drawnPending = null;
     this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
     this.checkRoundOver();
+    this.armTurn(true);
     return ok();
+  }
+
+  // ---- timers ----
+  // Any client may report an expired deadline (rummikub pattern); the server
+  // trusts only its own clock and also runs the same check on its tick.
+  timeout(): ActionResult {
+    // Nothing expired → nothing public changed → no broadcast needed.
+    return this.tick(Date.now()) ? ok() : { ok: true, privateOnly: true };
+  }
+
+  /** Run every expired deadline. Returns true when the state changed. */
+  tick(now: number): boolean {
+    if (this.result || this.phase !== "play" || !this.currentTurnId) return false;
+    this.tickNow = now;
+    try {
+      if (this.autoActAt !== null && now >= this.autoActAt) {
+        this.forcedMove("noMove");
+        return true;
+      }
+      if (this.turnDeadline !== null && now >= this.turnDeadline) {
+        this.forcedMove("timeout");
+        return true;
+      }
+      return false;
+    } finally {
+      this.tickNow = null;
+    }
+  }
+
+  getCurrentActorId(): string | null {
+    return this.phase === "play" ? this.currentTurnId : null;
+  }
+
+  isTurnTimed(): boolean {
+    return this.turnSeconds !== 0;
+  }
+
+  // Host skip (untimed games only — the room checks the grace).
+  skipActor(): ActionResult {
+    if (this.phase !== "play" || !this.currentTurnId) return fail("INVALID_ACTION", "지금은 넘길 차례가 없습니다.");
+    this.forcedMove("skip");
+    return ok();
+  }
+
+  // D-turn-timer: take what must be taken, otherwise draw one, and move on.
+  private forcedMove(reason: AlloutLastAuto["reason"]): void {
+    const id = this.currentTurnId;
+    if (!id) return;
+    let kind: AlloutLastAuto["kind"];
+    if (this.drawnPending?.playerId === id) {
+      kind = "pass";
+      this.pass(id);
+    } else if (this.pendingAttack > 0) {
+      kind = "take";
+      this.draw(id);
+    } else {
+      kind = "draw";
+      this.draw(id);
+      if (this.phase === "play" && this.drawnPending?.playerId === id) this.pass(id);
+    }
+    this.autoSeq += 1;
+    this.lastAuto = { playerId: id, kind, reason, seq: this.autoSeq };
+  }
+
+  private now(): number {
+    return this.tickNow ?? Date.now();
+  }
+
+  // (Re)start the clocks for whoever holds the turn now. resetDeadline=false
+  // keeps the running turn deadline (the same turn continues after a draw).
+  private armTurn(resetDeadline: boolean): void {
+    const turn = this.phase === "play" ? this.currentTurnId : null;
+    if (!turn) {
+      this.turnDeadline = null;
+      this.autoActAt = null;
+      this.autoActKind = null;
+      return;
+    }
+    if (resetDeadline) {
+      this.turnDeadline = this.turnSeconds !== 0 ? this.now() + this.turnSeconds * 1000 : null;
+    }
+    const drew = this.drawnPending?.playerId === turn;
+    const stuck = (drew || this.pendingAttack > 0) && !this.hasLegalPlay(turn);
+    if (stuck) {
+      this.autoActKind = drew ? "pass" : "take";
+      this.autoActAt = this.now() + (drew ? ALLOUT_AUTO_PASS_MS : ALLOUT_AUTO_TAKE_MS);
+    } else {
+      this.autoActAt = null;
+      this.autoActKind = null;
+    }
+  }
+
+  // Is there ANY legal set in this hand right now? Legality only ever improves
+  // by adding same-kind cards (a color match on any one of them is enough), so
+  // testing each maximal same-number / same-kind group is exhaustive.
+  private hasLegalPlay(playerId: string): boolean {
+    const hand = this.hands.get(playerId) ?? [];
+    const mustInclude = this.drawnPending?.playerId === playerId ? this.drawnPending.cardId : null;
+    const groups = new Map<string, AlloutCard[]>();
+    for (const card of hand) {
+      const key = card.kind === "number" ? `n${card.value}` : card.kind;
+      const group = groups.get(key) ?? [];
+      group.push(card);
+      groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+      if (mustInclude && !group.some((c) => c.id === mustInclude)) continue;
+      const parsed = this.parseSet(group);
+      if (!parsed.ok || !this.checkLegal(parsed, group).ok) continue;
+      if (parsed.kind === "exchange" && !this.order.some((id) => id !== playerId && this.isActive(id))) continue;
+      return true;
+    }
+    return false;
   }
 
   // ---- anyone: roundEnd -> next round ----
@@ -353,6 +508,7 @@ export class AlloutCore {
         this.currentTurnId = replacement && replacement !== playerId ? replacement : this.nextActiveAfter2();
       }
       this.checkRoundOver();
+      if (wasCurrent || this.phase !== "play") this.armTurn(true);
     }
   }
 
@@ -390,11 +546,23 @@ export class AlloutCore {
       drawnPendingPlayerId: this.drawnPending?.playerId ?? null,
       lastRoundRanking: this.lastRoundRanking,
       endVote: this.endVote
-        ? { proposedBy: this.endVote.proposedBy, votes: Object.fromEntries(this.endVote.votes) }
+        ? {
+            proposedBy: this.endVote.proposedBy,
+            votes: Object.fromEntries(this.endVote.votes),
+            ...endVoteTally(
+              this.endVote.votes,
+              this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id),
+            ),
+          }
         : null,
       endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
       lastPlay: this.lastPlay,
       lastDraw: this.lastDraw,
+      turnSeconds: this.turnSeconds,
+      turnDeadline: this.phase === "play" ? this.turnDeadline : null,
+      autoActAt: this.phase === "play" ? this.autoActAt : null,
+      autoActKind: this.phase === "play" ? this.autoActKind : null,
+      lastAuto: this.lastAuto,
     };
   }
 
@@ -454,6 +622,7 @@ export class AlloutCore {
     this.activeColor = colorOf(start) ?? "red";
     this.currentTurnId = this.order[0]!;
     this.phase = "play";
+    this.armTurn(true);
   }
 
   private parseSet(cards: AlloutCard[]): ParsedSet {
@@ -677,6 +846,9 @@ export class AlloutCore {
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
     this.endVote = null;
+    this.turnDeadline = null;
+    this.autoActAt = null;
+    this.autoActKind = null;
   }
 
   // ----- test-only helpers (deterministic scenarios) -----
@@ -697,5 +869,9 @@ export class AlloutCore {
   forTest_setPending(amount: number, fromId: string | null): void {
     this.pendingAttack = amount;
     this.attackFromId = fromId;
+  }
+  /** @internal test-only: re-run the clocks after rigging hands/turn. */
+  forTest_rearm(): void {
+    this.armTurn(true);
   }
 }

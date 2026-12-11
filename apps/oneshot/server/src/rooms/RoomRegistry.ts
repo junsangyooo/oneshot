@@ -11,10 +11,17 @@ export type RoomSummary = {
   selectedGameId: GameId;
   activeGameId: GameId | null;
   exists: true;
+  // --- added ---
+  hostNickname: string; // who runs the room right now (temporary host included)
+  spectatorCount: number; // watching the running game (included in playerCount)
+  joinsAsSpectator: boolean; // a new join now would watch until this game ends
+  /** Only meaningful with ?nickname=: that name matches a DISCONNECTED seat,
+   * so the join screen may offer "○○님인가요? 이어하기" (join with resume). */
+  resumeCandidate: boolean;
 };
 
 type RoomEntry = {
-  summary(): RoomSummary;
+  summary(nickname?: string): RoomSummary;
 };
 
 export class RoomRegistry {
@@ -52,8 +59,8 @@ export class RoomRegistry {
     this.reserved.delete(normalized);
   }
 
-  summary(roomCode: string): RoomSummary | null {
-    return this.active.get(roomCode.toUpperCase())?.summary() ?? null;
+  summary(roomCode: string, nickname?: string): RoomSummary | null {
+    return this.active.get(roomCode.toUpperCase())?.summary(nickname) ?? null;
   }
 
   isAllocated(roomCode: string): boolean {
@@ -71,8 +78,4 @@ let singleton: RoomRegistry | null = null;
 export const roomRegistry = (): RoomRegistry => {
   singleton ??= new RoomRegistry(getServerConfig());
   return singleton;
-};
-
-export const resetRoomRegistryForTests = (): void => {
-  singleton = null;
 };

@@ -4,7 +4,7 @@ import type {
   UpstageCard,
   UpstagePublicState,
 } from "@oneshot/shared";
-import { UPSTAGE_ACTIONS } from "@oneshot/shared";
+import { UPSTAGE_ACTIONS, UPSTAGE_DEAL_WINDOW_MS } from "@oneshot/shared";
 import { UpstageModule } from "../src/games/upstage/UpstageModule";
 
 const makePlayers = (count: number): PublicPlayerState[] =>
@@ -12,7 +12,7 @@ const makePlayers = (count: number): PublicPlayerState[] =>
     id: `player-${index + 1}`,
     nickname: `P${index + 1}`,
     avatarKey: `shot-${index + 1}`,
-    themeId: index % 2 === 0 ? "cyber" : "cozy",
+    themeId: index % 2 === 0 ? "arcade" : "pop",
     seatIndex: index,
     isHost: index === 0,
     connectionStatus: "online" as const,
@@ -22,6 +22,14 @@ const makePlayers = (count: number): PublicPlayerState[] =>
 
 const act = (module: UpstageModule, playerId: string, type: string, payload?: unknown, isHost = false) =>
   module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
+
+// Penalty on: every hand opens with the fixed dealing window (phase
+// "declare"), which only the server clock closes. Run it out.
+const closeDealWindow = (module: UpstageModule): void => {
+  if (module.getPublicState().phase === "declare") {
+    module.tick(Date.now() + UPSTAGE_DEAL_WINDOW_MS + 1);
+  }
+};
 
 const startGame = (count: number, seed = "seed") => {
   const module = new UpstageModule();
@@ -92,7 +100,7 @@ const driveToEnd = (module: UpstageModule, players: PublicPlayerState[], penalty
         act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
         break;
       case "declare":
-        act(module, pub.declarePlayerId!, UPSTAGE_ACTIONS.declare, { revolt: false });
+        closeDealWindow(module); // nobody declares → "그냥 진행"
         break;
       case "tax": {
         const receiver = pub.pendingTaxReceivers[0]!;
@@ -241,12 +249,10 @@ describe("UpstageModule — penalty exchange preserves hand sizes", () => {
     const { module, host, players } = startGame(6, "tax-seed");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: true, totalHands: 1 }, true);
     act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
-    // possibly a declare window; decline if so
-    let pub = module.getPublicState();
-    if (pub.phase === "declare") {
-      act(module, pub.declarePlayerId!, UPSTAGE_ACTIONS.declare, { revolt: false });
-      pub = module.getPublicState();
-    }
+    // every penalty hand opens with the dealing window; let it run out
+    expect(module.getPublicState().phase).toBe("declare");
+    closeDealWindow(module);
+    const pub = module.getPublicState();
     expect(pub.phase).toBe("tax");
     expect(pub.pendingTaxReceivers).toHaveLength(2);
     // receivers return; after the exchange, hand sizes return to the balanced
@@ -335,9 +341,7 @@ describe("UpstageModule — removal", () => {
     const { module, host, players } = startGame(count, seed);
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: true, totalHands: 1 }, true);
     act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
-    if (module.getPublicState().phase === "declare") {
-      act(module, module.getPublicState().declarePlayerId!, UPSTAGE_ACTIONS.declare, { revolt: false });
-    }
+    closeDealWindow(module);
     return { module, host, players };
   };
 

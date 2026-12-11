@@ -146,6 +146,25 @@ export class KingGameModule
     }
   }
 
+  // ---- room hooks: who the table waits on, and the host skip ----
+  // The king is the only actor, and only while a mission is waiting to be
+  // issued ("command"). King game has no turn timer, so the host skip applies.
+  getCurrentActorId(): string | null {
+    return this.phase === "command" ? this.kingPlayerId : null;
+  }
+
+  isTurnTimed(): boolean {
+    return false;
+  }
+
+  skipActor(): ActionResult {
+    if (this.phase !== "command") {
+      return { ok: false, code: "INVALID_ACTION", message: "지금은 넘길 차례가 없습니다." };
+    }
+    this.beginTurn(this.round + 1);
+    return { ok: true };
+  }
+
   isOver(): GameResult | null {
     return this.result;
   }

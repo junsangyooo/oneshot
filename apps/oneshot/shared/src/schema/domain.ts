@@ -9,7 +9,15 @@ export type GameId =
   | "allout"
   | "dice"
   | "roulette"
-  | "rummikub";
+  | "rummikub"
+  | "chess"
+  | "gomoku"
+  | "sudoku";
+
+/** The character avatars (client art: themes/<theme>/avatars/<id>.png; "00" is
+ * the empty seat). The server hands these out so that no two members of a room
+ * share a character while the room has at most this many members. */
+export const AVATAR_IDS: readonly string[] = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"];
 
 export type RoomPhase = "lobby" | "game" | "results";
 export type ConnectionStatus = "online" | "reconnecting" | "offline";
@@ -24,6 +32,11 @@ export type PublicPlayerState = {
   connectionStatus: ConnectionStatus;
   joinedAt: number;
   lastSeenAt: number;
+  // --- added (optional so older fixtures keep compiling) ---
+  /** Chose to sit out the next game (stays in the room, watches). */
+  sittingOut?: boolean;
+  /** Epoch ms the socket dropped; null/undefined while online. */
+  disconnectedAt?: number | null;
 };
 
 export type GameCatalogItem = {
@@ -56,6 +69,31 @@ export type ActiveGameState = {
   startedAt: number;
   publicState: unknown;
   result: GameResult | null;
+  // --- added ---
+  /** Who is actually playing this game (== keys of PartyRoomState.players
+   * while phase is "game"). */
+  playerIds?: string[];
+  /** Bumps on every accepted game state change (actions, timers, removals).
+   * Echo it as GameAction.basedOnSeq so late actions come back STALE_ACTION. */
+  actionSeq?: number;
+};
+
+/** Why the host cannot start the selected game right now (null = can start). */
+export type StartBlock = {
+  reason: "NOT_ENOUGH_PLAYERS" | "TOO_MANY_PLAYERS";
+  seated: number; // members who would play (not sitting out)
+  minPlayers: number;
+  maxPlayers: number | null;
+};
+
+/** Who the game is waiting on, and when the host may step in. All epoch ms. */
+export type TurnWait = {
+  actorId: string;
+  since: number; // became the actor, or last did something
+  disconnectedSince: number | null; // actor's socket dropped at (null = connected)
+  timed: boolean; // a server turn timer is running → no host skip
+  skipAllowedAt: number | null; // host room:skipTurn accepted from here (null = never)
+  nudgeAllowedAt: number | null; // host room:nudge accepted from here (null = actor offline)
 };
 
 export type PartyRoomState = {
@@ -70,6 +108,34 @@ export type PartyRoomState = {
   catalog: GameCatalogItem[];
   createdAt: number;
   updatedAt: number;
+  // --- added ---
+  /** Members watching the running game: late joiners + those sitting out.
+   * They get public state only. Empty outside phase "game" (everyone is moved
+   * back into `players` when the game ends / before the next one starts). */
+  spectators?: Record<PlayerId, PublicPlayerState>;
+  spectatorCount?: number;
+  /** Lobby/results: why room:startGame would be refused for the selected game. */
+  startBlock?: StartBlock | null;
+  /** Game: the single actor the game is waiting on (null = nobody / everyone). */
+  turnWait?: TurnWait | null;
+};
+
+// Host skip / nudge grace (D-skip-grace). Server-enforced.
+export const SKIP_DISCONNECTED_GRACE_MS = 10_000;
+export const SKIP_UNRESPONSIVE_GRACE_MS = 60_000;
+export const NUDGE_COOLDOWN_MS = 5_000;
+
+// Turn timer choices shared by every turn-based game (D-turn-timer). 0 = 무제한.
+export type TurnSecondsOption = 15 | 30 | 60 | 90 | 120 | 0;
+export const TURN_SECONDS_OPTIONS: readonly TurnSecondsOption[] = [15, 30, 60, 90, 120, 0];
+export const DEFAULT_TURN_SECONDS: TurnSecondsOption = 60;
+
+/** Vote-chip numbers every end vote carries: "찬성 n / 접속 N · 과반 m". */
+export type EndVoteTally = {
+  agreeCount: number;
+  rejectCount: number;
+  connectedCount: number; // the base: connected players only
+  needed: number; // agrees required to pass (strict majority of connectedCount)
 };
 
 export type PrivatePlayerSession = {

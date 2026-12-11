@@ -12,6 +12,9 @@ export * from "./games/allout";
 export * from "./games/dice";
 export * from "./games/roulette";
 export * from "./games/rummikub";
+export * from "./games/chess";
+export * from "./games/gomoku";
+export * from "./games/sudoku";
 
 export const NICKNAME_MIN = 1;
 export const NICKNAME_MAX = 16;

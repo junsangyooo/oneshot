@@ -1,3 +1,5 @@
+import type { EndVoteTally, TurnSecondsOption } from "../schema/domain";
+
 // ALL OUT (올아웃) — 색 기반 UNO 변형 셰딩 게임. shared wire types.
 //
 // 손패를 가장 먼저 비우면 1등. 색(빨/노/파/초)·숫자(1~13) 매칭으로 카드를 내고,
@@ -60,7 +62,20 @@ export type AlloutTop = {
   color: AlloutColor; // 매칭 기준 색(색무관 카드면 지정색)
 };
 
-export type AlloutEndVote = { proposedBy: string; votes: Record<string, boolean> };
+export type AlloutEndVote = { proposedBy: string; votes: Record<string, boolean> } & EndVoteTally;
+
+// Beats before the server acts for a player with no decision left. Kept longer
+// than the old client-side timers (1.6s / 1.3s) so a screen that still sends
+// its own draw/pass wins the race instead of colliding with the server.
+export const ALLOUT_AUTO_TAKE_MS = 2300; // under attack, nothing to answer with
+export const ALLOUT_AUTO_PASS_MS = 2000; // drew a card that cannot be played
+
+export type AlloutLastAuto = {
+  playerId: string;
+  kind: "take" | "draw" | "pass";
+  reason: "timeout" | "noMove" | "skip";
+  seq: number;
+};
 
 export type AlloutPublicState = {
   phase: AlloutPhase;
@@ -86,6 +101,14 @@ export type AlloutPublicState = {
   // cardIds already live on the public discard pile; lastDraw exposes only the count.
   lastPlay: { byPlayerId: string; cardIds: string[]; seq: number } | null;
   lastDraw: { playerId: string; count: number; seq: number } | null;
+  // --- added ---
+  turnSeconds: TurnSecondsOption; // 0 = 무제한
+  turnDeadline: number | null; // epoch ms the server draws-and-passes for the current player
+  /** Set when the current player has no decision left (must take the attack /
+   * drew an unplayable card): the server acts at this time. */
+  autoActAt: number | null;
+  autoActKind: "take" | "pass" | null;
+  lastAuto: AlloutLastAuto | null;
 };
 
 export type AlloutPrivateState = {
@@ -99,6 +122,7 @@ export type AlloutConfigurePayload = {
   totalRounds: number; // [MIN,MAX] clamp
   bankruptcyOn: boolean;
   bankruptcyLimit: number; // [MIN,MAX] clamp
+  turnSeconds?: TurnSecondsOption; // omitted = DEFAULT_TURN_SECONDS (60)
 };
 
 export type AlloutPlayPayload = {
@@ -117,6 +141,7 @@ export const ALLOUT_ACTIONS = {
   nextRound: "allout:nextRound", // host: roundEnd -> 다음 라운드
   proposeEnd: "allout:proposeEnd",
   voteEnd: "allout:voteEnd",
+  timeout: "allout:timeout", // any client: deadline passed (server re-checks its clock)
 } as const;
 
 // 덱 배수: 9명 이상이면 2배.

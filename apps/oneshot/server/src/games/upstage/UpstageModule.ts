@@ -44,6 +44,8 @@ export class UpstageModule
         return this.core.proposeEnd(playerId);
       case UPSTAGE_ACTIONS.voteEnd:
         return this.core.voteEnd(playerId, action.payload);
+      case UPSTAGE_ACTIONS.timeout:
+        return this.core.timeout();
       default:
         return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 행동입니다." };
     }
@@ -73,5 +75,26 @@ export class UpstageModule
 
   isOver(): GameResult | null {
     return this.core.isOver();
+  }
+
+  tick(now: number): boolean {
+    return this.core.tick(now);
+  }
+
+  getCurrentActorId(): string | null {
+    return this.core.getCurrentActorId();
+  }
+
+  isTurnTimed(): boolean {
+    return this.core.isTurnTimed();
+  }
+
+  skipActor(): ActionResult {
+    return this.core.skipActor();
+  }
+
+  /** @internal test-only access to the rules engine. */
+  forTest_core(): UpstageCore {
+    return this.core;
   }
 }

@@ -7,7 +7,10 @@ import type {
 } from "@oneshot/shared";
 
 export type ActionResult =
-  | { ok: true; events?: GameEvent[] }
+  // privateOnly: accepted, but nothing public changed (a secret answer). The
+  // room then updates only the actor — no broadcast, no actionSeq bump — so the
+  // rest of the table cannot even tell that someone acted.
+  | { ok: true; events?: GameEvent[]; privateOnly?: boolean }
   | { ok: false; code: ErrorCode; message: string };
 
 export type GameEvent = {
@@ -33,6 +36,21 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
   /** A player was permanently removed (kicked). Drop them from the roster. */
   onPlayerRemoved(playerId: string): void;
   isOver(): GameResult | null;
+
+  // ---- optional hooks (room-level timer, host skip) ----
+  /** Called by the room a few times a second with the server clock. Run any
+   * expired deadline (turn timer, dealing window, forced move) and return true
+   * when the state changed so the room re-broadcasts. */
+  tick?(now: number): boolean;
+  /** The ONE player the game is waiting on right now, or null (nobody, or
+   * several at once). Drives PartyRoomState.turnWait. */
+  getCurrentActorId?(): string | null;
+  /** True while a server deadline will move the current actor on by itself
+   * (then the host skip is not offered). */
+  isTurnTimed?(): boolean;
+  /** Host skip of the current actor. The room has already checked host-ness
+   * and the disconnect/unresponsive grace. */
+  skipActor?(): ActionResult;
 }
 
 export type GameModuleFactory = () => GameModule<unknown, unknown, unknown>;

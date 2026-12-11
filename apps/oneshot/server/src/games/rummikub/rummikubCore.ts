@@ -25,6 +25,7 @@ import {
   rummikubDeckCount,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
+import { endVoteTally } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -140,8 +141,11 @@ export class RummikubCore {
     this.resetDeadline();
   }
 
+  private tickNow: number | null = null;
+
   private resetDeadline(): void {
-    this.turnDeadline = this.turnSeconds === 0 ? null : Date.now() + this.turnSeconds * 1000;
+    this.turnDeadline =
+      this.turnSeconds === 0 ? null : (this.tickNow ?? Date.now()) + this.turnSeconds * 1000;
   }
 
   private bumpEvent(kind: RummikubLastEvent["kind"], playerId: string, meldIds?: string[]): void {
@@ -173,7 +177,7 @@ export class RummikubCore {
       }
       idCount += tiles.length;
       if (idCount > 212) return fail("INVALID_ACTION", "보드가 올바르지 않습니다.");
-      if (tiles.length > 0) proposed.push(tiles as string[]);
+      if (tiles.length > 0) proposed.push(tiles);
     }
 
     // Authoritative face lookup: only my board + my hand are legal sources.
@@ -291,6 +295,41 @@ export class RummikubCore {
     return ok();
   }
 
+  // ---- server tick: the authoritative timeout (clients' `timeout` action is
+  // only a hint; this fires even when every client is asleep) ----
+  tick(now: number): boolean {
+    if (this.phase !== "play" || this.turnDeadline === null || now < this.turnDeadline) return false;
+    const current = this.currentTurnId;
+    if (!current) return false;
+    this.tickNow = now;
+    try {
+      this.bumpEvent("timeout", current);
+      this.doDraw(current);
+    } finally {
+      this.tickNow = null;
+    }
+    return true;
+  }
+
+  getCurrentActorId(): string | null {
+    return this.phase === "play" ? this.currentTurnId : null;
+  }
+
+  isTurnTimed(): boolean {
+    return this.turnSeconds !== 0;
+  }
+
+  // Host skip via the room (room:skipTurn). The room has already checked
+  // host-ness and the disconnect/unresponsive grace; draw one and move on.
+  skipActor(): ActionResult {
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 넘길 수 없습니다.");
+    const current = this.currentTurnId;
+    if (!current) return fail("INVALID_ACTION", "현재 차례가 없습니다.");
+    this.bumpEvent("skip", current);
+    this.doDraw(current);
+    return ok();
+  }
+
   // ---- host: force-skip a disconnected current player (unlimited-mode safety) ----
   skipTurn(isHost: boolean): ActionResult {
     if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 넘길 수 없습니다.");
@@ -389,7 +428,14 @@ export class RummikubCore {
       turnDeadline: this.turnDeadline,
       lastEvent: this.lastEvent,
       endVote: this.endVote
-        ? { proposedBy: this.endVote.proposedBy, votes: Object.fromEntries(this.endVote.votes) }
+        ? {
+            proposedBy: this.endVote.proposedBy,
+            votes: Object.fromEntries(this.endVote.votes),
+            ...endVoteTally(
+              this.endVote.votes,
+              this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id),
+            ),
+          }
         : null,
       endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
     };

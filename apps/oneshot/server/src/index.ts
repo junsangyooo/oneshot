@@ -43,9 +43,38 @@ const corsOrigin: CorsOptions["origin"] = (origin, callback) => {
   callback(null, false);
 };
 
-// Security + transport headers. CSP is left off because the SPA loads Google
-// Fonts and opens same-origin WebSockets; tighten with a tailored policy later.
+// Security + transport headers. The SPA self-hosts everything (scripts, styles,
+// fonts, icons, images), so the policy names no third-party origin at all.
+// - style-src needs 'unsafe-inline' for React `style` attributes (fit scales,
+//   board coordinates); there are no inline scripts.
+// - img-src data:/blob: covers the QR code and inline SVG.
+// - connect-src adds the explicit ws(s):// form of the public origin because
+//   older Safari does not match WebSocket schemes against 'self'.
+const publicWsOrigin = config.PUBLIC_ORIGIN.replace(/^http/, "ws").replace(/\/+$/, "");
+const contentSecurityPolicy = helmet.contentSecurityPolicy({
+  useDefaults: false,
+  directives: {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'"],
+    styleSrc: ["'self'", "'unsafe-inline'"],
+    imgSrc: ["'self'", "data:", "blob:"],
+    fontSrc: ["'self'"],
+    connectSrc: ["'self'", publicWsOrigin],
+    objectSrc: ["'none'"],
+    baseUri: ["'self'"],
+    formAction: ["'self'"],
+    frameAncestors: ["'none'"],
+  },
+});
 app.use(helmet({ contentSecurityPolicy: false }));
+app.use((request, response, next) => {
+  // the dev-only Colyseus monitor ships inline scripts; it is not mounted in production
+  if (request.path.startsWith("/colyseus")) {
+    next();
+    return;
+  }
+  contentSecurityPolicy(request, response, next);
+});
 app.use(compression());
 app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use(express.json());
@@ -83,7 +112,10 @@ app.post("/api/rooms", createRoomLimiter, async (_request, response, next) => {
 
 app.get("/api/rooms/:roomCode/summary", (request, response) => {
   const roomCode = request.params.roomCode?.toUpperCase() ?? "";
-  const summary = getRoomSummaryByCode(roomCode);
+  // ?nickname= (optional) asks whether that name is a resume candidate.
+  const rawNickname = request.query.nickname;
+  const nickname = typeof rawNickname === "string" ? rawNickname.slice(0, 64) : undefined;
+  const summary = getRoomSummaryByCode(roomCode, nickname);
   if (!summary) {
     response.status(404).json({ code: "ROOM_NOT_FOUND", message: "방을 찾지 못했습니다." });
     return;
@@ -113,9 +145,10 @@ app.use(
     },
   }),
 );
-// "/_states" is the client-side state/error gallery — every SPA route the
-// client owns must be listed here or production serves "Cannot GET".
-app.get(["/", "/r/:roomCode", "/_states"], (_request, response) => {
+// "/_states" is the client-side state/error gallery and "/_frame" the game
+// frame preview — every SPA route the client owns must be listed here or
+// production serves "Cannot GET".
+app.get(["/", "/r/:roomCode", "/_states", "/_frame"], (_request, response) => {
   response.sendFile(path.join(clientDistPath, "index.html"), (error) => {
     if (error) {
       response.status(200).json({

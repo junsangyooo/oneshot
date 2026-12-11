@@ -1,13 +1,15 @@
 import type { Client } from "@colyseus/core";
 import { Room } from "@colyseus/core";
 import type { ClientToServerMessage, ErrorCode, JoinResult, ServerEvent } from "@oneshot/shared";
-import { ERROR_MESSAGES, MESSAGE_CHANNEL, RETRYABLE_ERRORS } from "@oneshot/shared";
+import { CLOSE_CODES, ERROR_MESSAGES, MESSAGE_CHANNEL, RETRYABLE_ERRORS } from "@oneshot/shared";
 import { getServerConfig } from "../config/env";
 import { PartyRoomCore } from "./PartyRoomCore";
 import { roomRegistry, type RoomSummary } from "./RoomRegistry";
 
-const KICK_CLOSE_CODE = 4006;
-const ROOM_CLOSE_CODE = 4007;
+const KICK_CLOSE_CODE = CLOSE_CODES.kicked;
+const ROOM_CLOSE_CODE = CLOSE_CODES.roomClosed;
+// How often the room runs game deadlines (turn timers, dealing window).
+const GAME_TICK_MS = 250;
 
 type PartyRoomCreateOptions = {
   roomCode?: string;
@@ -19,6 +21,8 @@ type PartyRoomJoinOptions = {
   avatarKey?: string;
   themeId?: string;
   reconnectToken?: string;
+  /** Take over the disconnected seat that has `nickname` (JOIN.resume). */
+  resume?: boolean;
 };
 
 export const reserveAvailableRoomCode = (): string => roomRegistry().reserveCode();
@@ -27,8 +31,8 @@ export const releaseReservedRoomCode = (roomCode: string): void => {
   roomRegistry().releaseReservedCode(roomCode);
 };
 
-export const getRoomSummaryByCode = (roomCode: string): RoomSummary | null =>
-  roomRegistry().summary(roomCode);
+export const getRoomSummaryByCode = (roomCode: string, nickname?: string): RoomSummary | null =>
+  roomRegistry().summary(roomCode, nickname);
 
 export class PartyRoom extends Room {
   override maxClients = Number.MAX_SAFE_INTEGER;
@@ -40,6 +44,7 @@ export class PartyRoom extends Room {
   private readonly sessionIdByPlayerId = new Map<string, string>();
   private readonly pendingJoinBySessionId = new Map<string, JoinResult>();
   private emptyRoomTimer: NodeJS.Timeout | null = null;
+  private gameTickTimer: NodeJS.Timeout | null = null;
   private closing = false;
 
   override async onCreate(options: PartyRoomCreateOptions): Promise<void> {
@@ -57,8 +62,33 @@ export class PartyRoom extends Room {
         const client = this.clientForPlayer(playerId);
         client?.send(MESSAGE_CHANNEL.event, { type: "game:privateState", state } satisfies ServerEvent);
       },
-      sendError: (playerId, code, devMessage) => {
-        this.sendErrorToClient(this.clientForPlayer(playerId), code, devMessage);
+      sendError: (playerId, code, devMessage, clientActionId) => {
+        this.sendErrorToClient(this.clientForPlayer(playerId), code, devMessage, clientActionId);
+      },
+      broadcastNotice: (notice) => {
+        this.broadcast(MESSAGE_CHANNEL.event, { type: "room:notice", notice } satisfies ServerEvent);
+      },
+      sendNudge: (playerId, fromPlayerId) => {
+        this.clientForPlayer(playerId)?.send(MESSAGE_CHANNEL.event, {
+          type: "room:nudge",
+          fromPlayerId,
+        } satisfies ServerEvent);
+      },
+      dropConnection: (playerId, reason) => {
+        // Unbind FIRST so the socket's onLeave is not mistaken for a drop.
+        const client = this.clientForPlayer(playerId);
+        this.unbindPlayer(playerId);
+        if (!client) {
+          return;
+        }
+        if (reason === "taken_over") {
+          client.send(MESSAGE_CHANNEL.event, { type: "room:takenOver" } satisfies ServerEvent);
+          this.sendErrorToClient(client, "SEAT_TAKEN_OVER", "다른 기기에서 이어하고 있습니다.");
+          void client.leave(CLOSE_CODES.takenOver);
+        } else {
+          client.send(MESSAGE_CHANNEL.event, { type: "room:left" } satisfies ServerEvent);
+          void client.leave(CLOSE_CODES.left);
+        }
       },
       kickPlayer: (playerId) => {
         const client = this.clientForPlayer(playerId);
@@ -73,7 +103,20 @@ export class PartyRoom extends Room {
     });
 
     await this.setMetadata({ roomCode: this.roomCode });
-    roomRegistry().register(this.roomCode, { summary: () => this.core.toSummary() });
+    roomRegistry().register(this.roomCode, { summary: (nickname) => this.core.toSummary(nickname) });
+    // Server-authoritative game clock: turn timers fire even when every
+    // client is asleep or gone.
+    this.gameTickTimer = setInterval(() => {
+      if (this.closing) {
+        return;
+      }
+      try {
+        this.core.tick();
+      } catch (error) {
+        // A game bug must not take the whole server down with it.
+        console.error("[party-room] game tick failed", error);
+      }
+    }, GAME_TICK_MS);
 
     this.onMessage(MESSAGE_CHANNEL.hello, (client) => {
       this.sendInitialSnapshot(client);
@@ -96,11 +139,17 @@ export class PartyRoom extends Room {
           nickname: options.nickname,
           avatarKey: options.avatarKey,
           themeId: options.themeId,
+          resume: options.resume === true,
         });
 
     if (!outcome.ok) {
       this.sendErrorToClient(client, outcome.code, outcome.message);
-      void client.leave(4000);
+      // A device whose seat was resumed elsewhere must be able to tell that
+      // apart from an ordinary failed reconnect, even though the join itself
+      // is refused: it gets its own close code.
+      void client.leave(
+        outcome.code === "SEAT_TAKEN_OVER" ? CLOSE_CODES.takenOver : CLOSE_CODES.joinRejected,
+      );
       return;
     }
 
@@ -134,6 +183,10 @@ export class PartyRoom extends Room {
   override onDispose(): void {
     roomRegistry().unregister(this.roomCode);
     this.cancelEmptyRoomTimer();
+    if (this.gameTickTimer) {
+      clearInterval(this.gameTickTimer);
+      this.gameTickTimer = null;
+    }
   }
 
   private bindPlayer(sessionId: string, playerId: string): void {
@@ -189,6 +242,7 @@ export class PartyRoom extends Room {
     client: Client | undefined,
     code: ErrorCode,
     devMessage: string,
+    clientActionId?: string,
   ): void {
     if (!client) {
       return;
@@ -198,6 +252,7 @@ export class PartyRoom extends Room {
       code,
       message: ERROR_MESSAGES[code] ?? devMessage,
       retryable: RETRYABLE_ERRORS.has(code),
+      ...(clientActionId !== undefined ? { clientActionId } : {}),
     } satisfies ServerEvent);
   }
 

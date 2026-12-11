@@ -2,7 +2,10 @@ import type {
   ErrorCode,
   GameResult,
   PublicPlayerState,
+  TurnSecondsOption,
   UpstageCard,
+  UpstageDeclareKind,
+  UpstageLastAuto,
   UpstagePhase,
   UpstagePlay,
   UpstagePlayerPublic,
@@ -10,16 +13,23 @@ import type {
   UpstagePublicState,
 } from "@oneshot/shared";
 import {
+  DEFAULT_TURN_SECONDS,
   END_VOTE_COOLDOWN_MS,
+  TURN_SECONDS_OPTIONS,
+  UPSTAGE_AUTO_PASS_MS,
+  UPSTAGE_DEAL_WINDOW_MS,
   upstageCardStrength,
   upstageMaxRank,
   UPSTAGE_HANDS_MAX,
   UPSTAGE_HANDS_MIN,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
+import { endVoteTally } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
+// Accepted, but nothing the table may see changed (a secret answer).
+const okPrivate = (): ActionResult => ({ ok: true, privateOnly: true });
 const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
 
 // Sort a hand strongest-first (lowest value), stars last.
@@ -53,8 +63,22 @@ export class UpstageCore {
   private finished: string[] = []; // finishing order this hand
   private lastHandRanking: string[] | null = null;
 
-  // declare / tax
-  private declarePlayerId: string | null = null;
+  // dealing window (phase "declare"). The holder is a SECRET: it never reaches
+  // getPublicState(), and the window runs its full length whatever they answer,
+  // so nobody can tell from timing whether anyone holds both stars.
+  private declareHolderId: string | null = null;
+  private declareAnswer: boolean | null = null;
+  private declareDeadline: number | null = null;
+  private lastDeclare: { handNumber: number; playerId: string; kind: UpstageDeclareKind } | null = null;
+
+  // timers (server-authoritative; driven by tick())
+  private turnSeconds: TurnSecondsOption = DEFAULT_TURN_SECONDS;
+  private turnDeadline: number | null = null; // play: current turn · tax: all receivers
+  private autoPassAt: number | null = null; // current player cannot beat the pile
+  private lastAuto: UpstageLastAuto | null = null;
+  private autoSeq = 0;
+  private tickNow: number | null = null;
+
   private taxReturnCount = new Map<string, number>(); // receiver -> cards still to return
   // Snapshot of the giver↔receiver pairs taken at beginTax. We must NOT recompute
   // these from `this.order` later: a mid-tax removal mutates `order` and would
@@ -87,7 +111,15 @@ export class UpstageCore {
     this.cumulative = new Map(this.players.map((p) => [p.id, 0]));
     this.drawnCards = null;
     this.resetPlayState();
-    this.declarePlayerId = null;
+    this.declareHolderId = null;
+    this.declareAnswer = null;
+    this.declareDeadline = null;
+    this.lastDeclare = null;
+    this.turnSeconds = DEFAULT_TURN_SECONDS;
+    this.turnDeadline = null;
+    this.autoPassAt = null;
+    this.lastAuto = null;
+    this.autoSeq = 0;
     this.taxReturnCount.clear();
     this.taxPairsSnapshot = [];
     this.disconnected.clear();
@@ -101,10 +133,20 @@ export class UpstageCore {
     if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 게임이 시작됐습니다.");
     if (!isHost) return fail("HOST_ONLY", "방장만 게임을 설정할 수 있습니다.");
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정이 올바르지 않습니다.");
-    const record = payload as { penalty?: unknown; totalHands?: unknown };
+    const record = payload as { penalty?: unknown; totalHands?: unknown; turnSeconds?: unknown };
     if (typeof record.penalty !== "boolean") return fail("INVALID_ACTION", "페널티 설정이 올바르지 않습니다.");
     if (typeof record.totalHands !== "number" || !Number.isInteger(record.totalHands)) {
       return fail("INVALID_ACTION", "판 수가 올바르지 않습니다.");
+    }
+    // turnSeconds is optional (older clients): omitted = the 60s default.
+    if (record.turnSeconds !== undefined) {
+      if (
+        typeof record.turnSeconds !== "number" ||
+        !TURN_SECONDS_OPTIONS.includes(record.turnSeconds as TurnSecondsOption)
+      ) {
+        return fail("INVALID_ACTION", "제한 시간이 올바르지 않습니다.");
+      }
+      this.turnSeconds = record.turnSeconds as TurnSecondsOption;
     }
     this.penalty = record.penalty;
     this.totalHands = Math.min(UPSTAGE_HANDS_MAX, Math.max(UPSTAGE_HANDS_MIN, record.totalHands));
@@ -132,26 +174,18 @@ export class UpstageCore {
     return ok();
   }
 
-  // ---- star-pair holder: declare a revolt (or not) ----
+  // ---- star-pair holder: answer inside the dealing window ----
+  // The answer is only RECORDED here. The window always runs to its deadline
+  // (tick → resolveDeclare), so an early answer changes nothing anyone can see.
   declare(playerId: string, payload: unknown): ActionResult {
     if (this.phase !== "declare") return fail("INVALID_ACTION", "지금은 선언할 수 없습니다.");
-    if (playerId !== this.declarePlayerId) return fail("INVALID_ACTION", "선언 권한이 없습니다.");
+    if (playerId !== this.declareHolderId) return fail("INVALID_ACTION", "선언 권한이 없습니다.");
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "선언이 올바르지 않습니다.");
     const revolt = (payload as { revolt?: unknown }).revolt;
     if (typeof revolt !== "boolean") return fail("INVALID_ACTION", "선언이 올바르지 않습니다.");
-
-    if (revolt) {
-      // Greater revolt: the biggest penalty-payer (lowest rank) flips the order.
-      if (playerId === this.order[this.order.length - 1]) {
-        this.order = [...this.order].reverse();
-      }
-      this.declarePlayerId = null;
-      this.beginPlay(); // revolt skips the tax exchange entirely
-    } else {
-      this.declarePlayerId = null;
-      this.beginTax();
-    }
-    return ok();
+    if (this.declareAnswer !== null) return fail("INVALID_ACTION", "이미 선택했습니다.");
+    this.declareAnswer = revolt;
+    return okPrivate();
   }
 
   // ---- tax receiver: choose cards to return ----
@@ -172,14 +206,8 @@ export class UpstageCore {
       chosen.push(card);
     }
     // Move chosen cards back to the matched giver.
-    const giverId = this.taxGiverFor(playerId);
-    if (!giverId) return fail("INVALID_ACTION", "상대를 찾을 수 없습니다.");
-    this.hands.set(
-      playerId,
-      hand.filter((c) => !chosen.includes(c)),
-    );
-    this.hands.set(giverId, sortHand([...(this.hands.get(giverId) ?? []), ...chosen], this.maxRank));
-    this.taxReturnCount.delete(playerId);
+    if (!this.taxGiverFor(playerId)) return fail("INVALID_ACTION", "상대를 찾을 수 없습니다.");
+    this.moveTaxCards(playerId, chosen);
     this.settleTaxIfReady();
     return ok();
   }
@@ -212,12 +240,17 @@ export class UpstageCore {
       }
     }
 
-    // Commit the play.
+    this.commitPlay(playerId, chosen, parsed.value);
+    return ok();
+  }
+
+  private commitPlay(playerId: string, chosen: UpstageCard[], value: number): void {
+    const hand = this.hands.get(playerId) ?? [];
     this.hands.set(
       playerId,
       hand.filter((c) => !chosen.includes(c)),
     );
-    this.currentPlay = { playerId, cards: chosen, value: parsed.value, count: parsed.count };
+    this.currentPlay = { playerId, cards: chosen, value, count: chosen.length };
     this.leadId = playerId;
     this.passed.clear();
 
@@ -226,7 +259,7 @@ export class UpstageCore {
       this.finished.push(playerId);
     }
     this.advanceAfterPlay(playerId);
-    return ok();
+    this.armTurn();
   }
 
   // ---- pass ----
@@ -236,6 +269,88 @@ export class UpstageCore {
     if (!this.currentPlay) return fail("INVALID_ACTION", "리드는 패스할 수 없습니다.");
     this.passed.add(playerId);
     this.advanceTurn(playerId);
+    this.armTurn();
+    return ok();
+  }
+
+  // ---- timers ----
+  // Any client may report an expired deadline (rummikub pattern); the server
+  // trusts only its own clock and also runs the same check on its tick.
+  timeout(): ActionResult {
+    // Nothing expired → nothing public changed → no broadcast needed.
+    return this.tick(Date.now()) ? ok() : { ok: true, privateOnly: true };
+  }
+
+  /** Run every expired deadline. Returns true when the state changed. */
+  tick(now: number): boolean {
+    if (this.result) return false;
+    this.tickNow = now;
+    try {
+      if (this.phase === "declare") {
+        if (this.declareDeadline === null || now < this.declareDeadline) return false;
+        this.resolveDeclare();
+        return true;
+      }
+      if (this.phase === "tax") {
+        if (this.turnDeadline === null || now < this.turnDeadline) return false;
+        for (const receiver of [...this.taxReturnCount.keys()]) this.autoTaxReturn(receiver, "timeout");
+        this.settleTaxIfReady();
+        return true;
+      }
+      if (this.phase === "play" && this.currentTurnId) {
+        if (this.autoPassAt !== null && now >= this.autoPassAt) {
+          this.autoMove("noMove");
+          return true;
+        }
+        if (this.turnDeadline !== null && now >= this.turnDeadline) {
+          this.autoMove("timeout");
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      this.tickNow = null;
+    }
+  }
+
+  /** The one player the hand is waiting on (play turn, or a tax receiver). */
+  getCurrentActorId(): string | null {
+    if (this.phase === "play") return this.currentTurnId;
+    if (this.phase === "tax") {
+      const pending = [...this.taxReturnCount.keys()];
+      return pending.find((id) => this.disconnected.has(id)) ?? pending[0] ?? null;
+    }
+    return null;
+  }
+
+  isTurnTimed(): boolean {
+    if (this.phase === "declare") return true; // the dealing window always runs out
+    return this.turnSeconds !== 0;
+  }
+
+  // Host skip (untimed games only — the room checks the grace). The hand is
+  // kept: a follower passes, a leader hands the lead on without playing. Only
+  // a tax debt has to be paid (weakest cards), or the hand could never start.
+  skipActor(): ActionResult {
+    const actor = this.getCurrentActorId();
+    if (!actor) return fail("INVALID_ACTION", "지금은 넘길 차례가 없습니다.");
+    if (this.phase === "tax") {
+      this.autoTaxReturn(actor, "skip");
+      this.settleTaxIfReady();
+      return ok();
+    }
+    if (this.currentPlay) {
+      this.passed.add(actor);
+      this.advanceTurn(actor);
+    } else {
+      const next = this.nextActiveAfter(actor);
+      if (!next || next === actor) return fail("INVALID_ACTION", "넘겨받을 사람이 없습니다.");
+      this.leadId = next;
+      this.currentTurnId = next;
+      this.passed.clear();
+    }
+    this.markAuto(actor, "skip", "skip");
+    this.armTurn();
     return ok();
   }
 
@@ -299,13 +414,14 @@ export class UpstageCore {
       );
     }
 
-    if (this.declarePlayerId === playerId) {
-      this.declarePlayerId = null;
-      if (this.phase === "declare") {
-        if (this.penalty) this.beginTax();
-        else this.beginPlay();
-      }
+    // The dealing window keeps running to its deadline either way — closing
+    // it early here would reveal that the removed player held both stars.
+    if (this.declareHolderId === playerId) {
+      this.declareHolderId = null;
+      this.declareAnswer = null;
     }
+    const turnBefore = this.currentTurnId;
+    const playBefore = this.currentPlay;
     if (this.endVote) {
       this.endVote.votes.delete(playerId);
       this.resolveEndVote();
@@ -324,6 +440,7 @@ export class UpstageCore {
         this.advanceTurn(playerId);
       }
       this.checkHandOver();
+      if (this.currentTurnId !== turnBefore || this.currentPlay !== playBefore) this.armTurn();
     }
 
     this.settleTaxIfReady();
@@ -354,25 +471,156 @@ export class UpstageCore {
       leadPlayerId: this.leadId,
       currentPlay: this.currentPlay,
       drawnCards: this.drawnCards ? Object.fromEntries(this.drawnCards) : null,
-      declarePlayerId: this.declarePlayerId,
+      // Deprecated and always null: who holds both stars is private.
+      declarePlayerId: null,
       pendingTaxReceivers: [...this.taxReturnCount.keys()],
       lastHandRanking: this.lastHandRanking,
       endVote: this.endVote
-        ? { proposedBy: this.endVote.proposedBy, votes: Object.fromEntries(this.endVote.votes) }
+        ? {
+            proposedBy: this.endVote.proposedBy,
+            votes: Object.fromEntries(this.endVote.votes),
+            ...endVoteTally(
+              this.endVote.votes,
+              this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id),
+            ),
+          }
         : null,
       endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
+      turnSeconds: this.turnSeconds,
+      turnDeadline: this.phase === "declare" ? this.declareDeadline : this.turnDeadline,
+      declareDeadline: this.phase === "declare" ? this.declareDeadline : null,
+      autoPassAt: this.phase === "play" ? this.autoPassAt : null,
+      lastDeclare: this.lastDeclare,
+      lastAuto: this.lastAuto,
     };
   }
 
   getStateFor(playerId: string): UpstagePrivateState {
     const hand = sortHand(this.hands.get(playerId) ?? [], this.maxRank);
+    const isHolder = this.phase === "declare" && this.declareHolderId === playerId;
     return {
       hand,
       holdsBothStars: hand.filter((c) => c.value === "star").length === 2,
+      canDeclare: isHolder && this.declareAnswer === null,
+      declareKind: isHolder
+        ? playerId === this.order[this.order.length - 1]
+          ? "grandRevolt"
+          : "revolt"
+        : null,
+      declared: isHolder ? this.declareAnswer : null,
     };
   }
 
   // ============================ internals ============================
+
+  private now(): number {
+    return this.tickNow ?? Date.now();
+  }
+
+  private markAuto(playerId: string, kind: UpstageLastAuto["kind"], reason: UpstageLastAuto["reason"]): void {
+    this.autoSeq += 1;
+    this.lastAuto = { playerId, kind, reason, seq: this.autoSeq };
+  }
+
+  // (Re)start the clocks for whoever holds the turn now.
+  private armTurn(): void {
+    const turn = this.phase === "play" ? this.currentTurnId : null;
+    this.turnDeadline = turn && this.turnSeconds !== 0 ? this.now() + this.turnSeconds * 1000 : null;
+    this.autoPassAt =
+      turn && this.currentPlay && !this.canBeat(turn) ? this.now() + UPSTAGE_AUTO_PASS_MS : null;
+  }
+
+  // Can this hand beat the standing play at all? (same count, strictly lower
+  // number; stars fill in. A stars-only set is the weakest and beats nothing.)
+  private canBeat(playerId: string): boolean {
+    const play = this.currentPlay;
+    if (!play) return true;
+    const hand = this.hands.get(playerId) ?? [];
+    const stars = hand.filter((c) => c.value === "star").length;
+    const counts = new Map<number, number>();
+    for (const c of hand) {
+      if (c.value !== "star") counts.set(c.value, (counts.get(c.value) ?? 0) + 1);
+    }
+    for (const [value, count] of counts) {
+      if (value < play.value && count + stars >= play.count) return true;
+    }
+    return false;
+  }
+
+  // D-upstage-timeout: follow = pass, lead = every copy of the weakest number.
+  private autoMove(reason: "timeout" | "noMove"): void {
+    const id = this.currentTurnId;
+    if (!id) return;
+    if (this.currentPlay) {
+      this.passed.add(id);
+      this.advanceTurn(id);
+      this.markAuto(id, "pass", reason);
+      this.armTurn();
+      return;
+    }
+    const hand = this.hands.get(id) ?? [];
+    const numbers = hand.filter((c) => c.value !== "star");
+    if (numbers.length === 0) {
+      this.markAuto(id, "lead", reason);
+      this.commitPlay(id, [...hand], this.maxRank + 1);
+      return;
+    }
+    const weakest = Math.max(...numbers.map((c) => c.value as number));
+    this.markAuto(id, "lead", reason);
+    this.commitPlay(
+      id,
+      numbers.filter((c) => c.value === weakest),
+      weakest,
+    );
+  }
+
+  // D-upstage-timeout: give back the N weakest cards. Number cards go first;
+  // the wild stars are only given up when there is nothing else to return.
+  private autoTaxReturn(receiver: string, reason: "timeout" | "skip"): void {
+    const owed = this.taxReturnCount.get(receiver);
+    if (owed == null) return;
+    const hand = sortHand(this.hands.get(receiver) ?? [], this.maxRank);
+    const numbers = hand.filter((c) => c.value !== "star");
+    const stars = hand.filter((c) => c.value === "star");
+    const chosen = [...numbers].reverse().slice(0, owed);
+    for (const star of stars) {
+      if (chosen.length >= owed) break;
+      chosen.push(star);
+    }
+    this.moveTaxCards(receiver, chosen);
+    this.markAuto(receiver, "taxReturn", reason);
+  }
+
+  private moveTaxCards(receiver: string, chosen: UpstageCard[]): void {
+    const giverId = this.taxGiverFor(receiver);
+    const hand = this.hands.get(receiver) ?? [];
+    if (giverId) {
+      this.hands.set(
+        receiver,
+        hand.filter((c) => !chosen.includes(c)),
+      );
+      this.hands.set(giverId, sortHand([...(this.hands.get(giverId) ?? []), ...chosen], this.maxRank));
+    }
+    this.taxReturnCount.delete(receiver);
+  }
+
+  // The dealing window closed: apply the holder's answer (none = just go on).
+  private resolveDeclare(): void {
+    const holder = this.declareHolderId;
+    const revolt = this.declareAnswer === true;
+    this.declareHolderId = null;
+    this.declareAnswer = null;
+    this.declareDeadline = null;
+    if (holder && revolt && this.order.includes(holder)) {
+      // Grand revolt: the biggest penalty-payer (last place) flips the order.
+      const grand = holder === this.order[this.order.length - 1];
+      if (grand) this.order = [...this.order].reverse();
+      this.lastDeclare = { handNumber: this.handNumber, playerId: holder, kind: grand ? "grandRevolt" : "revolt" };
+      this.beginPlay(); // a revolt skips the tax exchange entirely
+      return;
+    }
+    this.beginTax();
+  }
 
   private resetPlayState(): void {
     this.currentTurnId = null;
@@ -426,15 +674,17 @@ export class UpstageCore {
     this.resetPlayState();
     this.drawnCards = null;
     this.dealHand();
-    // Declare window (penalty only): does one player hold both stars?
+    this.lastDeclare = null;
+    this.turnDeadline = null;
+    this.autoPassAt = null;
+    // Penalty on: EVERY hand opens with the same fixed dealing window, holder
+    // or not (D-upstage-declare-window). Opening it only when someone holds
+    // both stars would announce that fact to the whole table.
     if (this.penalty) {
-      const holder = this.starPairHolder();
-      if (holder) {
-        this.declarePlayerId = holder;
-        this.phase = "declare";
-        return;
-      }
-      this.beginTax();
+      this.declareHolderId = this.starPairHolder();
+      this.declareAnswer = null;
+      this.declareDeadline = this.now() + UPSTAGE_DEAL_WINDOW_MS;
+      this.phase = "declare";
       return;
     }
     this.beginPlay();
@@ -469,7 +719,8 @@ export class UpstageCore {
 
   private beginTax(): void {
     this.taxReturnCount.clear();
-    this.taxPairsSnapshot = this.taxPairs();
+    // Fewer than two seats left (removals): nobody to exchange with.
+    this.taxPairsSnapshot = this.order.length >= 2 ? this.taxPairs() : [];
     for (const { giver, receiver, count } of this.taxPairsSnapshot) {
       const giverHand = sortHand(this.hands.get(giver) ?? [], this.maxRank);
       const best = giverHand.slice(0, count); // strongest cards
@@ -481,6 +732,9 @@ export class UpstageCore {
       this.taxReturnCount.set(receiver, count);
     }
     this.phase = "tax";
+    this.turnDeadline = this.turnSeconds !== 0 ? this.now() + this.turnSeconds * 1000 : null;
+    this.autoPassAt = null;
+    this.settleTaxIfReady();
   }
 
   private beginPlay(): void {
@@ -488,8 +742,9 @@ export class UpstageCore {
     this.currentPlay = null;
     this.passed.clear();
     this.finished = [];
-    this.leadId = this.order[0]!;
-    this.currentTurnId = this.order[0]!;
+    this.leadId = this.order[0] ?? null;
+    this.currentTurnId = this.order[0] ?? null;
+    this.armTurn();
   }
 
   // Players still holding cards, in seating/turn order (== this.order).
@@ -550,6 +805,8 @@ export class UpstageCore {
     this.order = [...this.finished]; // reseat by finishing order for next hand
     this.currentTurnId = null;
     this.currentPlay = null;
+    this.turnDeadline = null;
+    this.autoPassAt = null;
     this.phase = "handEnd";
     return true;
   }
@@ -616,5 +873,22 @@ export class UpstageCore {
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
     this.endVote = null;
+    this.turnDeadline = null;
+    this.declareDeadline = null;
+    this.autoPassAt = null;
+  }
+
+  // ----- test-only helpers (deterministic scenarios) -----
+  /** @internal test-only */
+  forTest_setHand(id: string, cards: UpstageCard[]): void {
+    this.hands.set(id, sortHand(cards, this.maxRank));
+  }
+  /** @internal test-only: re-run the dealing-window setup after rigging hands. */
+  forTest_rescanStarHolder(): void {
+    this.declareHolderId = this.starPairHolder();
+  }
+  /** @internal test-only */
+  forTest_rearm(): void {
+    this.armTurn();
   }
 }

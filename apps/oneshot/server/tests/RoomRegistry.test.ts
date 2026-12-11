@@ -34,6 +34,10 @@ describe("RoomRegistry", () => {
         selectedGameId: "kinggame",
         activeGameId: null,
         exists: true,
+        hostNickname: "host",
+        spectatorCount: 0,
+        joinsAsSpectator: false,
+        resumeCandidate: false,
       }),
     });
 

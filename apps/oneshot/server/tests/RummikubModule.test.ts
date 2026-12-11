@@ -4,13 +4,12 @@ import {
   isValidMeld,
   meldValue,
   type PublicPlayerState,
-  type RummikubPrivateState,
   type RummikubPublicState,
   type Tile,
   type TileColor,
 } from "@oneshot/shared";
 import { RummikubModule } from "../src/games/rummikub/RummikubModule";
-import { RummikubCore } from "../src/games/rummikub/rummikubCore";
+import type { RummikubCore } from "../src/games/rummikub/rummikubCore";
 
 // ------------------------------- helpers -------------------------------
 
@@ -19,7 +18,7 @@ const makePlayers = (count: number): PublicPlayerState[] =>
     id: `player-${i + 1}`,
     nickname: `P${i + 1}`,
     avatarKey: `shot-${i + 1}`,
-    themeId: i % 2 === 0 ? "cyber" : "cozy",
+    themeId: i % 2 === 0 ? "arcade" : "pop",
     seatIndex: i,
     isHost: i === 0,
     connectionStatus: "online" as const,
@@ -42,8 +41,8 @@ const start = (count: number, seed = "seed") => {
   return { module, players, host: players[0]! };
 };
 
-const pubOf = (m: RummikubModule) => m.getPublicState() as RummikubPublicState;
-const privOf = (m: RummikubModule, id: string) => m.getStateFor(id) as RummikubPrivateState;
+const pubOf = (m: RummikubModule) => m.getPublicState();
+const privOf = (m: RummikubModule, id: string) => m.getStateFor(id);
 
 // tile constructors
 let seq = 0;
@@ -149,7 +148,7 @@ describe("Rummikub — setup & deal", () => {
   it("rejects configure from a non-host", () => {
     const { module } = start(3);
     const r = act(module, "player-2", RUMMIKUB_ACTIONS.configure, { turnSeconds: 60 }, false);
-    expect(r).toEqual({ ok: false, code: "HOST_ONLY", message: expect.any(String) });
+    expect(r).toEqual({ ok: false, code: "HOST_ONLY", message: expect.any(String) as unknown });
   });
 
   it("rejects an invalid turnSeconds", () => {

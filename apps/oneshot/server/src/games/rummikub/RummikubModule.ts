@@ -68,4 +68,20 @@ export class RummikubModule
   isOver(): GameResult | null {
     return this.core.isOver();
   }
+
+  tick(now: number): boolean {
+    return this.core.tick(now);
+  }
+
+  getCurrentActorId(): string | null {
+    return this.core.getCurrentActorId();
+  }
+
+  isTurnTimed(): boolean {
+    return this.core.isTurnTimed();
+  }
+
+  skipActor(): ActionResult {
+    return this.core.skipActor();
+  }
 }

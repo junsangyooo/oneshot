@@ -18,6 +18,7 @@ import {
   END_VOTE_COOLDOWN_MS,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
+import { endVoteTally } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -219,7 +220,14 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
       waitingOn,
       lastRoundRanking: this.lastRoundRanking ? [...this.lastRoundRanking] : null,
       endVote: this.endVote
-        ? { proposedBy: this.endVote.proposedBy, votes: Object.fromEntries(this.endVote.votes) }
+        ? {
+            proposedBy: this.endVote.proposedBy,
+            votes: Object.fromEntries(this.endVote.votes),
+            ...endVoteTally(
+              this.endVote.votes,
+              this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id),
+            ),
+          }
         : null,
       endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
     };

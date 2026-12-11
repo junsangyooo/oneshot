@@ -12,7 +12,18 @@ export type ErrorCode =
   | "NOT_YOUR_TURN"
   | "RECONNECT_FAILED"
   | "KICKED"
-  | "SERVER_ERROR";
+  | "SERVER_ERROR"
+  // --- added (clients branch on these) ---
+  // Late or duplicate action: the state it was aimed at is already gone (the
+  // server auto-acted on a timeout, or the same clientActionId arrived twice).
+  // Clients should swallow it silently.
+  | "STALE_ACTION"
+  // Start blocked: more seated players than the game's maxPlayers.
+  | "TOO_MANY_PLAYERS"
+  // This seat was resumed on another device; this device's token is void.
+  | "SEAT_TAKEN_OVER"
+  // room:resume asked for a seat that is not a (disconnected) resume candidate.
+  | "RESUME_UNAVAILABLE";
 
 export type ProtocolError = {
   code: ErrorCode;
@@ -35,6 +46,10 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   RECONNECT_FAILED: "다시 연결하지 못했어요.",
   KICKED: "방장이 내보냈어요.",
   SERVER_ERROR: "잠시 후 다시 시도해주세요.",
+  STALE_ACTION: "이미 처리된 동작이에요.",
+  TOO_MANY_PLAYERS: "인원이 너무 많아요. 쉬는 사람을 정해주세요.",
+  SEAT_TAKEN_OVER: "다른 기기에서 이어하고 있어요.",
+  RESUME_UNAVAILABLE: "이어받을 수 있는 자리가 없어요.",
 };
 
 export const RETRYABLE_ERRORS: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
