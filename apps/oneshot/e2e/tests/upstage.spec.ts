@@ -341,4 +341,43 @@ test.describe("업스테이지", () => {
 
     for (const ctx of contexts) await ctx.close();
   });
+
+  // Regression: a watcher has no private state, and `mine?.hand ?? []` made a
+  // fresh array every render that fed an effect → "Maximum update depth
+  // exceeded" and a frozen tab for every spectator of this game.
+  test("a late joiner can watch the table (no render loop without a private hand)", async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs the suite");
+    const { contexts, pages } = await startUpstage(browser, { penalty: false });
+    const [host] = pages as [Page, Page, Page];
+    await expect(host.locator(".up-pile")).toBeVisible({ timeout: 10_000 });
+    const code = new URL(host.url()).pathname.split("/").pop()!;
+
+    const lateContext = await gameContext(browser);
+    const late = await lateContext.newPage();
+    const problems: string[] = [];
+    late.on("pageerror", (error) => problems.push(error.message));
+    late.on("console", (message) => {
+      if (message.type() === "error") problems.push(message.text());
+    });
+    await late.goto(`/r/${code}`);
+    await nicknameInput(late).fill("구경꾼");
+    await nicknameInput(late).press("Enter");
+
+    await expect(late.locator('.scr--upstage.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
+    await expect(late.locator(".gf-spectating")).toBeVisible();
+    await expect(late.locator(".up-pile")).toBeVisible();
+    await expect(late.locator(".gf-dock")).toHaveCount(0); // nothing to press
+    await expect(late.locator(".up-hand .up-stack")).toHaveCount(0); // and no hand to see
+
+    // the table moves on and the watcher's screen follows it — a looping
+    // render would have thrown by now and stopped updating
+    const leader = pages[await findTurnPage(pages)]!;
+    await weakestStack(leader).click();
+    await leader.locator(".up-play").click();
+    await expect(late.locator(".up-pile__cards .up-card")).toHaveCount(1, { timeout: 10_000 });
+    expect(problems.filter((text) => /Maximum update depth|Too many re-renders/.test(text))).toEqual([]);
+
+    await lateContext.close();
+    for (const ctx of contexts) await ctx.close();
+  });
 });

@@ -8,6 +8,7 @@ import type {
   AlloutPublicState,
   AlloutPhase,
   ErrorCode,
+  ErrorDetail,
   GameResult,
   PublicPlayerState,
   TurnSecondsOption,
@@ -34,7 +35,12 @@ import { endVoteTally } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 const COLORLESS: AlloutKind[] = ["plus4", "plus7", "exchange", "reflect", "wild"];
 const isColorless = (kind: AlloutKind): boolean => COLORLESS.includes(kind);
@@ -455,7 +461,10 @@ export class AlloutCore {
     if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`);
+      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+        key: "voteCooldown",
+        params: { seconds: s },
+      });
     }
     this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
     this.resolveEndVote();

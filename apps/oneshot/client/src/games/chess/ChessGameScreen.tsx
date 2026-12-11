@@ -24,6 +24,7 @@ import { fmt, useT } from "../../i18n";
 import { Avatar, Button, Chip, Sheet } from "../../ui/kit";
 import { ActionDock, GameFrame, useSizeBand } from "../frame";
 import type { FrameMenuItem } from "../frame";
+import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 import { ChessBoard } from "./ChessBoard";
 import { ChessPieceArt } from "./ChessPieces";
@@ -229,6 +230,10 @@ export const ChessGameScreen = ({
   useEffect(() => {
     setPending((current) => (current && (current.baseFen !== fen || current.errorSeq !== errorSeq) ? null : current));
   }, [fen, errorSeq]);
+  // A move the server never answered (lost on a dropped link) would keep the
+  // board locked on my optimistic position: back to the server's on reconnect
+  // and after a few seconds.
+  useLockRelease(pending !== null, () => setPending(null));
 
   const position = useMemo(() => (fen ? parseChessFen(fen) : null), [fen]);
   const ended = !pub || pub.phase === "ended";

@@ -23,6 +23,7 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useLangStore, useT } from "../../i18n";
 import { Button, Chip, Sheet, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
+import { useLatest } from "../../ui/useLatest";
 import {
   ActionDock,
   FitBox,
@@ -53,6 +54,9 @@ import { rankLabel } from "../upstage/UpstageGameScreen";
 import { AlloutCardFace, ColorShape, DirectionIcon } from "./AlloutCard";
 import { aroundSeats, canStart, compatible, drawnCardPlayable, handStep, isColorless } from "./rules";
 
+/** one shared empty hand (spectators have no private state): never a fresh [] per render */
+const NO_CARDS: TCard[] = [];
+
 /** seats sit around the stage on bigger screens, up to this many */
 const AROUND_MAX: Partial<Record<SizeBand, number>> = { tablet: 8, wide: 16 };
 
@@ -75,7 +79,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const seated = myPub != null;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
 
-  const hand = mine?.hand ?? [];
+  const hand = mine?.hand ?? NO_CARDS;
   const [selected, setSelected] = useState<string[]>([]);
   const [hint, setHint] = useState<string | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
@@ -101,12 +105,18 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
 
   // feed: what a skill card just did (the table itself shows numbers and attacks)
   const seen = useRef<{ seq: number; myCount: number; round: string } | null>(null);
+  // keyed on the play sequence + my card count; everything else is read as of
+  // the moment it fires (the public state changes identity on every broadcast)
+  const feedLive = useLatest({ pub, currentPlayerId, seated, t });
+  const lastPlaySeq = pub?.lastPlay?.seq;
+  const handCount = hand.length;
   useEffect(() => {
+    const { pub, currentPlayerId, seated, t } = feedLive.current;
     if (!pub) return;
     const seq = pub.lastPlay?.seq ?? 0;
     const prev = seen.current;
     const round = `${pub.phase}|${pub.roundNumber}`;
-    seen.current = { seq, myCount: hand.length, round };
+    seen.current = { seq, myCount: handCount, round };
     // only a play made while this screen watched the same round (not the deal)
     if (!prev || prev.seq === seq || prev.round !== round || !pub.top || pub.phase !== "play" || !pub.lastPlay) return;
     const kind = pub.top.card.kind;
@@ -116,12 +126,12 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     else if (kind === "exchange") {
       const before = prev.myCount - (pub.lastPlay?.byPlayerId === currentPlayerId ? 1 : 0);
       pushFeed(
-        seated && before !== hand.length
-          ? fmt(t("allout.feed.exchangeMine"), { a: before, b: hand.length })
+        seated && before !== handCount
+          ? fmt(t("allout.feed.exchangeMine"), { a: before, b: handCount })
           : t("allout.feed.exchange"),
       );
     }
-  }, [pub?.lastPlay?.seq, hand.length]);
+  }, [lastPlaySeq, handCount, pushFeed, feedLive]);
 
   /* ---------- my turn: what can be played ---------- */
   const activeColor: AlloutColor = pub?.top?.color ?? "red";

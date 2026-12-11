@@ -9,6 +9,7 @@ import { useRoomStore } from "../app/useRoomStore";
 import { exitFullscreen, useFullscreen, useFullscreenPref, enterFullscreen } from "./useFullscreen";
 import { useWakePref, wakeLockSupported } from "./useWakeLock";
 import { Avatar, Button, Segmented, Sheet, TextField, Toggle } from "./kit";
+import { useLatest } from "./useLatest";
 
 /* Settings (SCR-SETTINGS): nickname, avatar, theme, language, keep-screen-on,
    fullscreen. Every change applies at once and is stored on this device;
@@ -38,13 +39,14 @@ export const SettingsModal = ({
   const [nickname, setNickname] = useState(identity.nickname);
   const [nickError, setNickError] = useState<string | null>(null);
 
+  // re-seed only when the sheet opens (not while typing, when the saved name moves)
+  const savedNickname = useLatest(identity.nickname);
   useEffect(() => {
     if (open) {
-      setNickname(identity.nickname);
+      setNickname(savedNickname.current);
       setNickError(null);
     }
-    // re-seed only when the sheet opens
-  }, [open]);
+  }, [open, savedNickname]);
 
   // The character is locked once a game is running (server: updateProfile).
   const inGame = roomState?.phase === "game";

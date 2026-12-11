@@ -5,8 +5,10 @@ import { TURN_SECONDS_OPTIONS } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { useT } from "../../i18n";
 import { Segmented } from "../../ui/kit";
+import { useLatest } from "../../ui/useLatest";
 import type { FrameStatus } from "../frame";
 import { HandCover as FrameHandCover } from "../frame/cover";
+import { useLockRelease } from "../frame/useLockRelease";
 
 /* Small parts the two hand games (upstage, allout) share: the card back, the
    hand cover, the one-line stage feed and the client-side toast. Styles live
@@ -78,13 +80,15 @@ export const showToast = (message: string): void => {
 };
 
 /** `busy` lock for a sent action: released by any state change the caller
-    names in `signature`, and by a server rejection (errorSeq) — AGENTS §7-5. */
+    names in `signature`, by a server rejection (errorSeq) — AGENTS §7-5 — and,
+    for a message that never got an answer, on reconnect / after a few seconds. */
 export const useBusy = (signature: string): readonly [boolean, () => void] => {
   const errorSeq = useRoomStore((s) => s.errorSeq);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setBusy(false);
   }, [signature, errorSeq]);
+  useLockRelease(busy, () => setBusy(false));
   return [busy, useCallback(() => setBusy(true), [])] as const;
 };
 
@@ -123,9 +127,13 @@ export const useTurnWait = (
 /** Fires once per new `lastAuto.seq` (never for the one present at mount). */
 export const useAutoNotice = <T extends { seq: number }>(last: T | null | undefined, onNew: (last: T) => void): void => {
   const seen = useRef<number | null>(null);
+  // keyed on the sequence alone: `last` and `onNew` change identity on every
+  // broadcast / render, and the notice must fire once per seq
+  const live = useLatest({ last, onNew });
+  const seq = last?.seq ?? 0;
   useEffect(() => {
-    const seq = last?.seq ?? 0;
-    if (seen.current !== null && last && seq !== seen.current) onNew(last);
+    const now = live.current;
+    if (seen.current !== null && now.last && seq !== seen.current) now.onNew(now.last);
     seen.current = seq;
-  }, [last?.seq]);
+  }, [seq, live]);
 };

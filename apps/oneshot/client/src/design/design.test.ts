@@ -132,6 +132,14 @@ describe("hub copy helpers", () => {
       }
     }
   });
+  it("fool-liar's lobby rules are its own, not the plain liar game's", () => {
+    for (const lang of ["ko", "en"] as const) {
+      const rules = gameRules(lang, "fool-liar");
+      expect(rules.length, lang).toBeGreaterThan(0);
+      expect(rules[0], lang).toBe(lookup(lang, "foolliar.rules.p1"));
+      expect(rules, lang).not.toEqual(gameRules(lang, "liar"));
+    }
+  });
   it("lists only available games", () => {
     expect(listedGames().every((game) => game.status === "available")).toBe(true);
     expect(listedGames().some((game) => game.id === "arithmetic")).toBe(false);

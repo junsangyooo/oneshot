@@ -485,6 +485,8 @@ const ko: Dict = {
   "lobby.inviteSheet": "친구 초대",
   "lobby.copied.code": "코드를 복사했어요",
   "lobby.copied.link": "링크를 복사했어요",
+  "copy.failed.selected": "복사하지 못했어요 · 선택해 뒀으니 직접 복사해 주세요",
+  "copy.failed.text": "복사하지 못했어요 · 직접 복사해 주세요: {text}",
   "lobby.offlineCount": "연결 끊김 {n}",
   "lobby.showAll": "+{n}명 모두 보기",
   "lobby.selected": "고른 게임",
@@ -877,6 +879,14 @@ const ko: Dict = {
   "error.TOO_MANY_PLAYERS": "인원이 너무 많아요 · 구경할 사람을 정해 주세요",
   "error.SEAT_TAKEN_OVER": "다른 기기에서 이어하고 있어요",
   "error.RESUME_UNAVAILABLE": "이어받을 자리가 없어요",
+  "error.RATE_LIMITED": "너무 빨라요 · 잠시 뒤 다시 해 주세요",
+  // error.detail.<key>: a game's specific reason (ErrorDetail from the server)
+  "error.detail.voteCooldown": "부결된 지 얼마 안 됐어요 · {seconds}초 뒤 다시 발의할 수 있어요",
+  "error.detail.claimWait": "{seconds}초 뒤에 승리를 선언할 수 있어요",
+  "error.detail.rummikub.firstMeld": "첫 등록은 {need}점 이상이어야 해요 (지금 {total}점)",
+  "error.detail.gomoku.forbidden.double-three": "흑은 삼삼(3-3)을 둘 수 없어요",
+  "error.detail.gomoku.forbidden.double-four": "흑은 사사(4-4)를 둘 수 없어요",
+  "error.detail.gomoku.forbidden.overline": "흑은 장목(6목 이상)을 둘 수 없어요",
   "state.takenOver.title": "다른 기기에서 이어하고 있어요",
   "state.takenOver.msg": "같은 자리는 한 기기에서만 할 수 있어요",
   "join.watch": "구경하며 기다리기",
@@ -1377,6 +1387,8 @@ const en: Dict = {
   "lobby.inviteSheet": "Invite friends",
   "lobby.copied.code": "Code copied",
   "lobby.copied.link": "Link copied",
+  "copy.failed.selected": "Couldn't copy · it's selected, copy it yourself",
+  "copy.failed.text": "Couldn't copy · copy it yourself: {text}",
   "lobby.offlineCount": "{n} offline",
   "lobby.showAll": "+{n} · show all",
   "lobby.selected": "Selected game",
@@ -1769,6 +1781,13 @@ const en: Dict = {
   "error.TOO_MANY_PLAYERS": "Too many players · someone has to watch",
   "error.SEAT_TAKEN_OVER": "Playing on another device",
   "error.RESUME_UNAVAILABLE": "No seat to resume",
+  "error.RATE_LIMITED": "Too fast · try again in a moment",
+  "error.detail.voteCooldown": "That vote just failed · you can propose again in {seconds}s",
+  "error.detail.claimWait": "You can claim the win in {seconds}s",
+  "error.detail.rummikub.firstMeld": "Your first meld needs {need}+ points (now {total})",
+  "error.detail.gomoku.forbidden.double-three": "Black can't play a double three (3-3)",
+  "error.detail.gomoku.forbidden.double-four": "Black can't play a double four (4-4)",
+  "error.detail.gomoku.forbidden.overline": "Black can't play an overline (6 or more)",
   "state.takenOver.title": "Playing on another device",
   "state.takenOver.msg": "A seat can be played on one device only",
   "join.watch": "Watch and wait",
@@ -1854,7 +1873,7 @@ export const lookup = (lang: Lang, key: string): string | undefined => DICTS[lan
 
 /* Full rule paragraphs a game already ships for its in-game "?" sheet.
    Prefix differs from the id for a few games. */
-const RULES_PREFIX: Partial<Record<GameId, string>> = { kinggame: "king", "fool-liar": "liar" };
+const RULES_PREFIX: Partial<Record<GameId, string>> = { kinggame: "king", "fool-liar": "foolliar" };
 export const gameRules = (lang: Lang, id: GameId): string[] => {
   const prefix = RULES_PREFIX[id] ?? id;
   const out: string[] = [];

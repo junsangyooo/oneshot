@@ -3,6 +3,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { ChessColor, ChessPiece, ChessPosition, ChessPromotion, ChessSquare } from "@oneshot/shared";
 import { legalChessMoves } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
+import { useLatest } from "../../ui/useLatest";
 import { ChessPieceArt } from "./ChessPieces";
 import { gridArrow } from "./duel";
 
@@ -208,17 +209,18 @@ export const ChessBoard = ({
 
   // Esc: put the piece back / close the promotion picker
   const active = !!selected || !!drag || !!promo;
+  const cancelRef = useLatest(cancelGesture);
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      cancelGesture();
+      cancelRef.current();
       setPromo(null);
       setSelected(null);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [active]);
+  }, [active, cancelRef]);
 
   const promoCell = promo ? cellOf(promo.to, flipped) : null;
   const rect = drag && board ? board.getBoundingClientRect() : null;

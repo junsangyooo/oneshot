@@ -51,8 +51,10 @@ export const useFitTarget = <T extends HTMLElement>(): [T | null, (node: T | nul
   return [node, useCallback((next: T | null) => setNode(next), [])];
 };
 
-/** Re-run `fit` on mount, on every `deps` change, and whenever layout moves. */
-const useFitEffect = (el: HTMLElement | null, fit: (target: HTMLElement) => void, deps: unknown[]): void => {
+/** Re-run `fit` on mount, on every `key` change, and whenever layout moves.
+    `key` is the caller's inputs folded into one primitive, so the dependency
+    list stays a literal the hooks lint can check. */
+const useFitEffect = (el: HTMLElement | null, fit: (target: HTMLElement) => void, key: string | number): void => {
   const fitRef = useRef(fit);
   fitRef.current = fit;
   useLayoutEffect(() => {
@@ -79,7 +81,7 @@ const useFitEffect = (el: HTMLElement | null, fit: (target: HTMLElement) => void
       ro.disconnect();
       if (scheduled) cancelAnimationFrame(scheduled);
     };
-  }, deps);
+  }, [el, key]);
 };
 
 /** Which drawing a tile of this width gets: regular (44) · small (26, the
@@ -121,7 +123,7 @@ export const useFitHand = (el: HTMLElement | null, tileCount: number, gap = 4): 
         set(width);
       }
     },
-    [el, tileCount, gap],
+    `${tileCount}|${gap}`,
   );
 };
 
@@ -164,7 +166,7 @@ export const useFitBoard = (el: HTMLElement | null, signature: string): void => 
       }
       el.classList.toggle("is-scroll", !fitted);
     },
-    [el, signature],
+    signature,
   );
 };
 
@@ -176,6 +178,6 @@ export const useFitRail = (el: HTMLElement | null, seatCount: number): void => {
       const fitted = fitByVar(el, "--rk-seat-scale", 1, 0.5, 0.05);
       el.classList.toggle("is-scroll", !fitted);
     },
-    [el, seatCount],
+    seatCount,
   );
 };

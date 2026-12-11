@@ -9,6 +9,7 @@ import type {
 } from "@oneshot/shared";
 import { ColyseusRoomTransport, JoinRefusedError } from "../transport/ColyseusRoomTransport";
 import { fmt, lookup, subjectParticle, useLangStore } from "../i18n";
+import { errorText } from "./errorText";
 import { storage } from "./storage";
 
 type ConnectionState = "idle" | "connecting" | "connected" | "failed";
@@ -378,7 +379,7 @@ const handleServerEvent = (event: ServerEvent, set: SetStore, get: GetStore): vo
     const refusedJoin = !get().joinResult && !get().roomState;
     if (refusedJoin && (event.code === "RESUME_UNAVAILABLE" || event.code === "INVALID_NICKNAME")) {
       // the form is still on screen: say why and let them try again
-      set({ errorSeq: errorCounter, connectionState: "idle", toast: errorText(event.code, event.message) });
+      set({ errorSeq: errorCounter, connectionState: "idle", toast: errorText(useLangStore.getState().lang, event) });
       return;
     }
     if (terminal || (refusedJoin && event.code === "RECONNECT_FAILED")) {
@@ -402,16 +403,11 @@ const handleServerEvent = (event: ServerEvent, set: SetStore, get: GetStore): vo
             privateGameState: null,
           }
         : {}),
-      toast: terminal || refusedJoin ? null : errorText(event.code, event.message),
+      toast: terminal || refusedJoin ? null : errorText(useLangStore.getState().lang, event),
       screenError: { code: event.code, message: event.message, retryable: event.retryable },
     });
   }
 };
-
-/* Server error messages are Korean only: show our own localized line for the
-   codes we know, and fall back to the server text. */
-const errorText = (code: string, message: string): string =>
-  lookup(useLangStore.getState().lang, `error.${code}`) ?? message;
 
 const userMessage = (error: unknown): string => {
   if (error instanceof Error && error.message.trim().length > 0) {

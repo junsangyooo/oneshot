@@ -326,6 +326,101 @@ describe("KingGameModule — kick / removal", () => {
   });
 });
 
+// Regression (AGENTS §4-B): a turn used to wait on a kicked king / mission
+// target until the host noticed and pressed "next turn".
+describe("KingGameModule — removal never strands the turn", () => {
+  it("kicking the king while the mission is pending deals a new turn", () => {
+    const { module, players, host } = startGame(4, "kick-king");
+    configure(module, host, "mild");
+    const before = module.getPublicState();
+    const king = before.kingPlayerId!;
+
+    module.onPlayerRemoved(king);
+
+    const after = module.getPublicState();
+    expect(after.phase).toBe("command");
+    expect(after.round).toBe(before.round + 1);
+    expect(after.kingPlayerId).not.toBeNull();
+    expect(after.kingPlayerId).not.toBe(king);
+    expect(players.map((p) => p.id)).toContain(after.kingPlayerId);
+    expect(after.availableNumbers).toEqual([1, 2]);
+    // the new king can act right away — nobody had to press anything
+    const slots = module.getStateFor(after.kingPlayerId!).pendingMission!.slots;
+    expect(
+      act(module, after.kingPlayerId!, KING_ACTIONS.reveal, { targetNumbers: after.availableNumbers.slice(0, slots) }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("kicking the king in free mode deals a new turn too", () => {
+    const { module, host } = startGame(4, "kick-king-free");
+    configure(module, host, "free");
+    const king = module.getPublicState().kingPlayerId!;
+    module.onPlayerRemoved(king);
+    const after = module.getPublicState();
+    expect(after.round).toBe(2);
+    expect(after.kingPlayerId).not.toBeNull();
+    expect(after.kingPlayerId).not.toBe(king);
+    expect(module.getCurrentActorId()).toBe(after.kingPlayerId);
+  });
+
+  it("kicking a revealed mission target moves on (no ghost target left on screen)", () => {
+    const { module, host } = startGame(5, "kick-target");
+    configure(module, host, "mild");
+    const king = module.getPublicState().kingPlayerId!;
+    const slots = module.getStateFor(king).pendingMission!.slots;
+    act(module, king, KING_ACTIONS.reveal, { targetNumbers: module.getPublicState().availableNumbers.slice(0, slots) });
+    const revealed = module.getPublicState();
+    expect(revealed.phase).toBe("revealed");
+    const target = revealed.command!.targets[0]!.playerId;
+
+    module.onPlayerRemoved(target);
+
+    const after = module.getPublicState();
+    expect(after.phase).toBe("command");
+    expect(after.round).toBe(revealed.round + 1);
+    expect(after.command).toBeNull();
+    expect(after.kingPlayerId).not.toBe(target);
+  });
+
+  it("kicking a bystander of a revealed mission leaves the turn alone", () => {
+    const { module, players, host } = startGame(6, "kick-bystander");
+    configure(module, host, "mild");
+    const king = module.getPublicState().kingPlayerId!;
+    const slots = module.getStateFor(king).pendingMission!.slots;
+    act(module, king, KING_ACTIONS.reveal, { targetNumbers: module.getPublicState().availableNumbers.slice(0, slots) });
+    const revealed = module.getPublicState();
+    const targets = new Set(revealed.command!.targets.map((target) => target.playerId));
+    const bystander = players.find((p) => p.id !== king && !targets.has(p.id))!;
+
+    module.onPlayerRemoved(bystander.id);
+
+    const after = module.getPublicState();
+    expect(after.phase).toBe("revealed");
+    expect(after.round).toBe(revealed.round);
+    expect(after.command).toEqual(revealed.command);
+  });
+
+  it("a pending 2-target mission that lost its second number is re-dealt", () => {
+    // 3 players = 2 numbers. Find a turn whose mission needs both, then kick a subject.
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const { module, players, host } = startGame(3, `two-slot-${attempt}`);
+      configure(module, host, "mild");
+      const king = module.getPublicState().kingPlayerId!;
+      if (module.getStateFor(king).pendingMission!.slots !== 2) continue;
+      const subject = players.find((p) => p.id !== king)!;
+
+      module.onPlayerRemoved(subject.id);
+
+      const after = module.getPublicState();
+      expect(after.round).toBe(2);
+      expect(after.availableNumbers).toEqual([1]);
+      expect(module.getStateFor(after.kingPlayerId!).pendingMission!.slots).toBe(1);
+      return;
+    }
+    throw new Error("no 2-slot mission was rolled in 40 seeds");
+  });
+});
+
 describe("KingGameModule — bot marathon", () => {
   it("plays many random-mode turns for 2..10 players without breaking", () => {
     for (let count = 2; count <= 10; count += 1) {

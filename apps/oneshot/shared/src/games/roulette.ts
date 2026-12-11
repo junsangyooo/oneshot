@@ -7,9 +7,9 @@
 // `spinStartedAt` timestamp right away; each client runs its own ~ROULETTE_
 // SPIN_MS decelerating spin animation that lands on the winner's slice, then
 // fires `roulette:reveal` once its local animation finishes so the room can
-// advance to the results screen (this engine only re-checks isOver() after an
-// action/lifecycle hook, so a single silent signal is required — see
-// RouletteModule for why the server itself also gates on elapsed time).
+// advance to the results screen. The server's own clock ends the round a
+// moment later if no reveal arrives (see RouletteModule, which also refuses
+// to resolve before the spin time has really elapsed).
 //
 // Single round, no configuration, nothing secret: getStateFor() is empty.
 
@@ -19,6 +19,10 @@ export const defaultRouletteOptions: RouletteOptions = {};
 // Shared by server (minimum time before it will honor a reveal) and client
 // (how long the local spin animation runs) so both sides agree on the pace.
 export const ROULETTE_SPIN_MS = 4200;
+// The server ends the round on its own clock this long after the spin time,
+// in case no client's reveal arrives (lost message, sleeping tabs). Longer than
+// the clients' own "winner on screen" hold, so it never cuts that short.
+export const ROULETTE_SERVER_GRACE_MS = 3000;
 
 export type RouletteSlot = {
   playerId: string;

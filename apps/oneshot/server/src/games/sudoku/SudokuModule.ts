@@ -31,6 +31,9 @@ import type { ActionResult, GameEvent, GameModule } from "../GameModule";
 import { generateSudoku } from "./sudokuGenerator";
 
 const ok = (events?: GameEvent[]): ActionResult => (events ? { ok: true, events } : { ok: true });
+// Pencil notes are private: only the sender's private state changes, so the
+// room answers the sender alone instead of re-broadcasting the whole board.
+const okPrivate = (): ActionResult => ({ ok: true, privateOnly: true });
 const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
 
 const clampInt = (value: unknown, min: number, max: number, fallback: number): number =>
@@ -189,13 +192,13 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     const current = mine[index] ?? 0;
     const on = payload.on ?? (current & bit) === 0;
     mine[index] = on ? current | bit : current & ~bit;
-    return ok();
+    return okPrivate();
   }
 
   private clearNotes(playerId: string, payload: unknown): ActionResult {
     if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸이 올바르지 않습니다.");
     this.notesOf(playerId)[sudokuIndex(payload.row, payload.col)] = 0;
-    return ok();
+    return okPrivate();
   }
 
   // ---- shared hint: reveal one correct cell (the asked one, else a random empty one) ----

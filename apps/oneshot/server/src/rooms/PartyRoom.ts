@@ -1,8 +1,10 @@
 import type { Client } from "@colyseus/core";
 import { Room } from "@colyseus/core";
-import type { ClientToServerMessage, ErrorCode, JoinResult, ServerEvent } from "@oneshot/shared";
+import type { ErrorCode, ErrorDetail, JoinResult, ServerEvent } from "@oneshot/shared";
 import { CLOSE_CODES, ERROR_MESSAGES, MESSAGE_CHANNEL, RETRYABLE_ERRORS } from "@oneshot/shared";
 import { getServerConfig } from "../config/env";
+import { buildErrorEvent, receiveClientMessage } from "./clientMessageGate";
+import { MessageRateLimiter } from "./MessageRateLimiter";
 import { PartyRoomCore } from "./PartyRoomCore";
 import { roomRegistry, type RoomSummary } from "./RoomRegistry";
 
@@ -43,6 +45,7 @@ export class PartyRoom extends Room {
   private readonly playerIdBySessionId = new Map<string, string>();
   private readonly sessionIdByPlayerId = new Map<string, string>();
   private readonly pendingJoinBySessionId = new Map<string, JoinResult>();
+  private readonly rateBySessionId = new Map<string, MessageRateLimiter>();
   private emptyRoomTimer: NodeJS.Timeout | null = null;
   private gameTickTimer: NodeJS.Timeout | null = null;
   private closing = false;
@@ -62,8 +65,8 @@ export class PartyRoom extends Room {
         const client = this.clientForPlayer(playerId);
         client?.send(MESSAGE_CHANNEL.event, { type: "game:privateState", state } satisfies ServerEvent);
       },
-      sendError: (playerId, code, devMessage, clientActionId) => {
-        this.sendErrorToClient(this.clientForPlayer(playerId), code, devMessage, clientActionId);
+      sendError: (playerId, code, devMessage, clientActionId, detail) => {
+        this.sendErrorToClient(this.clientForPlayer(playerId), code, devMessage, clientActionId, detail);
       },
       broadcastNotice: (notice) => {
         this.broadcast(MESSAGE_CHANNEL.event, { type: "room:notice", notice } satisfies ServerEvent);
@@ -119,26 +122,56 @@ export class PartyRoom extends Room {
     }, GAME_TICK_MS);
 
     this.onMessage(MESSAGE_CHANNEL.hello, (client) => {
-      this.sendInitialSnapshot(client);
-    });
-    this.onMessage(MESSAGE_CHANNEL.clientToServer, (client, message: ClientToServerMessage) => {
-      const playerId = this.playerIdBySessionId.get(client.sessionId);
-      if (playerId) {
-        this.core.handleMessage(playerId, message);
+      try {
+        this.sendInitialSnapshot(client);
+      } catch (error) {
+        console.error("[party-room] hello failed", error);
       }
     });
+    // `raw` is whatever the socket sent — it is validated in the gate, which
+    // also never lets a handler error escape into the WebSocket listener.
+    this.onMessage(MESSAGE_CHANNEL.clientToServer, (client, raw: unknown) => {
+      const playerId = this.playerIdBySessionId.get(client.sessionId);
+      if (!playerId) {
+        return;
+      }
+      const now = Date.now();
+      let limiter = this.rateBySessionId.get(client.sessionId);
+      if (!limiter) {
+        limiter = new MessageRateLimiter(now);
+        this.rateBySessionId.set(client.sessionId, limiter);
+      }
+      receiveClientMessage({
+        raw,
+        now,
+        limiter,
+        handle: (message) => {
+          this.core.handleMessage(playerId, message);
+        },
+        reply: (code, devMessage, clientActionId) => {
+          this.sendErrorToClient(client, code, devMessage, clientActionId);
+        },
+      });
+    });
+    // Any other message type is not part of the protocol: ignore it.
+    this.onMessage("*", () => {});
     this.scheduleEmptyRoomCleanup();
   }
 
-  override onJoin(client: Client, options: PartyRoomJoinOptions): void {
+  override onJoin(client: Client, rawOptions: PartyRoomJoinOptions | null | undefined): void {
     this.cancelEmptyRoomTimer();
 
-    const outcome = options.reconnectToken
-      ? this.core.reconnect({ reconnectToken: options.reconnectToken })
+    // Join options come straight off the wire too.
+    const options: PartyRoomJoinOptions =
+      typeof rawOptions === "object" && rawOptions !== null ? rawOptions : {};
+    const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+    const reconnectToken = text(options.reconnectToken);
+    const outcome = reconnectToken
+      ? this.core.reconnect({ reconnectToken })
       : this.core.join({
-          nickname: options.nickname,
-          avatarKey: options.avatarKey,
-          themeId: options.themeId,
+          nickname: text(options.nickname),
+          avatarKey: text(options.avatarKey),
+          themeId: text(options.themeId),
           resume: options.resume === true,
         });
 
@@ -161,6 +194,7 @@ export class PartyRoom extends Room {
     const playerId = this.playerIdBySessionId.get(client.sessionId);
     this.playerIdBySessionId.delete(client.sessionId);
     this.pendingJoinBySessionId.delete(client.sessionId);
+    this.rateBySessionId.delete(client.sessionId);
     if (!playerId) {
       return;
     }
@@ -243,17 +277,12 @@ export class PartyRoom extends Room {
     code: ErrorCode,
     devMessage: string,
     clientActionId?: string,
+    detail?: ErrorDetail,
   ): void {
     if (!client) {
       return;
     }
-    client.send(MESSAGE_CHANNEL.event, {
-      type: "error",
-      code,
-      message: ERROR_MESSAGES[code] ?? devMessage,
-      retryable: RETRYABLE_ERRORS.has(code),
-      ...(clientActionId !== undefined ? { clientActionId } : {}),
-    } satisfies ServerEvent);
+    client.send(MESSAGE_CHANNEL.event, buildErrorEvent(code, devMessage, clientActionId, detail));
   }
 
   private closeRoom(): void {

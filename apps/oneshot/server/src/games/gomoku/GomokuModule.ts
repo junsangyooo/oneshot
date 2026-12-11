@@ -1,5 +1,6 @@
 import type {
   ErrorCode,
+  ErrorDetail,
   GameAction,
   GameResult,
   GomokuBoard,
@@ -33,7 +34,12 @@ import { Randomizer } from "../../core/Randomizer";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 const FORBIDDEN_MESSAGES = {
   "double-three": "흑은 삼삼(3-3)을 둘 수 없습니다.",
@@ -190,6 +196,12 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     return { color: this.colorOf(playerId) };
   }
 
+  /** Room clock: the turn limit ends the game by itself, even if no client
+   * ever reports the timeout. */
+  tick(now: number): boolean {
+    return this.expireIfLate(now);
+  }
+
   onPlayerLeave(playerId: string): void {
     const color = this.colorOf(playerId);
     if (color && this.disconnectedSince[color] === null) this.disconnectedSince[color] = Date.now();
@@ -248,7 +260,11 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     }
     const check = checkGomokuMove(this.board, x, y, color, this.options.rule);
     if (!check.ok) {
-      if (check.reason === "forbidden") return fail("INVALID_ACTION", FORBIDDEN_MESSAGES[check.forbidden]);
+      if (check.reason === "forbidden") {
+        return fail("INVALID_ACTION", FORBIDDEN_MESSAGES[check.forbidden], {
+          key: `gomoku.forbidden.${check.forbidden}`,
+        });
+      }
       return fail(
         "INVALID_ACTION",
         check.reason === "occupied" ? "이미 돌이 놓인 자리입니다." : "판 밖에는 둘 수 없습니다.",
@@ -302,7 +318,13 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     const since = this.disconnectedSince[gomokuOpponent(color)];
     if (since === null) return fail("INVALID_ACTION", "상대가 접속 중입니다.");
     const left = GOMOKU_CLAIM_AFTER_MS - (Date.now() - since);
-    if (left > 0) return fail("INVALID_ACTION", `${Math.ceil(left / 1000)}초 후에 승리를 선언할 수 있습니다.`);
+    if (left > 0) {
+      const seconds = Math.ceil(left / 1000);
+      return fail("INVALID_ACTION", `${seconds}초 후에 승리를 선언할 수 있습니다.`, {
+        key: "claimWait",
+        params: { seconds },
+      });
+    }
     this.end(color, "abandoned");
     return ok();
   }
@@ -336,8 +358,8 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     this.turnDeadline = this.options.turnSeconds === 0 ? null : Date.now() + this.options.turnSeconds * 1000;
   }
 
-  private expireIfLate(): boolean {
-    if (this.result || this.turnDeadline === null || Date.now() < this.turnDeadline) return false;
+  private expireIfLate(now: number = Date.now()): boolean {
+    if (this.result || this.turnDeadline === null || now < this.turnDeadline) return false;
     this.end(gomokuOpponent(this.turn), "timeout");
     return true;
   }

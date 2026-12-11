@@ -7,6 +7,7 @@ import { useT } from "../i18n";
 import { useTheme } from "../theme";
 import { GAME_GLYPHS, UI_ICONS } from "./icons.generated";
 import type { IconName } from "./icons.generated";
+import { useLatest } from "./useLatest";
 
 /* =========================================================
    UI kit — the shared primitives of the pop/arcade design.
@@ -573,6 +574,10 @@ export const Sheet = ({
   const t = useT();
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  // The listener is bound once per open, but Esc must call the onClose of the
+  // CURRENT render: the one from the opening render closes over old state
+  // (the settings sheet saved the nickname as it was when it opened).
+  const onCloseRef = useLatest(onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -581,7 +586,7 @@ export const Sheet = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -589,8 +594,7 @@ export const Sheet = ({
       document.removeEventListener("keydown", onKey);
       previous?.focus?.();
     };
-    // onClose identity may change every render; the effect is keyed on `open`
-  }, [open]);
+  }, [open, onCloseRef]);
 
   if (!open) return null;
   return (

@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { clientConfig } from "../config/env";
 import { useRoomStore } from "../app/useRoomStore";
 import { fmt, useT } from "../i18n";
+import { copyText, selectShownText } from "../ui/clipboard";
 import { Button, IconButton, Sheet } from "../ui/kit";
 
 /* Invite pieces of the lobby. Copy buttons copy EXACTLY what their label says:
@@ -36,10 +37,21 @@ export const useInviteActions = (roomCode: string) => {
   const t = useT();
   const joinUrl = joinUrlFor(roomCode);
   const toast = (message: string) => useRoomStore.setState({ toast: message });
+  // The clipboard can be missing or refuse (insecure origin, in-app browser,
+  // no permission). Then: select the text where it is shown and say what to do
+  // — a copy button that silently does nothing reads as broken.
+  const copy = (text: string, done: string) =>
+    void copyText(text).then((copied) => {
+      if (copied) {
+        toast(done);
+        return;
+      }
+      toast(selectShownText(text) ? t("copy.failed.selected") : fmt(t("copy.failed.text"), { text }));
+    });
   return {
     joinUrl,
-    copyCode: () => void navigator.clipboard.writeText(roomCode).then(() => toast(t("lobby.copied.code"))),
-    copyLink: () => void navigator.clipboard.writeText(joinUrl).then(() => toast(t("lobby.copied.link"))),
+    copyCode: () => copy(roomCode, t("lobby.copied.code")),
+    copyLink: () => copy(joinUrl, t("lobby.copied.link")),
     share: () =>
       void navigator
         .share({ title: "OneShot", text: fmt(t("lobby.shareText"), { code: roomCode }), url: joinUrl })

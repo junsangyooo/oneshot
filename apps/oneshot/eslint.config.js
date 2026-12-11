@@ -1,4 +1,5 @@
 import js from "@eslint/js";
+import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
@@ -37,6 +38,16 @@ export default tseslint.config(
           "varsIgnorePattern": "^_"
         }
       ]
+    },
+  },
+  {
+    // Hooks: a missing dependency is how a stale closure (or a render loop fed
+    // by a fresh `?? []`) gets in. Fix the deps; do not disable the rule.
+    files: ["client/**/*.ts", "client/**/*.tsx"],
+    plugins: { "react-hooks": reactHooks },
+    rules: {
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "error",
     },
   },
   {

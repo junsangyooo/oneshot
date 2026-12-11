@@ -7,7 +7,8 @@ import { fmt, useT } from "../../i18n";
 import { Button, Icon, IconButton, Segmented } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
 import { useAutoFullscreen, useFullscreenPref } from "../../ui/useFullscreen";
-import { ActionDock, GameFrame, HandCover, Seat, SetupRow, SetupStage, seatsFromRoom, useFrame, useHandCover, useSizeBand } from "../frame";
+import { useLatest } from "../../ui/useLatest";
+import { ActionDock, GameFrame, HandCover, Seat, SetupRow, SetupStage, seatsFromRoom, useFrame, useHandCover, useLockRelease, useSizeBand } from "../frame";
 import type { FrameMenuItem, FrameSeat, FrameStatus } from "../frame";
 import type { GameScreenProps } from "../registry";
 import {
@@ -239,7 +240,11 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const serverSig =
     `${turnNumber}|${pub?.phase}|${handSig}` +
     `|${(pub?.board ?? []).map((m) => m.tiles.map((x) => x.id).join("-")).join("_")}`;
+  // The effects below fire on a SIGNATURE (serverSig, an event seq) and read
+  // the rest as of that moment: the state objects are new on every broadcast.
+  const live = useLatest({ pub, me, currentPlayerId });
   useEffect(() => {
+    const { pub, me, currentPlayerId } = live.current;
     setStage((prev) => {
       const midEdit = playedTileIds(prev).length > 0 && pub?.currentTurnPlayerId === currentPlayerId;
       return midEdit ? prev : stageFromServer(pub?.board ?? [], me?.hand ?? []);
@@ -249,7 +254,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     setHover(null);
     setLockHint(null);
     setBusy(false);
-  }, [serverSig]);
+  }, [serverSig, live]);
 
   // set when I press "draw": a draw of mine that I did not ask for is a timeout
   const drawAskedRef = useRef(false);
@@ -262,17 +267,24 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     setBusy(false);
     drawAskedRef.current = false;
   }, [errorSeq]);
+  // …and a message that got no answer at all (lost on a dropped link) must not
+  // latch it either: released on reconnect and after a few seconds.
+  useLockRelease(busy, () => {
+    setBusy(false);
+    drawAskedRef.current = false;
+  });
 
   // Opponent commit glow.
   const eventSeq = pub?.lastEvent?.seq ?? 0;
   useEffect(() => {
+    const { pub, currentPlayerId } = live.current;
     if (pub?.lastEvent?.kind === "commit" && pub.lastEvent.playerId !== currentPlayerId) {
       setGlowMelds(pub.lastEvent.meldIds ?? []);
       const timer = setTimeout(() => setGlowMelds([]), 900);
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, [eventSeq]);
+  }, [eventSeq, live]);
 
   const tileName = (tile: Tile): string =>
     tile.kind === "joker" ? t("rummikub.tile.joker") : `${t(`rummikub.tile.${tile.color}`)} ${tile.num}`;
@@ -285,7 +297,10 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const toldSeqRef = useRef(0);
   const waitSeqRef = useRef(0);
   const primedRef = useRef(false);
+  const tellLive = useLatest({ t, tileName });
   useEffect(() => {
+    const { pub, me, currentPlayerId } = live.current;
+    const { t, tileName } = tellLive.current;
     const hand = me?.hand ?? [];
     const before = handRef.current;
     handRef.current = new Set(hand.map((x) => x.id));
@@ -321,7 +336,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     useRoomStore.setState({
       toast: gain ? fmt(t("rummikub.toast.timeoutTile"), { tile: tileName(gain) }) : t("rummikub.toast.timeout"),
     });
-  }, [eventSeq, handSig]);
+  }, [eventSeq, handSig, live, tellLive]);
 
   // Ticks for every seat, not just the active one — spectators need to feel the
   // clock too, and it makes a stalled turn obvious.

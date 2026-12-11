@@ -1,5 +1,6 @@
 import type {
   ErrorCode,
+  ErrorDetail,
   GameResult,
   PublicPlayerState,
   TurnSecondsOption,
@@ -30,7 +31,12 @@ import type { ActionResult } from "../GameModule";
 const ok = (): ActionResult => ({ ok: true });
 // Accepted, but nothing the table may see changed (a secret answer).
 const okPrivate = (): ActionResult => ({ ok: true, privateOnly: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 // Sort a hand strongest-first (lowest value), stars last.
 const sortHand = (cards: UpstageCard[], maxRank: number): UpstageCard[] =>
@@ -361,7 +367,10 @@ export class UpstageCore {
     if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`);
+      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+        key: "voteCooldown",
+        params: { seconds: s },
+      });
     }
     this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
     this.resolveEndVote();
@@ -391,6 +400,11 @@ export class UpstageCore {
   }
 
   onPlayerRemoved(playerId: string): void {
+    // Who plays after the removed seat MUST be read while that seat is still
+    // in `order` — once it is filtered out, its index is -1 and "the next
+    // seat" silently becomes order[0] (the turn jumped to the top player).
+    const successor = this.nextActiveAfter(playerId);
+
     this.players = this.players.filter((p) => p.id !== playerId);
     this.hands.delete(playerId);
     this.cumulative.delete(playerId);
@@ -433,11 +447,10 @@ export class UpstageCore {
         // trick (no ghost currentPlay/leadId) and let the next active seat lead.
         this.currentPlay = null;
         this.passed.clear();
-        const next = this.nextActiveAfter(playerId);
-        this.leadId = next;
-        this.currentTurnId = next;
+        this.leadId = successor;
+        this.currentTurnId = successor;
       } else if (this.currentTurnId === playerId) {
-        this.advanceTurn(playerId);
+        this.advanceTurn(playerId, successor);
       }
       this.checkHandOver();
       if (this.currentTurnId !== turnBefore || this.currentPlay !== playBefore) this.armTurn();
@@ -752,8 +765,10 @@ export class UpstageCore {
     return this.order.filter((id) => (this.hands.get(id) ?? []).length > 0);
   }
 
+  // The next seat after `playerId` (never `playerId` itself) that still holds
+  // cards. `playerId` must still be in `order` — see onPlayerRemoved.
   private nextActiveAfter(playerId: string): string | null {
-    const active = this.activeIds();
+    const active = this.activeIds().filter((id) => id !== playerId);
     if (active.length === 0) return null;
     const idx = this.order.indexOf(playerId);
     for (let step = 1; step <= this.order.length; step += 1) {
@@ -769,7 +784,9 @@ export class UpstageCore {
     this.advanceTurn(playerId);
   }
 
-  private advanceTurn(fromId: string): void {
+  // `successor`: pass it when `fromId` has already left `order` (a removal),
+  // where the next seat can no longer be derived from the order.
+  private advanceTurn(fromId: string, successor?: string | null): void {
     // Trick ends when every other active player has passed since the last play.
     const active = this.activeIds();
     const leaderStillIn = active.includes(this.leadId ?? "");
@@ -784,7 +801,7 @@ export class UpstageCore {
       this.leadId = this.currentTurnId;
       return;
     }
-    const next = this.nextActiveAfter(fromId);
+    const next = successor !== undefined ? successor : this.nextActiveAfter(fromId);
     this.currentTurnId = next;
     if (next == null) this.checkHandOver();
   }

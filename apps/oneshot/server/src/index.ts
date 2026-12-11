@@ -13,12 +13,17 @@ import express from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import { getServerConfig } from "./config/env";
+import { installProcessGuards } from "./core/processGuards";
 import {
   getRoomSummaryByCode,
   PartyRoom,
   releaseReservedRoomCode,
   reserveAvailableRoomCode,
 } from "./rooms/PartyRoom";
+
+// A handler bug must be logged, not fatal: one bad message would otherwise
+// take every room on this process down with it.
+installProcessGuards();
 
 const config = getServerConfig();
 const app = express();
@@ -80,9 +85,11 @@ app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use(express.json());
 
 // Throttle room creation so a single client can't spin up unlimited rooms.
+// Test servers may lift the limit (CREATE_ROOM_LIMIT_PER_MIN); production keeps 30/min.
+const createRoomLimitPerMin = Number(process.env.CREATE_ROOM_LIMIT_PER_MIN) || 30;
 const createRoomLimiter = rateLimit({
   windowMs: 60_000,
-  max: 30,
+  max: createRoomLimitPerMin,
   standardHeaders: true,
   legacyHeaders: false,
   message: { code: "RATE_LIMITED", message: "잠시 후 다시 시도해 주세요." },

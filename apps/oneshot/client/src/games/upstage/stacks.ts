@@ -108,14 +108,25 @@ export const selectionCardIds = (sel: Selection, stacks: Stack[]): string[] =>
   stacks.flatMap((stack) => stack.cards.slice(0, sel[String(stack.key)] ?? 0).map((card) => card.id));
 
 /** Drops picks that no longer exist in the hand (after a play / exchange). */
+/** Returns `sel` ITSELF when nothing had to go: this feeds a setState inside
+    an effect, and a fresh object every time would re-render for nothing (and,
+    together with a hand that changes identity each render, forever). */
 export const pruneSelection = (sel: Selection, stacks: Stack[]): Selection => {
   const out: Selection = {};
   for (const stack of stacks) {
     const n = Math.min(sel[String(stack.key)] ?? 0, stack.cards.length);
     if (n > 0) out[String(stack.key)] = n;
   }
-  return out;
+  const keys = Object.keys(sel);
+  const same = keys.length === Object.keys(out).length && keys.every((key) => sel[key] === out[key]);
+  return same ? sel : out;
 };
+
+const NO_CARDS: UpstageCard[] = [];
+/** My hand, or ONE shared empty array when I have none (a spectator's private
+    state is null). `mine?.hand ?? []` made a new array every render, which
+    rebuilt the stacks, re-ran the prune effect, set state, rendered again… */
+export const handOf = (mine: { hand: UpstageCard[] } | null | undefined): UpstageCard[] => mine?.hand ?? NO_CARDS;
 
 const withCount = (sel: Selection, key: string, n: number): Selection => {
   const out = { ...sel };

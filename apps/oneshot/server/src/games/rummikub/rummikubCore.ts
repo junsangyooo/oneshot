@@ -1,6 +1,7 @@
 import type {
   BoardMeld,
   ErrorCode,
+  ErrorDetail,
   GameResult,
   PublicPlayerState,
   RummikubDeckCount,
@@ -29,7 +30,12 @@ import { endVoteTally } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 // Stable sort key for a player's hand: numbers by (color, num), jokers last.
 const COLOR_ORDER = ["red", "blue", "orange", "black"];
@@ -235,7 +241,11 @@ export class RummikubCore {
       }
       const total = newMelds.reduce((s, tiles) => s + meldValue(tiles), 0);
       if (total < RUMMIKUB_INITIAL_MELD_MIN) {
-        return fail("INVALID_ACTION", `첫 등록은 30점 이상이어야 합니다. (현재 ${total}점)`);
+        return fail(
+          "INVALID_ACTION",
+          `첫 등록은 ${RUMMIKUB_INITIAL_MELD_MIN}점 이상이어야 합니다. (현재 ${total}점)`,
+          { key: "rummikub.firstMeld", params: { need: RUMMIKUB_INITIAL_MELD_MIN, total } },
+        );
       }
     }
 
@@ -349,7 +359,10 @@ export class RummikubCore {
     if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`);
+      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+        key: "voteCooldown",
+        params: { seconds: s },
+      });
     }
     this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
     this.resolveEndVote();

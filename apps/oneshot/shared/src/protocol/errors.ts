@@ -23,7 +23,19 @@ export type ErrorCode =
   // This seat was resumed on another device; this device's token is void.
   | "SEAT_TAKEN_OVER"
   // room:resume asked for a seat that is not a (disconnected) resume candidate.
-  | "RESUME_UNAVAILABLE";
+  | "RESUME_UNAVAILABLE"
+  // This connection sent messages faster than the per-connection budget; the
+  // excess was dropped. Sent at most once a second.
+  | "RATE_LIMITED";
+
+/** A stable, language-neutral reason riding along with a game error so each
+ * client can say it in its own language (`error.detail.<key>` in the client
+ * dictionary, `{name}` placeholders filled from params). The Korean `message`
+ * stays as the fallback. */
+export type ErrorDetail = {
+  key: string;
+  params?: Record<string, string | number>;
+};
 
 export type ProtocolError = {
   code: ErrorCode;
@@ -50,6 +62,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   TOO_MANY_PLAYERS: "인원이 너무 많아요. 쉬는 사람을 정해주세요.",
   SEAT_TAKEN_OVER: "다른 기기에서 이어하고 있어요.",
   RESUME_UNAVAILABLE: "이어받을 수 있는 자리가 없어요.",
+  RATE_LIMITED: "너무 빨라요. 잠시 후 다시 시도해주세요.",
 };
 
 export const RETRYABLE_ERRORS: ReadonlySet<ErrorCode> = new Set<ErrorCode>([

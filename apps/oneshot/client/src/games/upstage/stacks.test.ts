@@ -3,7 +3,9 @@ import type { UpstageCard, UpstagePlay } from "@oneshot/shared";
 import {
   buildStacks,
   canFollow,
+  handOf,
   playLock,
+  pruneSelection,
   selectionCardIds,
   stackPlayable,
   stackRows,
@@ -83,5 +85,48 @@ describe("upstage stacks", () => {
     expect(stackRows([1, 2, 3, 4, 5, 6, 7], 7)).toHaveLength(1);
     expect(stackRows([...Array(13).keys()], 7).map((r) => r.length)).toEqual([7, 6]);
     expect(stackRows([...Array(14).keys()], 7).map((r) => r.length)).toEqual([7, 7]);
+  });
+});
+
+/* Regression: a spectator has no private state. `mine?.hand ?? []` gave a new
+   array each render → new stacks → the prune effect set a new selection →
+   render → … an infinite render loop that froze the spectator's tab. */
+describe("upstage spectator render loop", () => {
+  it("no private state yields the SAME empty hand every time", () => {
+    expect(handOf(null)).toBe(handOf(null));
+    expect(handOf(undefined)).toBe(handOf(null));
+    expect(handOf(null)).toEqual([]);
+    const hand = cards(3, 4);
+    expect(handOf({ hand })).toBe(hand);
+  });
+
+  it("pruning a selection that needs no change returns the same object (no state churn)", () => {
+    const empty = {};
+    expect(pruneSelection(empty, buildStacks(handOf(null)))).toBe(empty);
+    const stacks = buildStacks(cards(3, 3, 5, "star"));
+    const sel = { "3": 2, star: 1 };
+    expect(pruneSelection(sel, stacks)).toBe(sel);
+  });
+
+  it("still prunes what the hand no longer holds", () => {
+    const stacks = buildStacks(cards(3, 5));
+    expect(pruneSelection({ "3": 2, "9": 1, star: 1 }, stacks)).toEqual({ "3": 1 });
+  });
+
+  it("the render → effect cycle settles for a spectator", () => {
+    // what the screen does each render: hand → stacks (memo on hand) → prune (effect on stacks)
+    let selection = {};
+    let lastHand: unknown = null;
+    let renders = 0;
+    for (; renders < 50; renders += 1) {
+      const hand = handOf(null);
+      const stacksChanged = hand !== lastHand;
+      lastHand = hand;
+      if (!stacksChanged) break; // memo holds → effect does not run → no further render
+      const next = pruneSelection(selection, buildStacks(hand));
+      if (next === selection) break; // same state → React bails out
+      selection = next;
+    }
+    expect(renders).toBeLessThan(2);
   });
 });

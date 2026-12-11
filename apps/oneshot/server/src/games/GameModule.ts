@@ -1,5 +1,6 @@
 import type {
   ErrorCode,
+  ErrorDetail,
   GameAction,
   GameId,
   GameResult,
@@ -11,7 +12,8 @@ export type ActionResult =
   // room then updates only the actor — no broadcast, no actionSeq bump — so the
   // rest of the table cannot even tell that someone acted.
   | { ok: true; events?: GameEvent[]; privateOnly?: boolean }
-  | { ok: false; code: ErrorCode; message: string };
+  // detail: a stable sub-code + params so clients can localize the reason.
+  | { ok: false; code: ErrorCode; message: string; detail?: ErrorDetail };
 
 export type GameEvent = {
   type: string;

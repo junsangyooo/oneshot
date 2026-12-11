@@ -17,6 +17,7 @@ import {
   useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameRules } from "../frame";
+import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 import { NoCard, SecretCard } from "../secret/SecretCard";
 
@@ -49,6 +50,8 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   useEffect(() => {
     setBusy(false);
   }, [pub?.phase, errorSeq]);
+  // …and so does a message that got no answer (reconnect / a few seconds)
+  useLockRelease(busy, () => setBusy(false));
 
   const sendAction = (type: string, payload?: unknown) =>
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });

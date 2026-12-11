@@ -13,6 +13,7 @@ import { fmt, useT } from "../../i18n";
 import { Avatar, Button, Chip, Toggle } from "../../ui/kit";
 import { ActionDock, GameFrame, useFrame, useSizeBand } from "../frame";
 import type { FrameMenuItem } from "../frame";
+import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 import {
   ClaimChip,
@@ -141,6 +142,8 @@ export const GomokuGameScreen = ({
       current && (current.turnNumber !== turnNumber || current.errorSeq !== errorSeq) ? null : current,
     );
   }, [turnNumber, errorSeq]);
+  // a stone the server never answered (lost message) must not freeze the board
+  useLockRelease(pending !== null, () => setPending(null));
 
   // the move clock I can see ran out: tell the server (it checks its own deadline)
   const deadline = !ended ? (pub?.turnDeadline ?? null) : null;

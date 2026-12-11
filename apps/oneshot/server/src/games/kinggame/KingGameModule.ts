@@ -130,8 +130,7 @@ export class KingGameModule
 
   onPlayerRemoved(playerId: string): void {
     // A kick is permanent: drop the player from the deal roster so future turns
-    // (and the 2-player number-count guarantee) reflect the live room. The
-    // current turn is recovered by the host pressing "next turn".
+    // (and the 2-player number-count guarantee) reflect the live room.
     this.players = this.players.filter((player) => player.id !== playerId);
     const removed = this.assignments.get(playerId);
     this.assignments.delete(playerId);
@@ -141,8 +140,28 @@ export class KingGameModule
     if (removed?.number != null) {
       this.availableNumbers = this.availableNumbers.filter((number) => number !== removed.number);
     }
-    if (this.kingPlayerId === playerId) {
+    const wasKing = this.kingPlayerId === playerId;
+    if (wasKing) {
       this.kingPlayerId = null;
+    }
+    if (this.phase === "setup" || this.players.length === 0) {
+      return;
+    }
+
+    // The turn must not wait on someone who is gone (it used to sit there
+    // until the host noticed and pressed "next turn"):
+    // - the king left → nobody can issue / close this turn;
+    // - a revealed mission names the removed player → it cannot be carried out;
+    // - the pending mission needs more numbers than are left → it cannot be issued.
+    const wasTarget =
+      this.phase === "revealed" &&
+      (this.command?.targets.some((target) => target.playerId === playerId) ?? false);
+    const missionUnplayable =
+      this.phase === "command" &&
+      this.pendingMission != null &&
+      this.pendingMission.slots > this.availableNumbers.length;
+    if (wasKing || wasTarget || missionUnplayable) {
+      this.beginTurn(this.round + 1);
     }
   }
 

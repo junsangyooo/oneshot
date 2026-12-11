@@ -8,7 +8,7 @@ import type {
   RoulettePublicState,
   RouletteSlot,
 } from "@oneshot/shared";
-import { ROULETTE_ACTIONS, ROULETTE_SPIN_MS } from "@oneshot/shared";
+import { ROULETTE_ACTIONS, ROULETTE_SERVER_GRACE_MS, ROULETTE_SPIN_MS } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
 import type { ActionResult, GameModule } from "../GameModule";
 
@@ -20,11 +20,10 @@ const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, c
 // from the injected seed, never the client. Nothing is secret, so
 // getStateFor() is empty (same convention as dice).
 //
-// There is no player input, ever — so nothing would normally trigger this
-// engine's isOver() re-check (PartyRoomCore only sweeps it after a
-// handleAction/lifecycle hook, see settleGameOutcome). Every client fires a
-// single ROULETTE_ACTIONS.reveal action once its own local spin animation
-// finishes; this module only lets isOver() return the result once
+// There is no player input, ever. Every client fires a single
+// ROULETTE_ACTIONS.reveal action once its own local spin animation finishes,
+// and the room clock (tick) ends the round by itself a moment later if none
+// arrives. This module only lets isOver() return the result once
 // ROULETTE_SPIN_MS has actually elapsed since start(), regardless of when
 // that action arrives — a spoofed/early reveal from one client cannot
 // truncate the spin (and the suspense) for the rest of the room.
@@ -81,6 +80,17 @@ export class RouletteModule implements GameModule<RouletteOptions, RoulettePubli
     return this.result;
   }
 
+  // Room clock: the round ends by itself. The clients' reveal message is only
+  // a (faster) hint — if it is lost, or every client is asleep, the wheel must
+  // still stop. The grace lets each client's own spin animation finish first.
+  tick(now: number): boolean {
+    if (this.result || now - this.spinStartedAt < ROULETTE_SPIN_MS + ROULETTE_SERVER_GRACE_MS) {
+      return false;
+    }
+    this.resolve();
+    return true;
+  }
+
   getPublicState(): RoulettePublicState {
     return {
       phase: this.result ? "ended" : "spinning",
@@ -103,6 +113,11 @@ export class RouletteModule implements GameModule<RouletteOptions, RoulettePubli
     // Too early: ignored rather than an error, since a legitimate client
     // should simply never call this before its own animation finishes.
     if (Date.now() - this.spinStartedAt < ROULETTE_SPIN_MS) return ok();
+    this.resolve();
+    return ok();
+  }
+
+  private resolve(): void {
     const ranking = this.players.map((p) => ({
       playerId: p.id,
       rank: p.id === this.winnerId ? 1 : 2,
@@ -112,6 +127,5 @@ export class RouletteModule implements GameModule<RouletteOptions, RoulettePubli
       winnerPlayerIds: [this.winnerId],
       summary: "룰렛이 멈췄어요 — 100% 운으로 당첨자가 정해졌어요.",
     };
-    return ok();
   }
 }

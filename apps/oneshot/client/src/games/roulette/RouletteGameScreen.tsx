@@ -4,6 +4,7 @@ import { ROULETTE_ACTIONS, ROULETTE_SPIN_MS } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Button, Chip, Icon, Sheet } from "../../ui/kit";
+import { useLatest } from "../../ui/useLatest";
 import { GameFrame, useFrame } from "../frame";
 import type { FrameStatus, SizeBand } from "../frame";
 import type { GameScreenProps } from "../registry";
@@ -307,16 +308,23 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
   const armedFor = useRef<number | null>(null);
   const revealSent = useRef<number | null>(null);
 
+  // Keyed on the round (spinStartedAt) and the phase only. The public state
+  // object is new on every broadcast, and re-running this would restart the
+  // wheel; the landing angle is read as of the moment the round is armed.
+  const spinStartedAt = pub?.spinStartedAt;
+  const spinPhase = pub?.phase;
+  const targetRef = useLatest(targetRotation);
   useEffect(() => {
-    if (!pub || armedFor.current === pub.spinStartedAt) return;
-    armedFor.current = pub.spinStartedAt;
-    const wait = pub.spinStartedAt + ROULETTE_SPIN_MS - Date.now();
-    const settled = wait <= 0 || pub.phase === "ended" || REDUCED_MOTION;
+    if (spinStartedAt === undefined || armedFor.current === spinStartedAt) return;
+    armedFor.current = spinStartedAt;
+    const targetRotation = targetRef.current;
+    const wait = spinStartedAt + ROULETTE_SPIN_MS - Date.now();
+    const settled = wait <= 0 || spinPhase === "ended" || REDUCED_MOTION;
 
     if (settled) {
       setRotation(targetRotation);
       setSpinning(false);
-      if (wait <= 0 || pub.phase === "ended") {
+      if (wait <= 0 || spinPhase === "ended") {
         setLanded(true);
         return;
       }
@@ -344,18 +352,17 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
       cancelAnimationFrame(raf);
       clearTimeout(settle);
     };
-
-  }, [pub?.spinStartedAt, pub?.phase]);
+  }, [spinStartedAt, spinPhase, targetRef]);
 
   // Tell the server once THIS client's wheel has landed and the winner has
   // been on screen for a moment — the engine only re-checks isOver() after an
   // action, and this game has no other input (see RouletteModule for why the
   // server also time-gates it). Any one client's signal moves the room on.
   useEffect(() => {
-    if (!pub || pub.phase === "ended" || revealSent.current === pub.spinStartedAt) return;
-    const wait = pub.spinStartedAt + ROULETTE_SPIN_MS + LANDED_HOLD_MS - Date.now();
+    if (spinStartedAt === undefined || spinPhase === "ended" || revealSent.current === spinStartedAt) return;
+    const wait = spinStartedAt + ROULETTE_SPIN_MS + LANDED_HOLD_MS - Date.now();
     const fire = () => {
-      revealSent.current = pub.spinStartedAt;
+      revealSent.current = spinStartedAt;
       send({ type: "game:action", action: { type: ROULETTE_ACTIONS.reveal, clientActionId: crypto.randomUUID() } });
     };
     if (wait <= 0) {
@@ -364,7 +371,7 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
     }
     const timer = setTimeout(fire, wait + 80);
     return () => clearTimeout(timer);
-  }, [pub?.spinStartedAt, pub?.phase, send]);
+  }, [spinStartedAt, spinPhase, send]);
 
   const frame = { gameId: "roulette" as const, roomState, currentPlayerId, className: "scr--roulette" };
   if (!pub) {

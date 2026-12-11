@@ -12,6 +12,7 @@ import type {
   ChessPublicState,
   ChessResult,
   ErrorCode,
+  ErrorDetail,
   GameAction,
   GameResult,
   PublicPlayerState,
@@ -39,7 +40,12 @@ import { Randomizer } from "../../core/Randomizer";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 const COLOR_LABEL: Record<ChessColor, string> = { w: "백", b: "흑" };
 const REASON_LABEL: Record<ChessEndReason, string> = {
@@ -59,11 +65,9 @@ const REASON_LABEL: Record<ChessEndReason, string> = {
 // 체스 — two seated players, everyone else in the room spectates through the
 // public state (nothing in chess is secret).
 //
-// There is no server tick in this engine: the room only re-checks isOver()
-// after an action or a lifecycle hook. Clocks are therefore authoritative
-// timestamps that are settled lazily — every action and every hook first
-// checks whether the running clock has already hit zero, and clients send an
-// idempotent `chess:flag` when they see a clock run out.
+// Clocks are authoritative timestamps. The room clock (tick) flags a clock
+// that ran out by itself; every action and every hook also checks first, and
+// clients may still send an idempotent `chess:flag` when they see it happen.
 export class ChessModule implements GameModule<ChessOptions, ChessPublicState, ChessPrivateState> {
   readonly id = "chess" as const;
   readonly minPlayers = 2;
@@ -146,6 +150,13 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     } else {
       this.clocks = null;
     }
+  }
+
+  /** Room clock: end the game the moment the running clock hits zero, even if
+   * no client ever reports it. */
+  tick(now: number): boolean {
+    if (this.result) return false;
+    return this.checkFlag(now);
   }
 
   onPlayerLeave(playerId: string): void {
@@ -344,8 +355,12 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     if (this.clocks) return fail("INVALID_ACTION", "시간 제한이 있는 게임은 시간 초과로 끝납니다.");
     const since = this.disconnectedSince[chessOpponent(color)];
     if (since === null) return fail("INVALID_ACTION", "상대가 접속 중입니다.");
-    if (Date.now() - since < CHESS_CLAIM_AFTER_MS) {
-      return fail("INVALID_ACTION", "상대가 60초 이상 끊겨 있어야 합니다.");
+    const left = CHESS_CLAIM_AFTER_MS - (Date.now() - since);
+    if (left > 0) {
+      return fail("INVALID_ACTION", "상대가 60초 이상 끊겨 있어야 합니다.", {
+        key: "claimWait",
+        params: { seconds: Math.ceil(left / 1000) },
+      });
     }
     this.finish(color, "disconnect");
     return ok();
@@ -355,12 +370,12 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
 
   /** Ends the game when the running clock has reached zero. Returns true when
    * the game is over because of that (now or already). */
-  private checkFlag(): boolean {
+  private checkFlag(now: number = Date.now()): boolean {
     if (this.result) return this.result.reason === "timeout" || this.result.reason === "timeout-insufficient";
     const clocks = this.clocks;
     if (!clocks || !clocks.running || clocks.runningSince === null) return false;
     const flagged = clocks.running;
-    if (clocks.remainingMs[flagged] - (Date.now() - clocks.runningSince) > 0) return false;
+    if (clocks.remainingMs[flagged] - (now - clocks.runningSince) > 0) return false;
     clocks.remainingMs[flagged] = 0;
     clocks.runningSince = null; // already settled — finish() must not deduct again
     const winner = chessOpponent(flagged);

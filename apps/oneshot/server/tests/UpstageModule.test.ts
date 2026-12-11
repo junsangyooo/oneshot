@@ -399,3 +399,121 @@ describe("UpstageModule — early-end vote with disconnects", () => {
     expect(module.isOver()).toBeNull();
   });
 });
+
+// Regression: onPlayerRemoved filtered `order` BEFORE asking "who is next after
+// the removed seat" — its index was then -1, so the turn always jumped to
+// order[0] instead of the seat that actually follows.
+describe("UpstageModule — removing the current-turn player hands the turn to the NEXT seat", () => {
+  const nextInOrder = (order: string[], id: string): string => order[(order.indexOf(id) + 1) % order.length]!;
+
+  const reachPlay = (count: number, seed: string, penalty: boolean) => {
+    const { module, host, players } = startGame(count, seed);
+    act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty, totalHands: 2 }, true);
+    act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
+    return { module, host, players };
+  };
+
+  // Walk the turn away from order[0] so "next seat" and "order[0]" differ.
+  const leadAndFollowTo = (module: UpstageModule, turns: number): void => {
+    for (let i = 0; i < turns; i += 1) botTurn(module, module.getPublicState());
+  };
+
+  it("lead: kicking a leader in the middle of the order", () => {
+    // Find a seed-independent mid-order leader: play until a NEW trick is led
+    // by someone who is not order[0].
+    const { module } = reachPlay(5, "kick-lead", false);
+    let guard = 0;
+    while (guard++ < 400) {
+      const pub = module.getPublicState();
+      if (pub.phase !== "play") break;
+      if (!pub.currentPlay && pub.currentTurnPlayerId !== pub.order[0]) break;
+      botTurn(module, pub);
+    }
+    const before = module.getPublicState();
+    expect(before.phase).toBe("play");
+    expect(before.currentPlay).toBeNull();
+    const victim = before.currentTurnPlayerId!;
+    expect(victim).not.toBe(before.order[0]);
+    const active = before.players.filter((p) => p.handCount > 0).map((p) => p.playerId);
+    let expected = nextInOrder(before.order, victim);
+    while (!active.includes(expected)) expected = nextInOrder(before.order, expected);
+
+    module.onPlayerRemoved(victim);
+    const after = module.getPublicState();
+    expect(after.currentTurnPlayerId).toBe(expected);
+    expect(after.leadPlayerId).toBe(expected);
+    expect(after.currentPlay).toBeNull();
+    expect(after.order).not.toContain(victim);
+  });
+
+  it("follow: kicking the follower whose turn it is", () => {
+    const { module } = reachPlay(5, "kick-follow", false);
+    leadAndFollowTo(module, 1); // order[0] leads → order[1] is to follow
+    const before = module.getPublicState();
+    expect(before.currentPlay).not.toBeNull();
+    const victim = before.currentTurnPlayerId!;
+    expect(victim).toBe(before.order[1]);
+
+    module.onPlayerRemoved(victim);
+    const after = module.getPublicState();
+    expect(after.currentTurnPlayerId).toBe(before.order[2]);
+    // the standing pile and its leader are untouched
+    expect(after.currentPlay).toEqual(before.currentPlay);
+    expect(after.leadPlayerId).toBe(before.order[0]);
+  });
+
+  it("follow: kicking the LAST seat in the order wraps to the first active seat", () => {
+    const { module } = reachPlay(4, "kick-wrap", false);
+    let guard = 0;
+    while (guard++ < 400) {
+      const pub = module.getPublicState();
+      if (pub.phase !== "play" || pub.currentTurnPlayerId === pub.order[pub.order.length - 1]) break;
+      botTurn(module, pub);
+    }
+    const before = module.getPublicState();
+    expect(before.phase).toBe("play");
+    const victim = before.currentTurnPlayerId!;
+    expect(victim).toBe(before.order[before.order.length - 1]);
+    module.onPlayerRemoved(victim);
+    const after = module.getPublicState();
+    if (after.phase === "play") {
+      expect(after.order).toContain(after.currentTurnPlayerId);
+      expect(after.currentTurnPlayerId).not.toBe(victim);
+    }
+  });
+
+  it("tax: kicking the top seat mid-tax starts play with the new top seat", () => {
+    const { module } = reachPlay(5, "kick-tax", true);
+    closeDealWindow(module);
+    const before = module.getPublicState();
+    expect(before.phase).toBe("tax");
+    module.onPlayerRemoved(before.order[0]!);
+    const after = module.getPublicState();
+    expect(after.phase).toBe("play");
+    expect(after.currentTurnPlayerId).toBe(before.order[1]);
+    expect(after.leadPlayerId).toBe(before.order[1]);
+  });
+
+  it("declare: kicking a seat during the dealing window still opens on a live seat", () => {
+    const { module } = reachPlay(5, "kick-declare", true);
+    const before = module.getPublicState();
+    expect(before.phase).toBe("declare");
+    const victim = before.order[0]!;
+    module.onPlayerRemoved(victim);
+    expect(module.getPublicState().phase).toBe("declare"); // the window is not cut short
+    closeDealWindow(module);
+    // settle whatever tax is left, then the first turn must belong to a live seat
+    let guard = 0;
+    while (module.getPublicState().phase === "tax" && guard++ < 10) {
+      const cur = module.getPublicState();
+      const receiver = cur.pendingTaxReceivers[0]!;
+      const owed = receiver === cur.order[0] ? 2 : 1;
+      const hand = module.getStateFor(receiver).hand;
+      act(module, receiver, UPSTAGE_ACTIONS.taxReturn, { cards: hand.slice(-owed).map((c) => c.id) });
+    }
+    const after = module.getPublicState();
+    expect(after.phase).toBe("play");
+    expect(after.order).not.toContain(victim);
+    expect(after.currentTurnPlayerId).toBe(after.order[0]);
+  });
+});

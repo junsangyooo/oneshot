@@ -14,7 +14,8 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { resolveAvatar } from "../../design/avatars";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Segmented } from "../../ui/kit";
-import { GameFrame, seatsFromRoom, useFrame } from "../frame";
+import { useLatest } from "../../ui/useLatest";
+import { GameFrame, seatsFromRoom, useFrame, useLockRelease } from "../frame";
 import type { FrameStatus } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "./options";
@@ -164,6 +165,9 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     });
   }, [serverNotes]);
 
+  // events below fire once per sequence number and read the rest as of then
+  const live = useLatest({ lastResult, pub, currentPlayerId, showWrong, cells, shown });
+
   // a rejected action changes no state: drop every optimistic layer
   const seenError = useRef(errorSeq);
   useEffect(() => {
@@ -174,31 +178,38 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     setHintBusy(false);
   }, [errorSeq]);
   useEffect(() => setHintBusy(false), [pub.hintsLeft]);
+  // a hint request that got no answer (lost message) must not keep the button dead
+  useLockRelease(hintBusy, () => setHintBusy(false));
 
   // my own outcome (private): wrong / already-known-wrong digits bounce back
   const seenResult = useRef(lastResult?.seq ?? 0);
+  const resultSeq = lastResult?.seq;
   useEffect(() => {
+    const { lastResult, showWrong } = live.current;
     if (!lastResult || lastResult.seq === seenResult.current) return;
     seenResult.current = lastResult.seq;
     const index = lastResult.row * 9 + lastResult.col;
     setPending((prev) => without(prev, index));
     if (lastResult.kind === "wrong" || lastResult.kind === "knownWrong") showWrong(index, lastResult.value);
-  }, [lastResult?.seq]);
+  }, [resultSeq, live]);
 
   // someone else's mistake is public: show it in its cell for a moment
   const seenMistake = useRef(pub.lastMistake?.seq ?? 0);
+  const mistakeSeq = pub.lastMistake?.seq;
   useEffect(() => {
+    const { pub, currentPlayerId, showWrong } = live.current;
     const event = pub.lastMistake;
     if (!event || event.seq === seenMistake.current) return;
     seenMistake.current = event.seq;
     if (event.playerId !== currentPlayerId) showWrong(event.row * 9 + event.col, event.value);
-  }, [pub.lastMistake?.seq]);
+  }, [mistakeSeq, live]);
 
   // a correct placement (anyone's, or a hint): ring the cell, and mirror the
   // server's note auto-clear onto my unconfirmed note edits
   const seenPlacement = useRef(pub.lastPlacement?.seq ?? 0);
+  const placementSeq = pub.lastPlacement?.seq;
   useEffect(() => {
-    const event = pub.lastPlacement;
+    const event = live.current.pub.lastPlacement;
     if (!event || event.seq === seenPlacement.current) return;
     seenPlacement.current = event.seq;
     const index = event.row * 9 + event.col;
@@ -217,7 +228,7 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     setFresh(index);
     window.clearTimeout(timers.current.fresh);
     timers.current.fresh = window.setTimeout(() => setFresh(null), FRESH_MS);
-  }, [pub.lastPlacement?.seq]);
+  }, [placementSeq, live]);
 
   /* Note digits that vanished without me erasing them (the server strips a
      placed digit from the row / column / box) fade out instead of blinking
@@ -226,6 +237,7 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
   const shownKey = shown.join(",");
   const prevShown = useRef<number[] | null>(null);
   useLayoutEffect(() => {
+    const { cells, shown } = live.current;
     const prev = prevShown.current;
     prevShown.current = shown;
     const mine = selfRemoved.current;
@@ -245,7 +257,7 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     setFading((current) => ({ ...current, ...gone }));
     window.clearTimeout(timers.current.fade);
     timers.current.fade = window.setTimeout(() => setFading({}), NOTE_OUT_MS);
-  }, [shownKey]);
+  }, [shownKey, live]);
 
   // an armed digit that got completed has nothing left to place
   useEffect(() => {

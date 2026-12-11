@@ -18,6 +18,7 @@ import {
   useRevealHold,
 } from "../frame";
 import type { FrameMenuItem, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 
 const REDUCED_MOTION =
@@ -333,6 +334,9 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   useEffect(() => {
     setRollPending(false);
   }, [pub?.phase, pub?.roundNumber, iRolled, errorSeq]);
+  // A roll that got no answer at all (lost on a dropped link): released on
+  // reconnect and after a few seconds, so the button comes back.
+  useLockRelease(rollPending, () => setRollPending(false));
 
   const frame = { gameId: "dice" as const, roomState, currentPlayerId, className: "scr--dice" };
 

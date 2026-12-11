@@ -420,11 +420,13 @@ export const GameFrame = ({
      (7+ on a phone, any landscape phone) pick from the 44px grid sheet */
   const selectInSheet = !!select && (band === "landscape" || (band === "phone" && seats.length >= 7));
   const selectKey = select ? select.candidates.join(",") : "";
+  // (changes only together with selectKey, so it adds no extra runs)
+  const singleCandidate = select?.candidates.length === 1;
   useEffect(() => {
     if (!selectKey) return;
-    if (select && select.candidates.length === 1 && selectInSheet) return;
+    if (singleCandidate && selectInSheet) return;
     if (selectInSheet) setAllOpen(true);
-  }, [selectKey, selectInSheet]);
+  }, [selectKey, selectInSheet, singleCandidate]);
 
   const press: SeatPress | undefined = select
     ? { onPress: (seat) => select.onPick(seat.id), candidates: select.candidates, reasonFor: select.reasonFor, picking: true }

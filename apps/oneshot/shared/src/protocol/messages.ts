@@ -1,4 +1,4 @@
-import type { ErrorCode } from "./errors";
+import type { ErrorCode, ErrorDetail } from "./errors";
 import type { GameId, PartyRoomState } from "../schema/domain";
 
 export type GameAction = {
@@ -66,7 +66,16 @@ export type ServerEvent =
   | { type: "room:state"; state: PartyRoomState }
   | { type: "game:privateState"; state: unknown }
   // clientActionId is set when the error answers a specific game:action.
-  | { type: "error"; code: ErrorCode; message: string; retryable: boolean; clientActionId?: string }
+  // `message` is the most specific Korean text the server has (a game's own
+  // reason when there is one); `detail` lets the client localize the common ones.
+  | {
+      type: "error";
+      code: ErrorCode;
+      message: string;
+      retryable: boolean;
+      clientActionId?: string;
+      detail?: ErrorDetail;
+    }
   // --- added ---
   | { type: "room:notice"; notice: RoomNotice }
   // Sent only to the nudged player (vibrate / ring).

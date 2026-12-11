@@ -1,6 +1,7 @@
 import type {
   ClientToServerMessage,
   ErrorCode,
+  ErrorDetail,
   GameCatalogItem,
   GameId,
   JoinResult,
@@ -42,7 +43,13 @@ export type PartyRoomCoreCallbacks = {
   broadcastRoomState(state: PartyRoomState): void;
   sendPrivateState(playerId: string, state: unknown): void;
   /** clientActionId is set when the error answers a specific game:action. */
-  sendError(playerId: string, code: ErrorCode, devMessage: string, clientActionId?: string): void;
+  sendError(
+    playerId: string,
+    code: ErrorCode,
+    devMessage: string,
+    clientActionId?: string,
+    detail?: ErrorDetail,
+  ): void;
   kickPlayer(playerId: string): void;
   closeRoom(): void;
   /** One-shot toast for the whole room. */
@@ -88,6 +95,12 @@ const noopCallbacks: PartyRoomCoreCallbacks = {
 // action is answered STALE_ACTION instead of a scary error.
 const STALE_AFTER_AUTO_MS = 3000;
 const RECENT_ACTION_IDS = 64;
+
+// Member maps are plain objects keyed by player id, and ids arrive from
+// clients (kick / sitOut / transferHost targets). Only OWN keys count —
+// "__proto__" / "constructor" must never resolve to Object.prototype.
+const ownEntry = <T>(record: Record<string, T>, key: string): T | undefined =>
+  typeof key === "string" && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 
 type HostChangeReason = Extract<RoomNotice, { kind: "host_changed" }>["reason"];
 
@@ -591,7 +604,7 @@ export class PartyRoomCore {
     const isHost = playerId === this.effectiveHostPlayerId();
     // Spectators only watch. A spectating HOST keeps the host controls
     // (configure, next round…); every module still checks turn/seat itself.
-    const watching = this.roomState.phase === "game" && !(playerId in this.roomState.players);
+    const watching = this.roomState.phase === "game" && !ownEntry(this.roomState.players, playerId);
     if (watching && !isHost) {
       this.callbacks.sendError(playerId, "INVALID_ACTION", "관전 중에는 할 수 없습니다.", actionId);
       return;
@@ -616,6 +629,7 @@ export class PartyRoomCore {
         this.isStaleAction(playerId, action.basedOnSeq) ? "STALE_ACTION" : result.code,
         result.message,
         actionId,
+        result.detail,
       );
       return;
     }
@@ -672,7 +686,7 @@ export class PartyRoomCore {
 
   private computeTurnWait(): TurnWait | null {
     const actorId = this.waitActorId;
-    const actor = actorId ? this.roomState.players[actorId] : undefined;
+    const actor = actorId ? ownEntry(this.roomState.players, actorId) : undefined;
     if (!actorId || !actor || this.roomState.phase !== "game" || !this.activeGame) {
       return null;
     }
@@ -1026,12 +1040,16 @@ export class PartyRoomCore {
   }
 
   private member(playerId: string): PublicPlayerState | undefined {
-    return this.roomState.players[playerId] ?? this.spectators[playerId];
+    return ownEntry(this.roomState.players, playerId) ?? ownEntry(this.spectators, playerId);
   }
 
   /** Seated in the running game (false for spectators and outside a game). */
   private isParticipant(playerId: string): boolean {
-    return this.activeGame !== null && this.roomState.phase === "game" && playerId in this.roomState.players;
+    return (
+      this.activeGame !== null &&
+      this.roomState.phase === "game" &&
+      ownEntry(this.roomState.players, playerId) !== undefined
+    );
   }
 
   private sameNickname(left: string, right: string): boolean {

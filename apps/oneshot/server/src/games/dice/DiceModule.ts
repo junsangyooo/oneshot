@@ -6,6 +6,7 @@ import type {
   DicePublicState,
   DiceRoll,
   ErrorCode,
+  ErrorDetail,
   GameAction,
   GameResult,
   PublicPlayerState,
@@ -22,7 +23,12 @@ import { endVoteTally } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 // Dice(주사위) — pure-luck dice race. Authoritative: every roll comes from the
 // injected seed, never the client. Nothing is secret, so getStateFor() is empty.
@@ -141,7 +147,10 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`);
+      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+        key: "voteCooldown",
+        params: { seconds: s },
+      });
     }
     this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
     this.resolveEndVote();

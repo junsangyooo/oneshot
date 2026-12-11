@@ -13,6 +13,7 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useLangStore, useT } from "../../i18n";
 import { Button, Chip, Icon, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
+import { useLatest } from "../../ui/useLatest";
 import { ActionDock, FitBox, GameFrame, RoundResult, SetupRow, SetupStage, seatsFromRoom, useSizeBand } from "../frame";
 import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData } from "../frame";
 import type { GameScreenProps } from "../registry";
@@ -33,6 +34,7 @@ import {
   buildStacks,
   canFollow,
   clearStack,
+  handOf,
   playLock,
   pruneSelection,
   selectionCardIds,
@@ -78,7 +80,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const seated = myPub != null;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
 
-  const hand = mine?.hand ?? [];
+  const hand = handOf(mine);
   const stacks = useMemo(() => buildStacks(hand), [hand]);
   const [selection, setSelection] = useState<Selection>({});
   /** why the last tap did nothing — shown as the status line's second line */
@@ -105,15 +107,18 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
 
   // feed: the trick dissolved because everyone passed
   const prevPlay = useRef<{ had: boolean; hand: number; phase: string } | null>(null);
+  const hadPlay = pub ? pub.currentPlay != null : null;
+  const pubPhase = pub?.phase;
+  const pubHand = pub?.handNumber;
+  const allPassText = useLatest(t("upstage.feed.allPass"));
   useEffect(() => {
-    if (!pub) return;
+    if (hadPlay === null || pubPhase === undefined || pubHand === undefined) return;
     const prev = prevPlay.current;
-    const had = pub.currentPlay != null;
-    if (prev && prev.had && !had && prev.phase === "play" && pub.phase === "play" && prev.hand === pub.handNumber) {
-      pushFeed(t("upstage.feed.allPass"));
+    if (prev && prev.had && !hadPlay && prev.phase === "play" && pubPhase === "play" && prev.hand === pubHand) {
+      pushFeed(allPassText.current);
     }
-    prevPlay.current = { had, hand: pub.handNumber, phase: pub.phase };
-  }, [pub?.currentPlay, pub?.phase, pub?.handNumber]);
+    prevPlay.current = { had: hadPlay, hand: pubHand, phase: pubPhase };
+  }, [hadPlay, pubPhase, pubHand, pushFeed, allPassText]);
 
   /* Nothing in the hand can beat the table: there is no decision left, and the
      server passes for me after a beat (`autoPassAt`). No dead "내기" meanwhile. */

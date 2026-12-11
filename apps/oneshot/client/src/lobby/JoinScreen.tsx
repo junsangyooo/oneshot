@@ -11,6 +11,8 @@ import { useTheme } from "../theme";
 import { Avatar, Banner, Button, Chip, Icon, IconButton, TextField, TopBar } from "../ui/kit";
 import { SettingsModal } from "../ui/SettingsSheet";
 import { StateScreen } from "../ui/states";
+import { copyText } from "../ui/clipboard";
+import { useLatest } from "../ui/useLatest";
 
 /* SCR-JOIN: landing page for invite links / QR scans (/r/CODE). The room
    already exists, so there is a nickname, an avatar and one join button — no
@@ -40,6 +42,8 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
   // The preview, and whether the typed name is a dropped seat that can be
   // resumed. Re-asked (debounced) as the name changes.
   const askedName = nickname.trim();
+  // the first lookup goes out at once; later ones (the name being typed) wait
+  const summaryRef = useLatest(summary);
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(
@@ -48,13 +52,13 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
           if (!cancelled) setSummary(result);
         });
       },
-      summary === undefined ? 0 : 250,
+      summaryRef.current === undefined ? 0 : 250,
     );
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [roomCode, askedName]);
+  }, [roomCode, askedName, summaryRef]);
 
   if (summary === null) {
     const home = () => {
@@ -92,7 +96,14 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
       window.location.href = `intent://${url.replace(/^https?:\/\//, "")}#Intent;scheme=https;package=com.android.chrome;end`;
       return;
     }
-    void navigator.clipboard?.writeText(url).then(() => setLinkCopied(true));
+    void copyText(url).then((copied) => {
+      if (copied) {
+        setLinkCopied(true);
+        return;
+      }
+      // nothing could copy (in-app browsers often refuse): show the link itself
+      useRoomStore.setState({ toast: fmt(t("copy.failed.text"), { text: url }) });
+    });
   };
 
   const phaseText = summary
