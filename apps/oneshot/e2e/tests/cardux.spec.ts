@@ -1,36 +1,49 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-/* QA for the allout/upstage card-UX pass: turn gating (all cards disabled when
-   it's not your turn), readable card faces (captions, 4-color wild, color chip),
-   and both themes. Requires dev servers (client :5173 + server :2567). */
+/* Card UX of the two hand games on the game frame: turn gating (off-turn a
+   hand is not pressable and there is no dock), readable faces (one value per
+   card, skill cards carry their name, the current colour is named), and both
+   themes. Requires dev servers (client :5173 + server :2567). */
 
-const nicknameInput = (page: Page) => page.getByPlaceholder("이름을 입력하세요...");
+const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
 
 const createRoom = async (page: Page, nickname: string): Promise<string> => {
   await page.goto("/");
   await nicknameInput(page).fill(nickname);
   await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.getByText("초대 링크")).toBeVisible({ timeout: 10_000 });
-  const link = await page.locator(".link-url").innerText();
-  const code = link.match(/\/r\/([A-Z0-9]{4,8})/)?.[1];
-  expect(code, `invite link should contain a room code: ${link}`).toBeTruthy();
-  return code as string;
+  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  const code = (await page.locator(".room-code").first().innerText()).trim();
+  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
+  return code;
 };
 
 const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
   await page.goto(`/r/${code}`);
   await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "입장하기" }).click();
-  await expect(page.getByText("초대 링크")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "참여", exact: true }).click();
+  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
 };
 
-const pickGame = async (host: Page, gameId: string): Promise<void> => {
-  await host.locator(`.game-tile[data-game="${gameId}"], [data-game="${gameId}"]`).first().click();
+// Lobby picker contract: open the game's detail from the list (a sheet below
+// 1180px, inline above it), then "이 게임 고르기". The room's default game is
+// already selected and has no pick button, so there is nothing to do for it.
+const pickGame = async (host: Page, title: string): Promise<void> => {
+  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
+    const change = host.locator(".selected-game__change");
+    if (await change.isVisible()) await change.click();
+    await host
+      .locator(
+        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
+      )
+      .click();
+    await host.locator(".detail-pick").click();
+  }
+  await expect(host.locator(".selected-game__name")).toHaveText(title);
 };
 
 test.describe("allout card UX", () => {
-  test("turn gating, card faces, color chip, auto-action absence of dead options", async ({ browser }) => {
+  test("turn gating, card faces, named colour, both themes", async ({ browser }) => {
     test.setTimeout(120_000);
     const ctxA = await browser.newContext();
     const ctxB = await browser.newContext();
@@ -39,66 +52,61 @@ test.describe("allout card UX", () => {
 
     const code = await createRoom(host, "민수");
     await joinRoom(guest, code, "지영");
+    await pickGame(host, "올아웃");
+    await host.locator(".lobby-start").click();
+    await expect(host.locator(".scr--allout .gf-setup--host")).toBeVisible({ timeout: 10_000 });
+    await host.locator(".ao-start").click();
 
-    // select allout in the lobby game list
-    await host.locator(".mod", { hasText: "올아웃" }).click();
-    await host.getByRole("button", { name: /게임 시작/ }).click();
-
-    // host configures and starts round 1
-    await expect(host.getByRole("heading", { name: "올아웃 설정" })).toBeVisible({ timeout: 10_000 });
-    await host.getByRole("button", { name: "게임 시작" }).click();
-
-    // both see the play board
     await expect(host.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
     await expect(guest.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
 
-    // active-color chip visible on both
-    await expect(host.locator(".ao-colorchip")).toBeVisible();
-    await expect(guest.locator(".ao-colorchip")).toBeVisible();
+    // the current colour is a chip with its NAME on both screens
+    for (const page of [host, guest]) {
+      await expect(page.locator(".ao-color")).toContainText(/지금 색 (빨강|노랑|파랑|초록)/);
+    }
 
-    // exactly one of the two has the turn
-    const hostTurn = await host.locator(".ao-status__turn").count();
-    const guestTurn = await guest.locator(".ao-status__turn").count();
+    // exactly one of the two has the turn (= the dock)
+    const hostTurn = await host.locator(".ao-play").count();
+    const guestTurn = await guest.locator(".ao-play").count();
     expect(hostTurn + guestTurn).toBe(1);
-
     const active = hostTurn ? host : guest;
     const waiting = hostTurn ? guest : host;
 
-    // (1) NOT my turn → every hand card is disabled AND dimmed
-    const waitingCards = waiting.locator(".ao-hand .ao-card");
-    const n = await waitingCards.count();
-    expect(n).toBeGreaterThan(0);
-    for (let i = 0; i < n; i += 1) {
-      await expect(waitingCards.nth(i)).toBeDisabled();
-      await expect(waitingCards.nth(i)).toHaveClass(/is-dim/);
-    }
-    // waiting player's action buttons are disabled too
-    await expect(waiting.getByRole("button", { name: /내기/ })).toBeDisabled();
+    // (1) NOT my turn → the hand is readable but not pressable, and no dock
+    expect(await waiting.locator(".ao-hand .ao-card").count()).toBeGreaterThan(0);
+    await expect(waiting.locator(".ao-hand button.ao-card")).toHaveCount(0);
+    await expect(waiting.locator(".ao-hand .ao-card.is-dim")).toHaveCount(0);
+    await expect(waiting.locator(".gf-dock")).toHaveCount(0);
 
-    // (2) my turn → either a playable (enabled) card exists or draw pulses
-    const activeEnabled = await active.locator(".ao-hand .ao-card:not([disabled])").count();
-    if (activeEnabled === 0) {
-      await expect(active.locator(".btn.is-pulse")).toBeVisible();
-    }
-
-    // (3) card faces: number cards carry corner pips; specials carry captions
-    const numberPips = await active.locator(".ao-hand .ao-card__pip").count();
-    const captions = await active.locator(".ao-hand .ao-card__k").count();
-    expect(numberPips + captions).toBeGreaterThan(0);
-    // any colorless card must show the 4-color strip or disc or joker rainbow
-    const colorless = active.locator('.ao-hand .ao-card[data-color="wild"]:not(.ao-card--joker)');
-    const cn = await colorless.count();
-    for (let i = 0; i < cn; i += 1) {
-      expect(await colorless.nth(i).locator(".ao-card__multi, .ao-card__quad").count()).toBeGreaterThan(0);
+    // (2) my turn → play is locked until a card is picked; draw is always there
+    await expect(active.locator(".ao-play")).toBeDisabled();
+    await expect(active.locator(".ao-draw")).toBeEnabled();
+    const playable = active.locator(".ao-hand button.ao-card:not(.is-dim)");
+    if ((await playable.count()) > 0) {
+      await playable.first().click();
+      await expect(playable.first()).toHaveClass(/is-sel/);
+      await expect(active.locator(".ao-play")).toBeEnabled();
     }
 
-    await host.screenshot({ path: "test-results/allout-cyber-host.png", fullPage: true });
+    // (3) faces: every card says ONE thing — a number / +n, or a pictogram with its name
+    const faces = await active.locator(".ao-hand .ao-card").evaluateAll((els) =>
+      els.map((el) => ({
+        value: el.querySelectorAll(".ao-card__v").length,
+        skill: el.querySelectorAll(".ao-pic").length,
+        name: el.querySelector(".ao-card__k")?.textContent ?? "",
+      })),
+    );
+    for (const face of faces) {
+      expect(face.value + face.skill).toBe(1);
+      if (face.skill) expect(face.name).toMatch(/실드|리플렉트|익스체인지|리버스|색변환/);
+    }
 
-    // (4) cozy theme keeps everything visible
-    await active.evaluate(() => document.documentElement.setAttribute("data-theme", "cozy"));
-    await expect(active.locator(".ao-colorchip")).toBeVisible();
+    // (4) the other theme keeps everything visible
+    const other = (await active.evaluate(() => document.documentElement.dataset.theme)) === "pop" ? "arcade" : "pop";
+    await active.evaluate((theme) => document.documentElement.setAttribute("data-theme", theme), other);
+    await expect(active.locator(".ao-color")).toBeVisible();
     await expect(active.locator(".ao-hand .ao-card").first()).toBeVisible();
-    await active.screenshot({ path: "test-results/allout-cozy.png", fullPage: true });
+    await expect(active.locator(".ao-play")).toBeVisible();
 
     await ctxA.close();
     await ctxB.close();
@@ -106,7 +114,7 @@ test.describe("allout card UX", () => {
 });
 
 test.describe("upstage card UX", () => {
-  test("turn gating, star/1 captions, legality-gated play button", async ({ browser }) => {
+  test("turn gating, stacks, legality-gated play button", async ({ browser }) => {
     test.setTimeout(120_000);
     const ctxA = await browser.newContext();
     const ctxB = await browser.newContext();
@@ -119,12 +127,11 @@ test.describe("upstage card UX", () => {
     await joinRoom(guest, code, "지영");
     await joinRoom(guest2, code, "철수"); // upstage needs 3+ players
 
-    await host.locator(".mod", { hasText: "업스테이지" }).click();
-    await expect(host.getByRole("button", { name: /게임 시작/ })).toBeEnabled({ timeout: 10_000 });
-    await host.getByRole("button", { name: /게임 시작/ }).click();
-
-    await expect(host.getByRole("heading", { name: "업스테이지 설정" })).toBeVisible({ timeout: 10_000 });
-    await host.getByRole("button", { name: "게임 시작" }).click();
+    await pickGame(host, "업스테이지");
+    await expect(host.locator(".lobby-start")).toBeEnabled({ timeout: 10_000 });
+    await host.locator(".lobby-start").click();
+    await expect(host.locator(".scr--upstage .gf-setup--host")).toBeVisible({ timeout: 10_000 });
+    await host.locator(".up-start").click();
 
     // draw phase → host advances
     await expect(host.getByRole("button", { name: "이 순서로 시작" })).toBeVisible({ timeout: 10_000 });
@@ -132,51 +139,52 @@ test.describe("upstage card UX", () => {
 
     const pages = [host, guest, guest2];
     for (const p of pages) {
-      await expect(p.locator(".up-hand .up-card").first()).toBeVisible({ timeout: 10_000 });
+      await expect(p.locator(".up-hand .up-stack").first()).toBeVisible({ timeout: 10_000 });
     }
 
-    const turnFlags = await Promise.all(pages.map((p) => p.locator(".up-status__turn").count()));
+    const turnFlags = await Promise.all(pages.map((p) => p.locator(".up-play").count()));
     expect(turnFlags.reduce((a, b) => a + b, 0)).toBe(1);
-
     const active = pages[turnFlags.findIndex((f) => f > 0)]!;
     const waiters = pages.filter((_, i) => turnFlags[i] === 0);
 
-    // (1) NOT my turn → every hand card disabled + dimmed
+    // (1) NOT my turn → stacks are readable but not pressable, and no dock
     for (const waiting of waiters) {
-      const waitingCards = waiting.locator(".up-hand .up-card");
-      const n = await waitingCards.count();
-      expect(n).toBeGreaterThan(0);
-      for (let i = 0; i < n; i += 1) {
-        await expect(waitingCards.nth(i)).toBeDisabled();
-        await expect(waitingCards.nth(i)).toHaveClass(/is-dim/);
-      }
+      expect(await waiting.locator(".up-hand .up-stack").count()).toBeGreaterThan(0);
+      await expect(waiting.locator(".up-hand button.up-stack")).toHaveCount(0);
+      await expect(waiting.locator(".gf-dock")).toHaveCount(0);
     }
     const waiting = waiters[0]!;
 
-    // (2) my turn, leading → all cards enabled; play disabled until a selection
-    await expect(active.getByRole("button", { name: /^내기/ })).toBeDisabled();
-    const firstCard = active.locator(".up-hand .up-card:not([disabled])").first();
-    await firstCard.click();
-    await expect(active.getByRole("button", { name: /^내기/ })).toBeEnabled();
-
-    // (3) star cards show 조커 caption, 1 shows 최강 (when present in either hand)
-    for (const p of [active, waiting]) {
-      const stars = p.locator(".up-hand .up-card--star");
-      const sc = await stars.count();
-      for (let i = 0; i < sc; i += 1) await expect(stars.nth(i).locator(".up-card__k")).toHaveText("조커");
-      const best = p.locator(".up-hand .up-card--best");
-      const bc = await best.count();
-      for (let i = 0; i < bc; i += 1) await expect(best.nth(i).locator(".up-card__k")).toHaveText("최강");
+    // (2) my turn, leading → nothing is dimmed; play is locked until a pick
+    await expect(active.locator(".up-hand .up-stack.is-dim")).toHaveCount(0);
+    await expect(active.locator(".up-play")).toBeDisabled();
+    // one stack per number, each ≥ 44px, the count badge matches the stack
+    const stacks = await active.locator(".up-hand .up-stack").evaluateAll((els) =>
+      els.map((el) => ({
+        key: (el as HTMLElement).dataset.stack,
+        count: Number((el as HTMLElement).dataset.count),
+        badge: el.querySelector(".up-stack__n")?.textContent ?? "",
+        w: el.getBoundingClientRect().width,
+        h: el.getBoundingClientRect().height,
+      })),
+    );
+    expect(new Set(stacks.map((s) => s.key)).size).toBe(stacks.length);
+    for (const s of stacks) {
+      expect(s.w).toBeGreaterThanOrEqual(44);
+      expect(s.h).toBeGreaterThanOrEqual(44);
+      expect(s.badge).toBe(s.count > 1 ? `×${s.count}` : "");
     }
+    await active.locator(".up-hand button.up-stack:not(.up-stack--star)").last().click();
+    await expect(active.locator(".up-play")).toBeEnabled();
 
-    // (4) play a card; follower sees constraint hint + always-on "낮은 숫자가 강해요"
-    await active.getByRole("button", { name: /^내기/ }).click();
+    // (3) play a card; a follower sees the one counter-intuitive hint
+    await active.locator(".up-play").click();
     await expect(waiting.locator(".up-pile__cards .up-card").first()).toBeVisible({ timeout: 10_000 });
     await expect(waiting.getByText("낮은 숫자가 강해요")).toBeVisible();
 
-    await host.screenshot({ path: "test-results/upstage-cyber.png", fullPage: true });
-    await active.evaluate(() => document.documentElement.setAttribute("data-theme", "cozy"));
-    await active.screenshot({ path: "test-results/upstage-cozy.png", fullPage: true });
+    const other = (await active.evaluate(() => document.documentElement.dataset.theme)) === "pop" ? "arcade" : "pop";
+    await active.evaluate((theme) => document.documentElement.setAttribute("data-theme", theme), other);
+    await expect(active.locator(".up-hand .up-stack").first()).toBeVisible();
 
     await ctxA.close();
     await ctxB.close();

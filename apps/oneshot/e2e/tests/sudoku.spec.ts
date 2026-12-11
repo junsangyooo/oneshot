@@ -1,0 +1,433 @@
+import { expect, test } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
+import { SUDOKU_PEERS, sudokuCandidateMask, sudokuNoteDigits } from "../../shared/src/games/sudoku";
+
+/* Sudoku(스도쿠) journeys (ko locale, default pop theme).
+   Requires the dev servers (client :5173 + server :2567) to be running.
+
+   Contract (client/src/games/sudoku):
+   - lobby: host-only options card `.su-lobby` (chips) + sheet `.su-setup`
+   - game: `.scr--sudoku` inside the game frame. Board `.su-board`, 81 cells
+     `.su-cell[data-cell=0..80]` (`data-value` once filled; `is-given`
+     `is-placed` `is-sel` `is-wrong`), my notes `.su-note[data-n]`,
+     pad `.su-key[data-digit]` (`is-struck` `is-done` `is-noted`,
+     aria-pressed = armed), `.su-erase`, `.su-hint`, mode radios 숫자 / 메모.
+   - status line: "실수 n/N" + progress chip "filled/81".
+
+   The solution never reaches the client while the game is in play, so the
+   test solves the puzzle itself from the printed clues (a proper sudoku has
+   exactly one solution) and uses that to pick right and wrong digits. */
+
+const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
+
+const pickGame = async (host: Page, title: string): Promise<void> => {
+  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
+    const change = host.locator(".selected-game__change");
+    if (await change.isVisible()) await change.click();
+    await host
+      .locator(
+        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
+      )
+      .click();
+    await host.locator(".detail-pick").click();
+  }
+  await expect(host.locator(".selected-game__name")).toHaveText(title);
+};
+
+const createRoom = async (page: Page, nickname: string): Promise<string> => {
+  await page.goto("/");
+  await nicknameInput(page).fill(nickname);
+  await page.getByRole("button", { name: "방 만들기" }).click();
+  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  const code = (await page.locator(".room-code").first().innerText()).trim();
+  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
+  return code;
+};
+
+const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
+  await page.goto(`/r/${code}`);
+  await nicknameInput(page).fill(nickname);
+  await page.getByRole("button", { name: "참여", exact: true }).click();
+  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+};
+
+// Games auto-fullscreen on touch devices; a fullscreen window can't be resized.
+const gameContext = async (browser: Browser): Promise<BrowserContext> => {
+  const context = await browser.newContext();
+  await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
+  return context;
+};
+
+const NAMES = ["호스트", "지영", "민수"];
+
+const openSeats = async (browser: Browser, count: number) => {
+  const contexts: BrowserContext[] = [];
+  const pages: Page[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const context = await gameContext(browser);
+    contexts.push(context);
+    pages.push(await context.newPage());
+  }
+  const code = await createRoom(pages[0]!, NAMES[0]!);
+  for (let i = 1; i < count; i += 1) await joinRoom(pages[i]!, code, NAMES[i]!);
+  await pickGame(pages[0]!, "스도쿠");
+  // the host's options card is the proof the options were sent with the selection
+  await expect(pages[0]!.locator(".su-lobby")).toBeVisible();
+  return { contexts, pages, code };
+};
+
+const startSudoku = async (pages: Page[]) => {
+  await pages[0]!.locator(".lobby-start").click();
+  for (const page of pages) {
+    await expect(page.locator(".scr--sudoku .su-board")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator(".scr--sudoku .su-cell")).toHaveCount(81);
+  }
+};
+
+const closeAll = async (contexts: BrowserContext[]) => {
+  for (const context of contexts) await context.close();
+};
+
+/* ---------- board reading + solving ---------- */
+
+const readBoard = (page: Page): Promise<number[]> =>
+  page.locator(".scr--sudoku .su-cell").evaluateAll((els) => els.map((el) => Number((el as HTMLElement).dataset.value ?? 0)));
+
+/** Backtracking over the shared candidate helper: the unique solution of the clues. */
+const solve = (clues: number[]): number[] => {
+  const grid = [...clues];
+  const step = (): boolean => {
+    let best = -1;
+    let bestDigits: number[] = [];
+    for (let i = 0; i < 81; i += 1) {
+      if (grid[i] !== 0) continue;
+      const digits = sudokuNoteDigits(sudokuCandidateMask(grid, i));
+      if (best < 0 || digits.length < bestDigits.length) {
+        best = i;
+        bestDigits = digits;
+      }
+    }
+    if (best < 0) return true;
+    for (const digit of bestDigits) {
+      grid[best] = digit;
+      if (step()) return true;
+    }
+    grid[best] = 0;
+    return false;
+  };
+  expect(step(), "the puzzle must be solvable from its clues").toBe(true);
+  return grid;
+};
+
+/** An empty cell and a digit that is WRONG there but clashes with nothing on
+    the board (the client refuses to send a visible clash, so only this kind
+    of mistake reaches the server). */
+const findWrong = (board: number[], solution: number[], skip: number[] = []): { index: number; value: number } => {
+  for (let i = 0; i < 81; i += 1) {
+    if (board[i] !== 0 || skip.includes(i)) continue;
+    const wrong = sudokuNoteDigits(sudokuCandidateMask(board, i)).find((d) => d !== solution[i]);
+    if (wrong) return { index: i, value: wrong };
+  }
+  throw new Error("no cell with two visible candidates");
+};
+
+const cell = (page: Page, index: number) => page.locator(`.scr--sudoku .su-cell[data-cell="${index}"]`);
+const key = (page: Page, digit: number) => page.locator(`.scr--sudoku .su-key[data-digit="${digit}"]`);
+const statusTitle = (page: Page) => page.locator(".scr--sudoku .gf-status__title");
+const progress = (page: Page) => page.locator(".scr--sudoku .gf-progress");
+const mode = (page: Page, name: "숫자" | "메모") => page.locator(".scr--sudoku .su-modes").getByRole("radio", { name });
+
+const filledCount = async (page: Page): Promise<number> => (await readBoard(page)).filter((v) => v !== 0).length;
+
+test.describe("sudoku", () => {
+  test("place a correct digit, auto-clear notes, count a wrong attempt, keep notes private", async ({ browser }) => {
+    const { contexts, pages } = await openSeats(browser, 2);
+    const [host, guest] = pages as [Page, Page];
+    await startSudoku(pages);
+
+    const clues = await readBoard(host);
+    const solution = solve(clues);
+    const given = clues.filter((v) => v !== 0).length;
+    expect(given, "a 9×9 puzzle has clues and gaps").toBeGreaterThan(16);
+    expect(await readBoard(guest), "everyone sees the same board").toEqual(clues);
+    await expect(statusTitle(host)).toHaveText("실수 0/3");
+    await expect(progress(host)).toHaveText(`${given}/81`);
+
+    // T: the cell the guest will fill. P: an empty cell in the same row /
+    // column / box. Q: an empty cell that shares nothing with T.
+    const empties = clues.map((v, i) => (v === 0 ? i : -1)).filter((i) => i >= 0);
+    const target = empties.find((i) => (SUDOKU_PEERS[i] ?? []).some((p) => clues[p] === 0))!;
+    const value = solution[target]!;
+    const peer = (SUDOKU_PEERS[target] ?? []).find((p) => clues[p] === 0)!;
+    const far = empties.find((i) => i !== target && !(SUDOKU_PEERS[target] ?? []).includes(i))!;
+    const other = value === 9 ? 1 : value + 1;
+
+    // ---- host pencils notes: {value, other} on P, {value} on Q ----
+    await mode(host, "메모").click();
+    await cell(host, peer).click();
+    await key(host, value).click();
+    await key(host, other).click();
+    await expect(cell(host, peer).locator(`.su-note[data-n="${value}"]`)).toHaveCount(1);
+    await expect(cell(host, peer).locator(`.su-note[data-n="${other}"]`)).toHaveCount(1);
+    await expect(key(host, value)).toHaveClass(/is-noted/);
+    await cell(host, far).click();
+    await key(host, value).click();
+    await expect(cell(host, far).locator(`.su-note[data-n="${value}"]`)).toHaveCount(1);
+    // a note is not a placement
+    await expect(cell(host, peer)).not.toHaveAttribute("data-value", /.+/);
+    await expect(progress(host)).toHaveText(`${given}/81`);
+
+    // ---- notes are private: the guest's page carries none of them ----
+    await guest.waitForTimeout(400);
+    await expect(guest.locator(".scr--sudoku .su-note[data-n]")).toHaveCount(0);
+
+    // ---- the guest places the correct digit on T ----
+    await cell(guest, target).click();
+    await expect(cell(guest, target)).toHaveClass(/is-sel/);
+    await key(guest, value).click();
+    for (const page of pages) {
+      await expect(cell(page, target)).toHaveAttribute("data-value", String(value));
+      await expect(cell(page, target)).toHaveClass(/is-placed/);
+      await expect(cell(page, target).locator(".su-dot")).toHaveCount(1);
+      await expect(progress(page)).toHaveText(`${given + 1}/81`);
+      await expect(statusTitle(page)).toHaveText("실수 0/3");
+    }
+    // contribution shows on the guest's seat, for both viewers
+    await expect(host.locator(".gf-seat", { hasText: "지영" })).toContainText("1칸");
+
+    // ---- the server stripped that digit from the host's notes in T's units only ----
+    await expect(cell(host, peer).locator(`.su-note[data-n="${value}"]:not(.is-out)`)).toHaveCount(0);
+    await expect(cell(host, peer).locator(`.su-note[data-n="${other}"]`)).toHaveCount(1);
+    await expect(cell(host, far).locator(`.su-note[data-n="${value}"]:not(.is-out)`)).toHaveCount(1);
+    // the fading ghost is gone after its animation
+    await expect(cell(host, peer).locator(".su-note.is-out")).toHaveCount(0, { timeout: 3_000 });
+
+    // ---- a wrong attempt: the cell stays empty, the shared counter moves ----
+    const board = await readBoard(host);
+    const wrong = findWrong(board, solution);
+    await mode(host, "숫자").click();
+    await cell(host, wrong.index).click();
+    await key(host, wrong.value).click();
+    for (const page of pages) await expect(statusTitle(page)).toHaveText("실수 1/3");
+    await expect(cell(host, wrong.index)).not.toHaveClass(/is-wrong/, { timeout: 3_000 });
+    for (const page of pages) {
+      await expect(cell(page, wrong.index)).not.toHaveAttribute("data-value", /.+/);
+      await expect(progress(page)).toHaveText(`${given + 1}/81`);
+    }
+    // the proven-wrong digit is struck out on the pad for that cell — for everyone
+    await expect(key(host, wrong.value)).toHaveClass(/is-struck/);
+    await expect(key(host, wrong.value)).toBeDisabled();
+    await cell(guest, wrong.index).click();
+    await expect(key(guest, wrong.value)).toBeDisabled();
+    // …and only for that cell
+    await cell(guest, target).click();
+    await expect(key(guest, wrong.value)).not.toHaveClass(/is-struck/);
+
+    await closeAll(contexts);
+  });
+
+  test("keyboard path: arrows, digits, Shift+digit and N for notes, Backspace, digit-first, H", async ({ browser }) => {
+    const { contexts, pages } = await openSeats(browser, 1);
+    const page = pages[0]!;
+    await startSudoku(pages);
+    const clues = await readBoard(page);
+    const solution = solve(clues);
+    const given = clues.filter((v) => v !== 0).length;
+
+    const selected = async (): Promise<number> =>
+      Number(await page.locator(".scr--sudoku .su-cell.is-sel").getAttribute("data-cell"));
+    /* walk the selection to `index` with the arrow keys only */
+    const walkTo = async (index: number) => {
+      await page.keyboard.press("ArrowRight");
+      await expect(page.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(1);
+      for (let guard = 0; guard < 40; guard += 1) {
+        const at = await selected();
+        if (at === index) return;
+        const dRow = Math.floor(index / 9) - Math.floor(at / 9);
+        const dCol = (index % 9) - (at % 9);
+        await page.keyboard.press(dRow > 0 ? "ArrowDown" : dRow < 0 ? "ArrowUp" : dCol > 0 ? "ArrowRight" : "ArrowLeft");
+      }
+      throw new Error("arrow keys never reached the cell");
+    };
+
+    // the first arrow press starts from the middle of the board
+    await expect(page.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(0);
+    await page.keyboard.press("ArrowDown");
+    expect(await selected()).toBe(40);
+
+    // ---- place with a digit key ----
+    const empties = clues.map((v, i) => (v === 0 ? i : -1)).filter((i) => i >= 0);
+    const first = empties[0]!;
+    await walkTo(first);
+    await page.keyboard.press(`Digit${solution[first]}`);
+    await expect(cell(page, first)).toHaveAttribute("data-value", String(solution[first]));
+    await expect(progress(page)).toHaveText(`${given + 1}/81`);
+
+    // ---- notes: Shift+digit in digit mode, N switches the mode ----
+    const board = await readBoard(page);
+    const noteCell = board.findIndex((v) => v === 0);
+    await walkTo(noteCell);
+    await page.keyboard.press("Shift+Digit4");
+    await expect(cell(page, noteCell).locator('.su-note[data-n="4"]')).toHaveCount(1);
+    await expect(mode(page, "숫자")).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("KeyN");
+    await expect(mode(page, "메모")).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Digit7");
+    await expect(cell(page, noteCell).locator('.su-note[data-n="7"]')).toHaveCount(1);
+    await page.keyboard.press("Digit7");
+    await expect(cell(page, noteCell).locator('.su-note[data-n="7"]')).toHaveCount(0);
+    await expect(cell(page, noteCell)).not.toHaveAttribute("data-value", /.+/);
+    // Backspace erases the cell's notes
+    await page.keyboard.press("Backspace");
+    await expect(cell(page, noteCell).locator(".su-note[data-n]")).toHaveCount(0);
+    await page.keyboard.press("KeyN");
+    await expect(mode(page, "숫자")).toHaveAttribute("aria-checked", "true");
+    await expect(statusTitle(page)).toHaveText("실수 0/3");
+
+    // ---- digit-first: no cell selected → the digit is armed, cells take it ----
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(0);
+    const now = await readBoard(page);
+    const next = now.findIndex((v) => v === 0);
+    const digit = solution[next]!;
+    await page.keyboard.press(`Digit${digit}`);
+    await expect(key(page, digit)).toHaveAttribute("aria-pressed", "true");
+    // every cell that already holds the armed digit is highlighted
+    await expect(page.locator(".scr--sudoku .su-cell.is-same")).toHaveCount(now.filter((v) => v === digit).length);
+    await cell(page, next).click();
+    await expect(cell(page, next)).toHaveAttribute("data-value", String(digit));
+    await expect(progress(page)).toHaveText(`${given + 2}/81`);
+    await page.keyboard.press("Escape");
+    await expect(key(page, digit)).toHaveAttribute("aria-pressed", "false");
+
+    // ---- H spends one shared hint on a cell ----
+    await expect(page.locator(".scr--sudoku .su-hint")).toHaveText("힌트 3");
+    await page.keyboard.press("KeyH");
+    await expect(page.locator(".scr--sudoku .su-hint")).toHaveText("힌트 2");
+    await expect(progress(page)).toHaveText(`${given + 3}/81`);
+    expect(await filledCount(page)).toBe(given + 3);
+    await expect(statusTitle(page)).toHaveText("실수 0/3");
+
+    await closeAll(contexts);
+  });
+
+  test("lobby options reach the game, and running out of mistakes ends it as a failure", async ({ browser }) => {
+    const { contexts, pages } = await openSeats(browser, 2);
+    const [host, guest] = pages as [Page, Page];
+
+    // only the host gets the options card
+    await expect(guest.locator(".su-lobby")).toHaveCount(0);
+    await host.locator(".su-lobby__edit").click();
+    const sheet = host.locator(".su-setup");
+    await sheet.getByRole("radio", { name: "쉬움" }).click();
+    await sheet.getByRole("radio", { name: "5", exact: true }).click();
+    await sheet.getByRole("button", { name: "줄이기" }).click();
+    await sheet.locator(".ui-sheet__foot .ui-btn").click();
+    await expect(host.locator(".su-lobby__difficulty")).toHaveText("쉬움");
+
+    await startSudoku(pages);
+    for (const page of pages) {
+      await expect(page.locator(".scr--sudoku .gf-top__title")).toHaveText("스도쿠 · 쉬움");
+      await expect(statusTitle(page)).toHaveText("실수 0/5");
+      await expect(page.locator(".scr--sudoku .su-hint")).toHaveText("힌트 2");
+    }
+
+    const clues = await readBoard(host);
+    const solution = solve(clues);
+    // one correct cell for the guest, then five distinct mistakes by the host
+    const target = clues.findIndex((v) => v === 0);
+    await cell(guest, target).click();
+    await key(guest, solution[target]!).click();
+    await expect(cell(host, target)).toHaveAttribute("data-value", String(solution[target]));
+
+    const used: number[] = [];
+    for (let n = 1; n <= 5; n += 1) {
+      const wrong = findWrong(await readBoard(host), solution, used);
+      used.push(wrong.index);
+      await cell(host, wrong.index).click();
+      await key(host, wrong.value).click();
+      if (n < 5) await expect(statusTitle(host)).toHaveText(`실수 ${n}/5`);
+    }
+
+    // the room moves to the results: a co-op failure, contributions in cells
+    for (const page of pages) {
+      await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator(".results-headline")).toHaveText("실패");
+      await expect(page.locator(".results-summary")).toContainText("실수 5/5");
+      await expect(page.locator(".result-row", { hasText: "지영" })).toContainText("1칸");
+      await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText("0칸");
+    }
+
+    await closeAll(contexts);
+  });
+
+  test("the board is a square that fits every size without scrolling, and the pad stays reachable", async ({ browser }) => {
+    const { contexts, pages } = await openSeats(browser, 1);
+    const page = pages[0]!;
+    await startSudoku(pages);
+
+    const measure = () =>
+      page.evaluate(() => {
+        const board = document.querySelector(".su-board")!.getBoundingClientRect();
+        const reachable = (selector: string) =>
+          [...document.querySelectorAll(selector)].every((el) => {
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return hit !== null && el.contains(hit);
+          });
+        const scrollers = [...document.querySelectorAll(".scr--sudoku, .scr--sudoku *")].filter((el) => {
+          const style = getComputedStyle(el);
+          const scrolls = (v: string) => v === "auto" || v === "scroll";
+          return (
+            (scrolls(style.overflowY) && el.scrollHeight - el.clientHeight > 1) ||
+            (scrolls(style.overflowX) && el.scrollWidth - el.clientWidth > 1)
+          );
+        }).length;
+        const minKey = Math.min(
+          ...[...document.querySelectorAll(".su-key, .su-erase, .su-hint, .su-modes .ui-seg__opt")].map((el) => {
+            const r = el.getBoundingClientRect();
+            return Math.min(r.width, r.height);
+          }),
+        );
+        return {
+          width: board.width,
+          height: board.height,
+          inside: board.left >= 0 && board.top >= 0 && board.right <= innerWidth + 0.5 && board.bottom <= innerHeight + 0.5,
+          pageOverflow:
+            document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight,
+          scrollers,
+          cells: reachable(".su-cell"),
+          pad: reachable(".su-key, .su-erase, .su-hint"),
+          minKey,
+        };
+      });
+
+    const sides: Record<string, number> = {};
+    for (const [name, width, height] of [
+      ["phone", 390, 844],
+      ["landscape", 568, 320],
+      ["tablet", 820, 1180],
+      ["wide", 1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator(".gf")).toHaveAttribute("data-band", name);
+      await page.waitForTimeout(150);
+      const m = await measure();
+      expect(Math.abs(m.width - m.height), `${name}: the board is square`).toBeLessThan(1.5);
+      expect(m.inside, `${name}: the board is inside the viewport`).toBe(true);
+      expect(m.pageOverflow, `${name}: the page does not overflow`).toBe(false);
+      expect(m.scrollers, `${name}: nothing scrolls`).toBe(0);
+      expect(m.cells, `${name}: every cell can be tapped`).toBe(true);
+      expect(m.pad, `${name}: every pad key can be tapped`).toBe(true);
+      expect(m.minKey, `${name}: pad keys are touch-sized`).toBeGreaterThanOrEqual(44);
+      sides[name] = m.width;
+    }
+    // "as large as the viewport allows": it uses the short side it is given
+    expect(sides.phone!).toBeGreaterThan(330);
+    expect(sides.landscape!).toBeGreaterThan(230);
+    expect(sides.tablet!).toBeGreaterThan(sides.phone!);
+    expect(sides.wide!).toBeGreaterThan(600);
+
+    await closeAll(contexts);
+  });
+});

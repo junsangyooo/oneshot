@@ -4,10 +4,35 @@ import type { Browser, Page } from "@playwright/test";
 /* TILE (Rummikub) — locks in the first-time-player fixes:
    the rotate wall must never trap a desktop window, the long-press set-select
    must survive letting go, a cancelled drag must put the tiles back, and the
-   action bar must not overflow a phone.
-   Requires the dev servers (client :5173 + server :2567) to be running. */
+   action column must not overflow a phone.
+   Requires the dev servers (client :5173 + server :2567) to be running.
 
-const nicknameInput = (page: Page) => page.getByPlaceholder("이름을 입력하세요...");
+   Selector contract (game frame + this game's stage):
+   frame   .gf-status__title · .gf-timer · .gf-seat(.is-turn .is-me) · .gf-vote · ⋯ menu role=menuitem · .gf-rules
+   stage   .rk-rail (immersive layouts) · .rk-board · .rk-meld · [data-drop="new"] · .rk-zoom
+   hand    .rk-rack .rk-tilebtn > .rk-tile(.is-sel .is-press .is-dragging)
+   actions .rk-main(.is-commit) + .rk-mainsub · .rk-undo · .rk-sort · .rk-zoombtn
+   The desktop project runs the immersive layout (rail · board · action column);
+   the phone project runs the folded one behind the rotate offer. */
+
+const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
+
+// Lobby picker contract: open the game's detail from the list (a sheet below
+// 1180px, inline above it), then "이 게임 고르기". The room's default game is
+// already selected and has no pick button, so there is nothing to do for it.
+const pickGame = async (host: Page, title: string): Promise<void> => {
+  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
+    const change = host.locator(".selected-game__change");
+    if (await change.isVisible()) await change.click();
+    await host
+      .locator(
+        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
+      )
+      .click();
+    await host.locator(".detail-pick").click();
+  }
+  await expect(host.locator(".selected-game__name")).toHaveText(title);
+};
 
 // Games auto-fullscreen on touch devices; a fullscreen window can't be resized,
 // which would break the viewport assertions below. Opt every test context out.
@@ -21,28 +46,48 @@ const createRoom = async (page: Page, nickname: string): Promise<string> => {
   await page.goto("/");
   await nicknameInput(page).fill(nickname);
   await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.getByText("초대 링크")).toBeVisible({ timeout: 10_000 });
-  const link = await page.locator(".link-url").innerText();
-  const code = link.match(/\/r\/([A-Z0-9]{4,8})/)?.[1];
-  expect(code, `invite link should contain a room code: ${link}`).toBeTruthy();
-  return code as string;
+  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  const code = (await page.locator(".room-code").first().innerText()).trim();
+  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
+  return code;
 };
 
 const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
   await page.goto(`/r/${code}`);
   await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "입장하기" }).click();
-  await expect(page.getByText("초대 링크")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "참여", exact: true }).click();
+  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
 };
 
 // A portrait phone legitimately gets the rotate prompt; take its escape hatch so
 // the specs can drive the board. (A desktop window must never see it at all —
 // that is asserted separately.)
 const dismissRotate = async (page: Page): Promise<void> => {
+  // either the rotate offer (portrait phone) or the hand shows up first
+  await expect(page.locator(".rk-rotate, .rk-rack").first()).toBeVisible({ timeout: 10_000 });
   const dismiss = page.getByRole("button", { name: "그대로 계속하기" });
   if (await dismiss.isVisible().catch(() => false)) await dismiss.click();
   await expect(page.locator(".rk-rotate")).toHaveCount(0);
 };
+
+// Lobby -> the game's setup step (host picks the turn clock there).
+const openSetup = async (host: Page): Promise<void> => {
+  await pickGame(host, "타일");
+  await host.locator(".lobby-start").click();
+  await expect(host.locator(".scr--rummikub-setup")).toBeVisible({ timeout: 10_000 });
+  await expect(host.locator(".gf-top__title")).toHaveText("타일 · 설정");
+};
+
+// Pick a turn clock ("15" … "120" | "무제한") and deal.
+const deal = async (host: Page, clock: string): Promise<void> => {
+  const option = host.getByRole("radio", { name: clock, exact: true });
+  await option.click();
+  await expect(option).toHaveAttribute("aria-checked", "true");
+  await host.getByRole("button", { name: "시작", exact: true }).click();
+};
+
+const openMenu = (page: Page) => page.locator('.gf-top [aria-haspopup="menu"]').click();
+const endVoteItem = (page: Page) => page.getByRole("menuitem", { name: /끝내기 투표/ });
 
 // Seat two players, pick TILE, and deal with an unlimited turn clock.
 const startTile = async (browser: Browser) => {
@@ -54,19 +99,12 @@ const startTile = async (browser: Browser) => {
   const code = await createRoom(host, "초보자");
   await joinRoom(guest, code, "친구B");
 
-  await host.locator(".mod", { hasText: "타일" }).click();
-  await expect(host.locator(".cur .title, .sel-title, .title").first()).toContainText(/타일/);
-  await host.getByRole("button", { name: /게임 시작/ }).click();
-  await expect(host.getByRole("heading", { name: "타일 설정" })).toBeVisible({ timeout: 10_000 });
-
-  // step the turn clock up to "무제한" so the spec never races a timeout
-  const up = host.locator(".rk-stepper__arrow").first();
-  for (let i = 0; i < 3; i += 1) await up.click();
-  await expect(host.locator(".rk-stepper__value")).toHaveText("무제한");
-  await host.getByRole("button", { name: "게임 시작" }).click();
-  await expect(host.locator(".rk-rack .rk-tile").first()).toBeVisible({ timeout: 10_000 });
+  await openSetup(host);
+  // "무제한" so the spec never races a timeout
+  await deal(host, "무제한");
   await dismissRotate(host);
   await dismissRotate(guest);
+  await expect(host.locator(".rk-rack .rk-tile").first()).toBeVisible({ timeout: 10_000 });
 
   return { host, guest, hostContext, guestContext };
 };
@@ -158,7 +196,7 @@ test.describe("TILE", () => {
     // staging is discarded, a tile is taken, and the turn moves on
     await expect(host.locator(".rk-meld:not(.rk-meld--new)")).toHaveCount(0);
     await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(15);
-    await expect(guest.locator(".rail-seat.is-turn.is-me")).toBeVisible({ timeout: 10_000 });
+    await expect(guest.locator(".gf-seat.is-turn.is-me")).toBeVisible({ timeout: 10_000 });
 
     await guestContext.close();
     await hostContext.close();
@@ -172,19 +210,23 @@ test.describe("TILE", () => {
 
     const code = await createRoom(host, "초보자");
     await joinRoom(guest, code, "친구B");
-    await host.locator(".mod", { hasText: "타일" }).click();
-    await host.getByRole("button", { name: /게임 시작/ }).click();
-    await expect(host.getByRole("heading", { name: "타일 설정" })).toBeVisible({ timeout: 10_000 });
-    await host.getByRole("button", { name: "게임 시작" }).click(); // keep the default 60s clock
+    await openSetup(host);
+    // the default clock is 60s — start without touching it
+    await expect(host.getByRole("radio", { name: "60", exact: true })).toHaveAttribute("aria-checked", "true");
+    await host.getByRole("button", { name: "시작", exact: true }).click();
     await dismissRotate(guest);
 
-    // the waiting player sees the same clock draining, on the active portrait
-    const timer = guest.locator(".rail-seat.is-turn .rail-seat__timer");
+    // the waiting player sees the same clock draining, in the status line
+    const timer = guest.locator(".gf-timer");
     await expect(timer).toBeVisible({ timeout: 10_000 });
-    const first = Number(await timer.innerText());
+    const seconds = async () => {
+      const [m, sec] = (await timer.innerText()).trim().split(":").map(Number);
+      return m! * 60 + sec!;
+    };
+    const first = await seconds();
     await guest.waitForTimeout(2500);
-    const later = Number(await timer.innerText());
-    expect(later).toBeLessThan(first);
+    expect(await seconds()).toBeLessThan(first);
+    await expect(guest.locator(".gf-status__title")).toHaveText("초보자 차례 · 정렬만 돼요");
 
     await guestContext.close();
     await hostContext.close();
@@ -211,13 +253,26 @@ test.describe("TILE", () => {
     await hostContext.close();
   });
 
-  test("the coach line explains why the turn can't end yet", async ({ browser }) => {
-    const { host, hostContext, guestContext } = await startTile(browser);
+  test("the status line and the note under the button explain the turn", async ({ browser }) => {
+    const { host, guest, hostContext, guestContext } = await startTile(browser);
 
-    await expect(host.locator(".rk-coach")).toHaveText(/타일을 필드로 끌어다 놓으세요/);
-    // nothing legal staged -> the primary button is the deck, not the green check
-    await expect(host.locator(".rk-main")).toBeVisible();
+    await expect(host.locator(".gf-status__title")).toHaveText("내 차례 · 첫 세트 놓기");
+    // nothing legal staged -> the primary button draws, and says what that costs
+    await expect(host.locator(".rk-main")).toHaveText("가져오기");
     await expect(host.locator(".rk-main.is-commit")).toHaveCount(0);
+    await expect(host.locator(".rk-mainsub")).toHaveText("1장 가져오고 차례 끝");
+
+    // one tile staged: not a set yet — the line says what is wrong, the note what drawing discards
+    await host.locator(".rk-rack .rk-tilebtn").first().click();
+    await expect(host.locator(".gf-status__title")).toHaveText("1장 선택 · 놓을 곳 탭");
+    await host.locator('.rk-board [data-drop="new"]').click();
+    await expect(host.locator(".gf-status__title")).toHaveText("빨간 세트를 고치세요");
+    await expect(host.locator(".rk-board .rk-meld.is-invalid .rk-meld__tag")).toHaveText("무효");
+    await expect(host.locator(".rk-mainsub")).toHaveText("놓은 것을 취소하고 1장");
+
+    // the waiting player's button is locked and the line says whose turn it is
+    await expect(guest.locator(".rk-main")).toBeDisabled();
+    await expect(guest.locator(".gf-status__title")).toHaveText("초보자 차례 · 정렬만 돼요");
 
     await guestContext.close();
     await hostContext.close();
@@ -246,39 +301,41 @@ test.describe("TILE", () => {
     await hostContext.close();
   });
 
-  test("undo only exists once the turn has changed something, and it rewinds", async ({ browser }) => {
+  test("undo is locked (with its reason) until the turn has changed something, and it rewinds", async ({ browser }) => {
     const { host, hostContext, guestContext } = await startTile(browser);
 
-    // a permanently greyed button reads as broken, so it isn't rendered at all
-    await expect(host.locator(".rk-iconbtn--undo")).toHaveCount(0);
+    // always in its place; locked with the reason while there is nothing to undo
+    await expect(host.locator(".rk-undo")).toBeDisabled();
+    await expect(host.locator(".rk-undo")).toHaveAttribute("title", "놓은 게 없어요");
 
     const handCount = await host.locator(".rk-rack .rk-tile").count();
     await host.locator(".rk-rack .rk-tilebtn").first().click();
     await host.locator('[data-drop="new"]').click();
     await expect(host.locator(".rk-meld:not(.rk-meld--new)")).toHaveCount(1);
-    await expect(host.locator(".rk-iconbtn--undo")).toHaveCount(1);
+    await expect(host.locator(".rk-undo")).toBeEnabled();
 
-    await host.locator(".rk-iconbtn--undo").click();
+    await host.locator(".rk-undo").click();
     await expect(host.locator(".rk-meld:not(.rk-meld--new)")).toHaveCount(0);
     await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(handCount);
-    await expect(host.locator(".rk-iconbtn--undo")).toHaveCount(0);
+    await expect(host.locator(".rk-undo")).toBeDisabled();
 
     await guestContext.close();
     await hostContext.close();
   });
 
-  test("the rail shows exactly one active seat and marks which one is me", async ({ browser }) => {
+  test("the seats show exactly one active seat and mark which one is me", async ({ browser }) => {
     const { host, guest, hostContext, guestContext } = await startTile(browser);
 
     for (const page of [host, guest]) {
-      await expect(page.locator(".rail-seat")).toHaveCount(2);
-      await expect(page.locator(".rail-seat.is-turn")).toHaveCount(1);
-      await expect(page.locator(".rail-seat.is-me")).toHaveCount(1);
-      await expect(page.locator(".rail-seat__count")).toHaveCount(2);
+      await expect(page.locator(".gf-seat")).toHaveCount(2);
+      await expect(page.locator(".gf-seat.is-turn")).toHaveCount(1);
+      await expect(page.locator(".gf-seat.is-me")).toHaveCount(1);
+      // every seat shows its hand size (14 at the deal) — never the tiles
+      await expect(page.locator(".gf-seat").filter({ hasText: "14" })).toHaveCount(2);
     }
     // the host acts first, so the host's own seat is the lit one
-    await expect(host.locator(".rail-seat.is-turn.is-me")).toHaveCount(1);
-    await expect(guest.locator(".rail-seat.is-turn.is-me")).toHaveCount(0);
+    await expect(host.locator(".gf-seat.is-turn.is-me")).toHaveCount(1);
+    await expect(guest.locator(".gf-seat.is-turn.is-me")).toHaveCount(0);
 
     await guestContext.close();
     await hostContext.close();
@@ -389,22 +446,18 @@ test.describe("TILE", () => {
 
     const code = await createRoom(host, "초보자");
     await joinRoom(guest, code, "친구B");
-    await host.locator(".mod", { hasText: "타일" }).click();
-    await host.getByRole("button", { name: /게임 시작/ }).click();
-    await expect(host.getByRole("heading", { name: "타일 설정" })).toBeVisible({ timeout: 10_000 });
-    // step the clock DOWN to the 15s minimum (60 -> 30 -> 15)
-    const down = host.locator(".rk-stepper__arrow").last();
-    for (let i = 0; i < 2; i += 1) await down.click();
-    await expect(host.locator(".rk-stepper__value")).toHaveText("15초");
-    await host.getByRole("button", { name: "게임 시작" }).click();
-    await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(14, { timeout: 10_000 });
+    await openSetup(host);
+    await deal(host, "15"); // the 15s minimum
     await dismissRotate(host);
     await dismissRotate(guest);
+    await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(14, { timeout: 10_000 });
 
     // nobody acts: the deadline passes, the idle host is dealt one tile and
     // the turn moves to the guest without any click anywhere
-    await expect(guest.locator(".rail-seat.is-turn.is-me")).toBeVisible({ timeout: 20_000 });
+    await expect(guest.locator(".gf-seat.is-turn.is-me")).toBeVisible({ timeout: 20_000 });
     await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(15);
+    // and the host is told what happened (which tile, too)
+    await expect(host.locator(".ui-toast")).toHaveText(/^시간 초과 · 1장 가져왔어요 · /);
 
     await guestContext.close();
     await hostContext.close();
@@ -422,12 +475,8 @@ test.describe("TILE", () => {
       const g = await ctx.newPage();
       await joinRoom(g, code, `손님${i + 2}`);
     }
-    await host.locator(".mod", { hasText: "타일" }).click();
-    await host.getByRole("button", { name: /게임 시작/ }).click();
-    await expect(host.getByRole("heading", { name: "타일 설정" })).toBeVisible({ timeout: 10_000 });
-    const up = host.locator(".rk-stepper__arrow").first();
-    for (let i = 0; i < 3; i += 1) await up.click();
-    await host.getByRole("button", { name: "게임 시작" }).click();
+    await openSetup(host);
+    await deal(host, "무제한");
     await expect(host.locator(".rk-rack .rk-tile").first()).toBeVisible({ timeout: 10_000 });
 
     await host.setViewportSize({ width: 568, height: 320 });
@@ -437,13 +486,16 @@ test.describe("TILE", () => {
     const state = await host.evaluate(() => {
       const rail = document.querySelector(".rk-rail")!;
       const rr = rail.getBoundingClientRect();
-      const seats = [...document.querySelectorAll(".rail-seat")];
+      const seats = [...document.querySelectorAll(".rk-rail .gf-seat")];
       const main = document.querySelector(".rk-main")!;
       const mr = main.getBoundingClientRect();
       const hit = document.elementFromPoint(mr.left + mr.width / 2, mr.top + mr.height / 2);
       return {
         seats: seats.length,
         railScroll: rail.classList.contains("is-scroll"),
+        railFolded: document.querySelector<HTMLElement>(".rk-stage")!.dataset.rail === "compact",
+        turn: document.querySelectorAll(".rk-rail .gf-seat.is-turn").length,
+        me: document.querySelectorAll(".rk-rail .gf-seat.is-me").length,
         clippedSeats: seats.filter((s) => {
           const r = s.getBoundingClientRect();
           return r.bottom > rr.bottom + 2 || r.top < rr.top - 2;
@@ -455,6 +507,10 @@ test.describe("TILE", () => {
     expect(state.seats, "all 8 seats exist").toBe(8);
     // seats shrink to fit (scroll stays a last resort that must not trigger here)
     expect(state.railScroll, "the rail does not need its scroll fallback").toBe(false);
+    // the rail only folds to "me · turn · +n" when the BOARD is out of room
+    expect(state.railFolded, "an empty board leaves the rail unfolded").toBe(false);
+    expect(state.turn, "exactly one seat has the turn").toBe(1);
+    expect(state.me, "exactly one seat is me").toBe(1);
     expect(state.clippedSeats, "no seat is clipped out of view").toBe(0);
     expect(state.hOverflow, "no horizontal overflow").toBeLessThanOrEqual(1);
     expect(state.mainReachable, "the primary button is hittable").toBe(true);
@@ -463,62 +519,180 @@ test.describe("TILE", () => {
     await hostContext.close();
   });
 
-  test("the ? help opens the rules, and 777/789 really reorder the rack", async ({ browser }, testInfo) => {
+  test("the ? help opens the rules, and the sorts really reorder the rack", async ({ browser }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chrome", "one project is enough");
     const { host, hostContext, guestContext } = await startTile(browser);
 
-    // ? -> rules modal with the visual set examples
-    await host.locator(".rk-toolbar .btn").first().click();
-    await expect(host.locator(".modal")).toBeVisible();
-    await expect(host.locator(".modal .rk-ex")).toHaveCount(2);
-    await host.locator(".modal .x").first().click();
-    await expect(host.locator(".modal")).toHaveCount(0);
+    // ? -> the frame's rules sheet with the visual set examples
+    await host.getByRole("button", { name: "게임 방법" }).click();
+    await expect(host.locator(".gf-rules")).toBeVisible();
+    await expect(host.locator(".gf-rules .rk-ex")).toHaveCount(2);
+    await expect(host.locator(".gf-rules .rk-ex .rk-tile")).toHaveCount(6);
+    await host.locator(".gf-rules .ui-sheet__head .ui-iconbtn").click();
+    await expect(host.locator(".gf-rules")).toHaveCount(0);
 
     const rackOrder = () =>
       host.$$eval(".rk-rack .rk-tile", (els) =>
-        els.map((el) => el.className.match(/rk-tile--(\w+)/)?.[1] ?? "joker").join(","),
+        els.map((el) => String(el.className).match(/rk-tile--(\w+)/)?.[1] ?? "joker").join(","),
       );
     const before = await rackOrder();
-    await host.getByRole("button", { name: "789" }).click();
-    await expect(host.getByRole("button", { name: "789" })).toHaveAttribute("aria-pressed", "true");
+    await host.getByRole("button", { name: "색순" }).click();
+    await expect(host.getByRole("button", { name: "색순" })).toHaveAttribute("aria-pressed", "true");
     const sorted = await rackOrder();
-    // 789 groups by colour: the colour sequence must be non-interleaved
+    // 색순 groups by colour: the colour sequence must be non-interleaved
     const runs = sorted.split(",").filter((c, i, a) => i === 0 || c !== a[i - 1]).length;
     const distinct = new Set(sorted.split(",")).size;
-    expect(runs, "789 groups the rack by colour").toBe(distinct);
+    expect(runs, "색순 groups the rack by colour").toBe(distinct);
     // toggling off restores the raw order
-    await host.getByRole("button", { name: "789" }).click();
-    await expect(host.getByRole("button", { name: "789" })).toHaveAttribute("aria-pressed", "false");
+    await host.getByRole("button", { name: "색순" }).click();
+    await expect(host.getByRole("button", { name: "색순" })).toHaveAttribute("aria-pressed", "false");
     expect(await rackOrder()).toBe(before);
 
     await guestContext.close();
     await hostContext.close();
   });
 
-  test("anyone can open an end-game vote from settings, and a majority ends it", async ({ browser }) => {
+  test("anyone can open an end-game vote from the ⋯ menu, and a majority ends it", async ({ browser }) => {
     const { host, guest, hostContext, guestContext } = await startTile(browser);
 
-    await expect(host.locator(".rk-vote")).toHaveCount(0);
-    await host.locator(".rk-toolbar .btn").last().click(); // gear
-    const propose = host.locator(".settings-extra .btn");
-    await expect(propose).toBeEnabled();
-    await propose.click();
+    await expect(host.locator(".gf-vote")).toHaveCount(0);
+    await openMenu(host);
+    await expect(endVoteItem(host)).toBeEnabled();
+    await endVoteItem(host).click();
 
-    // a small chip, not a modal — the board stays usable while the vote is open
-    await expect(host.locator(".rk-vote")).toHaveCount(1);
-    await expect(guest.locator(".rk-vote")).toHaveCount(1, { timeout: 10_000 });
-    await expect(host.locator(".rk-vote__row .btn")).toHaveCount(0); // proposer already voted
-    await expect(guest.locator(".rk-vote__row .btn")).toHaveCount(2);
+    // a chip in the frame, not a modal — the board stays usable while the vote is open
+    await expect(host.locator(".gf-vote")).toHaveCount(1);
+    await expect(guest.locator(".gf-vote")).toHaveCount(1, { timeout: 10_000 });
+    await expect(host.locator(".gf-vote__voted")).toBeVisible(); // proposer already voted
+    await expect(host.locator(".gf-vote__yes")).toHaveCount(0);
+    await expect(guest.locator(".gf-vote__yes")).toHaveCount(1);
+    await expect(guest.locator(".gf-vote__no")).toHaveCount(1);
+    await expect(host.locator(".gf-vote__tally")).toHaveText("끝낼까요? 찬성 1 / 접속 2 · 과반 2");
+    const tileReachable = await host.evaluate(() => {
+      const el = document.querySelector(".rk-rack .rk-tilebtn")!;
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    expect(tileReachable, "the open vote covers nothing I play with").toBe(true);
 
     // a second proposal must not stack a rival vote
-    await host.locator(".rk-toolbar .btn").last().click();
-    await expect(host.locator(".settings-extra .btn")).toBeDisabled();
-    await host.locator(".modal .x").first().click();
+    await openMenu(host);
+    await expect(endVoteItem(host)).toBeDisabled();
+    await host.keyboard.press("Escape");
 
-    await guest.getByRole("button", { name: "찬성" }).click();
+    await guest.locator(".gf-vote__yes").click();
     // canceled games skip the results screen and land straight back in the lobby
     await expect(host.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
     await expect(guest.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+
+    await guestContext.close();
+    await hostContext.close();
+  });
+
+  test("a portrait phone is offered the rotation, with a way to carry on", async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-chrome", "the offer is for touch phones held upright");
+    const hostContext = await gameContext(browser);
+    const guestContext = await gameContext(browser);
+    const host = await hostContext.newPage();
+    const guest = await guestContext.newPage();
+    const code = await createRoom(host, "초보자");
+    await joinRoom(guest, code, "친구B");
+    await openSetup(host);
+    await deal(host, "무제한");
+
+    // the offer never hides whose turn it is, and the frame's own controls stay
+    await expect(host.locator(".rk-rotate")).toBeVisible({ timeout: 10_000 });
+    await expect(host.locator(".gf-status__title")).toHaveText("내 차례 · 첫 세트 놓기");
+    await expect(host.getByRole("button", { name: "게임 방법" })).toBeVisible();
+    await host.getByRole("button", { name: "그대로 계속하기" }).click();
+
+    // folded layout: players on top (frame), board, two-row hand, dock row
+    await expect(host.locator(".rk-rotate")).toHaveCount(0);
+    await expect(host.locator(".scr--rummikub.rk-folded")).toBeVisible();
+    await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(14);
+    await expect(host.locator(".rk-rail")).toHaveCount(0);
+    await expect(host.locator(".gf-players .gf-seat")).toHaveCount(2);
+
+    await guestContext.close();
+    await hostContext.close();
+  });
+
+  test("dropping on the open table lays a new set; the zoom view is a real place to play", async ({ browser }) => {
+    const { host, hostContext, guestContext } = await startTile(browser);
+
+    // nothing on the table: the zoom has nothing to show, and says so
+    await expect(host.locator(".rk-zoombtn")).toBeDisabled();
+    await expect(host.locator(".rk-zoombtn")).toHaveAttribute("title", "아직 놓인 세트가 없어요");
+
+    // stage one tile by tap, then drag a second one onto the bare table (not the ＋ slot)
+    await host.locator(".rk-rack .rk-tilebtn").first().click();
+    await host.locator('.rk-board [data-drop="new"]').click();
+    await expect(host.locator(".rk-board .rk-meld:not(.rk-meld--new)")).toHaveCount(1);
+    const tile = (await host.locator(".rk-rack .rk-tilebtn").first().boundingBox())!;
+    const table = (await host.locator(".rk-board").boundingBox())!;
+    await host.mouse.move(tile.x + tile.width / 2, tile.y + tile.height / 2);
+    await host.mouse.down();
+    await host.mouse.move(table.x + table.width - 24, table.y + table.height - 16, { steps: 8 });
+    await expect(host.locator(".gf-status__title")).toHaveText("놓을 곳에 떼세요");
+    await host.mouse.up();
+    await expect(host.locator(".rk-board .rk-meld:not(.rk-meld--new)")).toHaveCount(2);
+    await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(12);
+
+    // zoom: the same sets at full size, and its ＋ slot takes a picked tile
+    await host.locator(".rk-zoombtn").click();
+    await expect(host.locator(".rk-zoom")).toBeVisible();
+    await expect(host.locator(".rk-zoom .rk-meld:not(.rk-meld--new)")).toHaveCount(2);
+    const widths = await host.evaluate(() => ({
+      zoom: document.querySelector(".rk-zoom .rk-tile")!.getBoundingClientRect().width,
+      board: document.querySelector(".rk-board .rk-tile")!.getBoundingClientRect().width,
+    }));
+    expect(widths.zoom, "zoom tiles are never smaller than the board's").toBeGreaterThanOrEqual(widths.board - 8);
+    expect(widths.zoom, "zoom tiles are comfortably tappable").toBeGreaterThanOrEqual(36);
+    await host.locator(".rk-rack .rk-tilebtn").first().click();
+    await host.locator('.rk-zoom [data-drop="new"]').click();
+    await expect(host.locator(".rk-board .rk-meld:not(.rk-meld--new)")).toHaveCount(3);
+    await host.locator(".rk-zoom__close").click();
+    await expect(host.locator(".rk-zoom")).toHaveCount(0);
+    await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(11);
+
+    await guestContext.close();
+    await hostContext.close();
+  });
+
+  test("a hand is private: the other player's page holds my count, never my tiles", async ({ browser }) => {
+    const { host, guest, hostContext, guestContext } = await startTile(browser);
+
+    // each page renders exactly its own 14 tiles (the table is empty) …
+    for (const page of [host, guest]) await expect(page.locator(".rk-tile")).toHaveCount(14);
+    // … and the state a client receives carries nobody's hand but its own
+    for (const page of [host, guest]) {
+      const leaked = await page.evaluate(async () => {
+        const url =
+          performance
+            .getEntriesByType("resource")
+            .map((e) => e.name)
+            .filter((n) => n.includes("/src/app/useRoomStore"))
+            .pop() ?? "";
+        if (!url) return null; // production bundle: nothing to introspect
+        const { useRoomStore } = (await import(/* @vite-ignore */ url)) as {
+          useRoomStore: { getState: () => { roomState: unknown; privateGameState: { hand: { id: string }[] } } };
+        };
+        const state = useRoomStore.getState();
+        const mine = state.privateGameState.hand.map((t) => t.id);
+        const pub = JSON.stringify(state.roomState);
+        return { mine: mine.length, inPublic: mine.filter((id) => pub.includes(`"${id}"`)).length };
+      });
+      if (leaked) {
+        expect(leaked.mine).toBe(14);
+        expect(leaked.inPublic, "my tile ids are not in the public room state").toBe(0);
+      }
+    }
+    // staging is local too: a tile I lay down is not on the other page until I end the turn
+    await host.locator(".rk-rack .rk-tilebtn").first().click();
+    await host.locator('.rk-board [data-drop="new"]').click();
+    await expect(host.locator(".rk-board .rk-meld:not(.rk-meld--new)")).toHaveCount(1);
+    await expect(guest.locator(".rk-board .rk-meld")).toHaveCount(0);
+    await expect(guest.locator(".rk-tile")).toHaveCount(14);
 
     await guestContext.close();
     await hostContext.close();
