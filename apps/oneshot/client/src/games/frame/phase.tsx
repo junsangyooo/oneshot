@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { GameId } from "@oneshot/shared";
 import { lookup, useLangStore, useT } from "../../i18n";
 import { gameHowto } from "../../room/gameInfo";
-import { Avatar, Button, Chip, Icon } from "../../ui/kit";
+import { Avatar, Button, Chip, Icon, NickText } from "../../ui/kit";
 import type { IconName } from "../../ui/kit";
 import { useRoomStore } from "../../app/useRoomStore";
 import { useFrame } from "./GameFrame";
@@ -219,7 +219,7 @@ export const ResultRow = ({ row, as: Tag = "li" }: { row: ResultRowData; as?: "l
       <Avatar avatarKey={row.avatarKey} size="sm" />
       <span className="result-row__name">
         {row.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-        <span className="result-row__nick">{row.nickname}</span>
+        <NickText className="result-row__nick" name={row.nickname} />
         {row.tag ? <span className="result-row__tag">{row.tag}</span> : null}
         {row.last ? <Chip kind="last">{t("results.last")}</Chip> : null}
       </span>

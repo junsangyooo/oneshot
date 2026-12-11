@@ -80,7 +80,7 @@
   width: 100%; max-width: 1440px; margin: 0 auto; padding: var(--space-page-sm);
 }
 .home-lead { display: grid; gap: var(--space-block); min-width: 0; }
-.home-title { margin: 0; font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-heading-1-size); line-height: 1.25; }
+.home-title { margin: 0; font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-heading-1-size); line-height: 1.25; text-wrap: balance; }
 .home-form { display: grid; gap: var(--space-control); padding: var(--space-block); min-width: 0; }
 .home-or { display: flex; align-items: center; gap: var(--space-control); color: var(--text-muted); font-size: var(--type-caption-size); }
 .home-or::before, .home-or::after { content: ""; flex: 1 1 0; height: var(--border-width-hairline); background: var(--text-muted); }
@@ -270,6 +270,13 @@
   .results-body { padding: var(--space-page-md); }
   .results-body > *, .results-dock > * { width: min(100%, 640px); justify-self: center; }
 }
+/* short landscape phone: the dock is one row, so the list keeps most of the 320px */
+@media (max-height: 500px) and (orientation: landscape) {
+  .lobby-dock, .results-dock { padding-top: var(--space-inline); padding-bottom: calc(var(--space-inline) + env(safe-area-inset-bottom)); }
+  .results-dock { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .results-dock > * { width: auto; justify-self: stretch; }
+  .results-dock .results-to-lobby, .results-dock .results-leave { justify-self: end; }
+}
 @media (min-width: 1200px) {
   .scr--results { display: grid; grid-template-columns: 504px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
   .scr--results > .ui-topbar { grid-column: 1 / -1; }
@@ -300,4 +307,6 @@
 .state-msg { margin: 0; color: var(--text-muted); }
 .state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-inline); margin-top: var(--space-tight); }
 .state-code { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
-.states-gallery { position: fixed; left: 0; right: 0; bottom: var(--space-inline); z-index: 50; display: flex; justify-content: center; padding: 0 var(--space-inline); overflow-x: auto; }
+.states-gallery { position: fixed; left: 0; right: 0; bottom: var(--space-inline); z-index: 50; display: flex; padding: 0 var(--space-inline); overflow-x: auto; }
+.states-gallery .ui-seg { flex: 0 0 auto; width: max-content; margin: 0 auto; }
+.states-gallery .ui-seg__opt { flex: 0 0 auto; white-space: nowrap; }

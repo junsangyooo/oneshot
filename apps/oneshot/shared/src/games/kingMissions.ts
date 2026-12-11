@@ -6,6 +6,8 @@
 // the template in its own language via renderMission(). The token text "{A}"/"{B}"
 // is identical in ko and en and must never be translated.
 
+import { fixLeadingJosa } from "../josa";
+
 export type KingMissionSpice = "mild" | "spicy";
 
 export type KingMission = {
@@ -111,8 +113,17 @@ export const parseMissionTemplate = (template: string): MissionTemplatePart[] =>
 
 // Substitute target labels into a template. fills[0] -> {A}, fills[1] -> {B}.
 // A missing fill renders as a blank marker so partial states are still readable.
+// A Korean particle right after a blank is corrected for what fills it
+// ("{A}가" + "1번" -> "1번이"), so no template can produce "1번가" / "2번는".
 export const renderMission = (template: string, fills: Array<string | null | undefined>): string =>
-  template.replace(/\{([AB])\}/g, (_, token: string) => {
-    const value = fills[SLOT_TOKENS[token] ?? 0];
-    return value != null && value !== "" ? value : "____";
-  });
+  parseMissionTemplate(template)
+    .map((part, i, parts) => {
+      if (part.type === "slot") {
+        const value = fills[part.index];
+        return value != null && value !== "" ? value : "____";
+      }
+      const before = parts[i - 1];
+      const filled = before?.type === "slot" ? fills[before.index] : null;
+      return filled ? fixLeadingJosa(filled, part.value) : part.value;
+    })
+    .join("");

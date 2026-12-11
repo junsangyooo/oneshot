@@ -6,9 +6,9 @@ import { fmt, gameTitle, useLangStore, useT } from "../i18n";
 import { ResultRow } from "../games/frame/phase";
 import { resultMarks } from "../games/resultMarks";
 import { GAME_RESULT_VIEWS } from "../games/registry";
-import { Avatar, Button, ConfirmDialog, Icon, IconButton, TopBar } from "../ui/kit";
+import { Avatar, Button, Icon, IconButton, TopBar } from "../ui/kit";
 import { allMembers, memberOf } from "./members";
-import { RoomMenu, leaveBodyFor } from "./RoomMenu";
+import { RoomMenu } from "./RoomMenu";
 import { SettingsModal } from "../ui/SettingsSheet";
 
 type ResultsScreenProps = {
@@ -26,8 +26,7 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
   const setPickerRequested = useRoomStore((state) => state.setPickerRequested);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [leaveOpen, setLeaveOpen] = useState(false);
-  const leaveRoom = useRoomStore((state) => state.leaveRoom);
+  const setLeaveOpen = useRoomStore((state) => state.setLeaveAsk);
 
   const me = memberOf(roomState, currentPlayerId);
   const isHost = me?.isHost ?? false;
@@ -61,7 +60,7 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
   const canReplay =
     roomState.startBlock !== undefined
       ? roomState.startBlock === null
-      : !!game && seated >= game.minPlayers && (game.maxPlayers === null || seated <= game.maxPlayers);
+      : !!game && seated >= game.minPlayers && (game.maxPlayers === null || !!game.extraWatch || seated <= game.maxPlayers);
   const coop = !!view?.hideChampion;
 
   // Same game again: back to the lobby (selection is kept) and straight into its setup.
@@ -187,15 +186,6 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
         onSettings={() => setSettingsOpen(true)}
       />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <ConfirmDialog
-        open={leaveOpen}
-        onClose={() => setLeaveOpen(false)}
-        onConfirm={leaveRoom}
-        title={t("frame.leave.title")}
-        body={leaveBodyFor(t, roomState, currentPlayerId)}
-        confirmLabel={t("frame.leave.confirm")}
-        cancelLabel={t("kick.cancel")}
-      />
     </main>
   );
 };

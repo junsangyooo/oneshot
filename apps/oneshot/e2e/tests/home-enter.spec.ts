@@ -44,7 +44,7 @@ test("Enter with a partial code shows an error under the field and never creates
   await codeInput(page).fill("K"); // one character is already "I want to join"
   await codeInput(page).press("Enter");
 
-  await expect(page.locator(".ui-code .ui-field__error")).toHaveText("4자를 모두 넣어 주세요");
+  await expect(page.locator(".ui-code .ui-field__error")).toHaveText("코드 4자 필요");
   // still on the home screen: no room was created, the address did not move
   await expect(page.locator(".scr--home")).toBeVisible();
   await expect(page.locator(".scr--lobby")).toHaveCount(0);
@@ -66,7 +66,7 @@ test("an unknown code is an inline error on the home screen, with the input kept
   await codeInput(page).fill("ZZZZ");
   await page.getByRole("button", { name: "참여", exact: true }).click();
 
-  await expect(page.locator(".ui-code .ui-field__error")).toHaveText("없는 방이에요 · 코드를 확인해 주세요");
+  await expect(page.locator(".ui-code .ui-field__error")).toHaveText("없는 방 · 코드 확인");
   await expect(page.locator(".scr--home")).toBeVisible();
   await expect(codeInput(page)).toHaveValue("ZZZZ");
   await expect(nicknameInput(page)).toHaveValue("고스트");
@@ -99,7 +99,7 @@ test("invite URL shows the focused join page; creating elsewhere rewrites the ad
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "pop"));
 
   // escape hatch → full home → create a NEW room; the URL must follow it
-  await page.getByRole("link", { name: /코드가 다른가요/ }).click();
+  await page.locator(".join-other").click();
   await nicknameInput(page).fill("나그네");
   await page.getByRole("button", { name: "방 만들기" }).click();
   await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
@@ -119,4 +119,68 @@ test("invite URL shows the focused join page; creating elsewhere rewrites the ad
   await hostCtx.close();
   await ctx.close();
   await ctx2.close();
+});
+
+test("a pasted invite link, #CODE or a padded code all mean that room", async ({ browser }) => {
+  const hostCtx = await browser.newContext();
+  const host = await hostCtx.newPage();
+  await host.goto("/");
+  await nicknameInput(host).fill("호스트");
+  await nicknameInput(host).press("Enter");
+  await expect(host.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  const code = await roomCode(host);
+
+  const guestCtx = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  const guest = await guestCtx.newPage();
+  await guest.goto("/");
+  const paste = async (text: string) => {
+    await codeInput(guest).fill("");
+    await codeInput(guest).focus();
+    await guest.evaluate((value) => navigator.clipboard.writeText(value), text);
+    await guest.keyboard.press("ControlOrMeta+V");
+  };
+  // no nickname yet: the code is taken out of whatever was pasted, nothing is sent
+  await paste(`#${code}`);
+  await expect(codeInput(guest)).toHaveValue(code);
+  await paste(` ${code.toLowerCase()} `);
+  await expect(codeInput(guest)).toHaveValue(code);
+  const link = new URL(`/r/${code}`, guest.url()).href;
+  await paste(link);
+  await expect(codeInput(guest)).toHaveValue(code);
+  await expect(guest.locator(".scr--home")).toBeVisible();
+
+  // with a nickname, pasting the whole link joins that room
+  await nicknameInput(guest).fill("지영");
+  await paste(link);
+  await expect(guest.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  expect(await roomCode(guest)).toBe(code);
+  await expect.poll(() => new URL(guest.url()).pathname).toBe(`/r/${code}`);
+
+  await hostCtx.close();
+  await guestCtx.close();
+});
+
+test("join page: Enter with no nickname says so instead of doing nothing", async ({ browser }) => {
+  const hostCtx = await browser.newContext();
+  const host = await hostCtx.newPage();
+  await host.goto("/");
+  await nicknameInput(host).fill("호스트");
+  await nicknameInput(host).press("Enter");
+  await expect(host.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  const code = await roomCode(host);
+
+  const guestCtx = await browser.newContext();
+  const guest = await guestCtx.newPage();
+  await guest.goto(`/r/${code}`);
+  await expect(nicknameInput(guest)).toBeFocused();
+  await nicknameInput(guest).press("Enter");
+  await expect(guest.locator(".scr--join .ui-field__error")).toBeVisible();
+  await expect(guest.locator(".scr--join")).toBeVisible();
+  // the button is live too, with the same answer
+  await nicknameInput(guest).fill("   ");
+  await guest.locator(".join-go").click();
+  await expect(guest.locator(".scr--join .ui-field__error")).toBeVisible();
+
+  await hostCtx.close();
+  await guestCtx.close();
 });

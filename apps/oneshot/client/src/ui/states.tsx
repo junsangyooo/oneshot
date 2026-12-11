@@ -34,7 +34,8 @@ type Preset = {
   icon: IconName;
   spinner?: boolean;
   titleKey: string;
-  msgKey: string;
+  /** omitted when the title says it all */
+  msgKey?: string;
   actions: ActSpec[];
 };
 
@@ -46,9 +47,10 @@ const HOME_SECONDARY: ActSpec = { labelKey: "action.home", act: "home" };
    (connecting / reconnecting) resolve on their own and carry none. */
 const PRESETS: Record<StateKind, Preset> = {
   notFound: { code: "NOT_FOUND", tone: "error", icon: "error", titleKey: "state.notFound.title", msgKey: "state.notFound.msg", actions: [HOME] },
-  connecting: { tone: "info", icon: "spinner", spinner: true, titleKey: "conn.establishing", msgKey: "conn.establishingMsg", actions: [] },
+  connecting: { tone: "info", icon: "spinner", spinner: true, titleKey: "conn.establishing", actions: [] },
   reconnecting: { tone: "warning", icon: "spinner", spinner: true, titleKey: "conn.reconnecting", msgKey: "conn.reconnectingMsg", actions: [] },
-  roomNotFound: { code: "ROOM_NOT_FOUND", tone: "error", icon: "error", titleKey: "state.roomNotFound.title", msgKey: "state.roomNotFound.msg", actions: [HOME] },
+  // usually a link to a room that has closed since: offer the next thing to do
+  roomNotFound: { code: "ROOM_NOT_FOUND", tone: "error", icon: "error", titleKey: "state.roomNotFound.title", msgKey: "state.roomNotFound.msg", actions: [{ labelKey: "home.create", primary: true, act: "retry" }, HOME_SECONDARY] },
   roomFull: { code: "ROOM_FULL", tone: "warning", icon: "users", titleKey: "state.roomFull.title", msgKey: "state.roomFull.msg", actions: [HOME] },
   roomExpired: { code: "ROOM_EXPIRED", tone: "error", icon: "clock", titleKey: "state.roomExpired.title", msgKey: "state.roomExpired.msg", actions: [HOME] },
   roomClosed: { code: "ROOM_CLOSED", tone: "error", icon: "lock", titleKey: "state.roomClosed.title", msgKey: "state.roomClosed.msg", actions: [HOME] },
@@ -103,7 +105,7 @@ export const StateScreen = ({
       icon={p.icon}
       spinner={p.spinner}
       title={t(p.titleKey)}
-      message={message ?? t(p.msgKey)}
+      message={message ?? (p.msgKey ? t(p.msgKey) : "")}
       actions={actions}
     />
   );

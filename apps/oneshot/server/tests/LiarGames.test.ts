@@ -90,7 +90,7 @@ describe("LiarModule (라이어)", () => {
     const players = makePlayers(4);
     module.start({ players, options: {}, randomSeed: "s" });
     expect(act(module, players[0]!.id, LIAR_ACTIONS.configure, { categoryId: "jobs", liarCount: 1 }, true)).toMatchObject({ ok: true });
-    expect(act(module, players[0]!.id, LIAR_ACTIONS.configure, { categoryId: "jobs", liarCount: 1 }, true)).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+    expect(act(module, players[0]!.id, LIAR_ACTIONS.configure, { categoryId: "jobs", liarCount: 1 }, true)).toMatchObject({ ok: false, code: "STALE_ACTION" });
   });
 
   it("host ends the game with an empty ranking (no public reveal)", () => {

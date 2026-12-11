@@ -96,6 +96,7 @@
 .scr--sudoku .su-key:active { transform: translate(var(--press-shift-x), var(--press-shift-y)); box-shadow: var(--shadow-pressed); }
 .scr--sudoku .su-key__digit { font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-numeral-sm-size); line-height: 1; }
 .scr--sudoku .su-key__left { color: var(--text-muted); font-family: var(--type-body-family); font-size: var(--type-caption-size); line-height: 1; }
+.scr--sudoku .su-disarm { font-variant-numeric: tabular-nums; }
 .scr--sudoku .su-key.is-focus { background: var(--accent-subtle); }
 .scr--sudoku .su-key.is-armed { background: var(--turn-default); color: var(--turn-on); }
 .scr--sudoku .su-key.is-armed .su-key__left { color: inherit; }

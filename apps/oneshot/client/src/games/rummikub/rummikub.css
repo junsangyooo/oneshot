@@ -245,7 +245,9 @@
 /* ---------- setup: six choices need the whole row ---------- */
 .scr--rummikub-setup .gf-setrow { flex-wrap: wrap; }
 .scr--rummikub-setup .gf-setrow__control { flex: 1 1 100%; min-width: 0; }
-.scr--rummikub-setup .ui-seg { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+/* five numbers share the row; the last option ("무제한" / "No limit") takes the width its label needs */
+.scr--rummikub-setup .ui-seg { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) max-content; }
+.scr--rummikub-setup .ui-seg__opt:last-child { padding-inline: var(--space-tight); }
 .scr--rummikub-setup .ui-seg__opt { min-width: 0; padding: 0; white-space: nowrap; }
 /* a landscape phone gives the options half the stage: two rows of three */
 .scr--rummikub-setup[data-band="landscape"] .ui-seg { grid-template-columns: repeat(3, minmax(0, 1fr)); }

@@ -8,7 +8,7 @@ import type {
   ServerEvent,
 } from "@oneshot/shared";
 import { ColyseusRoomTransport, JoinRefusedError } from "../transport/ColyseusRoomTransport";
-import { fmt, lookup, subjectParticle, useLangStore } from "../i18n";
+import { fmt, lookup, useLangStore } from "../i18n";
 import { errorText } from "./errorText";
 import { createSeatClaims, shouldYieldSeat, yielded } from "./seatClaims";
 import { storage } from "./storage";
@@ -25,6 +25,10 @@ type RoomStore = {
   // once for the host when it mounts.
   pickerRequested: boolean;
   setPickerRequested: (requested: boolean) => void;
+  /** "leave the room?" is open. Kept here, not in a screen, so the question
+   * survives the screen changing under it (lobby → game, results → game). */
+  leaveAsk: boolean;
+  setLeaveAsk: (open: boolean) => void;
   joinResult: JoinResult | null;
   roomState: PartyRoomState | null;
   privateGameState: unknown;
@@ -134,6 +138,10 @@ const startRelink = (set: SetStore, get: GetStore): void => {
 export const useRoomStore = create<RoomStore>((set, get) => ({
   connectionState: "idle",
   reconnecting: false,
+  leaveAsk: false,
+  setLeaveAsk(open: boolean) {
+    set({ leaveAsk: open });
+  },
   pickerRequested: false,
   setPickerRequested(requested: boolean) {
     set({ pickerRequested: requested });
@@ -313,8 +321,6 @@ const yieldSeat = (set: SetStore): void => {
 const tr = (key: string, vars: Record<string, string | number> = {}): string =>
   fmt(lookup(useLangStore.getState().lang, key) ?? "", vars);
 
-/** "지우가" / "민수가" (ko subject particle); plain name in English */
-const subj = (name: string): string => (useLangStore.getState().lang === "ko" ? `${name}${subjectParticle(name)}` : name);
 
 /* room:notice → one toast line, written from the viewer's side. Names come
    from the room state we already hold (the notice only carries ids). */
@@ -326,10 +332,12 @@ const noticeText = (notice: RoomNotice, get: GetStore): string | null => {
   const nameOf = (id: string | null): string =>
     (id ? (room?.players[id]?.nickname ?? room?.spectators?.[id]?.nickname) : null) ?? "";
   switch (notice.kind) {
+    case "game_canceled":
+      return tr("notice.gameCanceled");
     case "seat_resumed":
-      return notice.playerId === meId ? null : tr("notice.resumed", { name: subj(notice.nickname) });
+      return notice.playerId === meId ? null : tr("notice.resumed", { name: notice.nickname });
     case "player_left":
-      return tr("notice.left", { name: subj(notice.nickname) });
+      return tr("notice.left", { name: notice.nickname });
     case "turn_auto":
       return notice.playerId === meId
         ? tr("notice.skipped.me")
@@ -341,11 +349,11 @@ const noticeText = (notice: RoomNotice, get: GetStore): string | null => {
       if (notice.reason === "disconnected" && notice.temporary) {
         return mine
           ? tr("notice.host.temp.me", { prev })
-          : tr("notice.host.temp", { prev, host: subj(host) });
+          : tr("notice.host.temp", { prev, host: host });
       }
-      if (notice.reason === "returned") return mine ? tr("notice.host.back.me") : tr("notice.host.back", { host: subj(host) });
+      if (notice.reason === "returned") return mine ? tr("notice.host.back.me") : tr("notice.host.back", { host: host });
       if (mine) return tr("notice.host.me");
-      return tr("notice.host.now", { host: subj(host) });
+      return tr("notice.host.now", { host: host });
     }
   }
 };
@@ -358,7 +366,21 @@ const handleServerEvent = (event: ServerEvent, set: SetStore, get: GetStore): vo
   }
   if (event.type === "room:state") {
     syncRoomUrl(event.state.roomCode);
-    set({ roomState: event.state, connectionState: "connected" });
+    // someone walked in while the game runs: the table would otherwise only
+    // find out at the next setup
+    const before = get().roomState;
+    const meId = get().joinResult?.playerId ?? null;
+    let arrived: string | null = null;
+    if (meId && before?.phase === "game" && event.state.phase === "game") {
+      for (const [id, watcher] of Object.entries(event.state.spectators ?? {})) {
+        if (id !== meId && !(id in before.players) && !(id in (before.spectators ?? {}))) arrived = watcher.nickname;
+      }
+    }
+    set({
+      roomState: event.state,
+      connectionState: "connected",
+      ...(arrived ? { toast: tr("notice.watching", { name: arrived }) } : {}),
+    });
     return;
   }
   if (event.type === "game:privateState") {
@@ -460,12 +482,9 @@ const handleServerEvent = (event: ServerEvent, set: SetStore, get: GetStore): vo
   }
 };
 
-const userMessage = (error: unknown): string => {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-  return connectFailedText();
-};
+/* A thrown transport error carries internal English/Korean wording; the user
+   only ever gets our own localized line. */
+const userMessage = (_error: unknown): string => connectFailedText();
 
 const connectFailedText = (): string =>
   lookup(useLangStore.getState().lang, "toast.connectFailed") ?? "";
@@ -486,4 +505,9 @@ seatClaims.listen((claim) => {
   if (shouldYieldSeat(claim, { tabId: TAB_ID, token: joinResult?.reconnectToken ?? null })) {
     yieldSeat((partial) => useRoomStore.setState(partial));
   }
+});
+
+// out of the room (left, kicked, closed): no "leave?" question may outlive it
+useRoomStore.subscribe((state) => {
+  if (!state.roomState && state.leaveAsk) useRoomStore.setState({ leaveAsk: false });
 });

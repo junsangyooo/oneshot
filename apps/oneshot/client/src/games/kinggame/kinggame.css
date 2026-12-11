@@ -26,7 +26,9 @@
 .scr--king .king-composer.is-keypad { width: min(100%, 520px); }
 .scr--king .king-composer .kg-card { width: 100%; }
 .scr--king .king-slot {
-  display: inline-grid; place-items: center; vertical-align: middle; min-width: var(--size-touch); height: var(--size-touch);
+  display: inline-grid; place-items: center; vertical-align: middle;
+  /* the stage may be scaled to fit (FitBox): divide so the blank is still 44px on screen */
+  min-width: calc(var(--size-touch) / var(--gf-fit, 1)); height: calc(var(--size-touch) / var(--gf-fit, 1));
   margin: var(--space-hairline) var(--space-tight); padding: 0 var(--space-tight); box-sizing: border-box;
   border: var(--border-width) dashed var(--border-disabled); border-radius: var(--radius-tile); background: var(--bg-subtle); color: var(--text-muted);
   font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-heading-2-size); line-height: 1; cursor: pointer;
@@ -37,7 +39,7 @@
 .scr--king .king-slot.is-active, .scr--king .king-slot.is-hover { border-style: solid; border-color: var(--accent-default); background: var(--accent-subtle); color: var(--text-primary); }
 .scr--king .king-numbers { display: grid; gap: var(--space-snug); justify-content: start; }
 .scr--king .king-num {
-  min-width: 0; min-height: var(--size-touch); aspect-ratio: 5 / 6; display: grid; place-items: center; padding: 0;
+  min-width: 0; min-height: calc(var(--size-touch) / var(--gf-fit, 1)); aspect-ratio: 5 / 6; display: grid; place-items: center; padding: 0;
   border: var(--border-width) solid var(--card-edge); border-radius: var(--radius-tile); background: var(--card-face); color: var(--card-ink); box-shadow: var(--shadow-raised);
   font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-heading-1-size); line-height: 1;
   cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;

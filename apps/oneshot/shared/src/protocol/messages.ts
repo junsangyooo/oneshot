@@ -57,6 +57,9 @@ export type RoomNotice =
     }
   // A member left for good (room:leave).
   | { kind: "player_left"; playerId: string; nickname: string }
+  // The game was stopped by an end vote before anything was scored: the room is
+  // back in the lobby with no results screen.
+  | { kind: "game_canceled" }
   // The host skipped this player's turn (room:skipTurn). Timer-driven moves
   // are not announced here — read the game's public lastAuto / lastEvent.
   | { kind: "turn_auto"; playerId: string; reason: "timeout" | "skip" };

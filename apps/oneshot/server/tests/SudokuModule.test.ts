@@ -530,3 +530,82 @@ describe("Sudoku — QA#25 mistake limit out of range", () => {
     expect(startGame(1, { mistakeLimit: 10 }).module.getPublicState().mistakeLimit).toBe(10);
   });
 });
+
+describe("Sudoku — stop vote (UX QA sudoku F5)", () => {
+  const vote = (module: SudokuModule, playerId: string, agree: boolean) =>
+    act(module, playerId, SUDOKU_ACTIONS.voteEnd, { agree });
+
+  it("a majority of the connected players stops the game and reveals the solution", () => {
+    const { module } = startGame(3);
+    expect(act(module, "player-1", SUDOKU_ACTIONS.proposeEnd).ok).toBe(true);
+    expect(module.getPublicState().endVote).toMatchObject({ proposedBy: "player-1", agreeCount: 1, connectedCount: 3, needed: 2 });
+    expect(module.isOver()).toBeNull();
+    vote(module, "player-2", true);
+    const pub = module.getPublicState();
+    expect(pub.phase).toBe("lost");
+    expect(pub.stopped).toBe(true);
+    expect(pub.endVote).toBeNull();
+    expect(pub.solution).toHaveLength(81);
+    expect(module.isOver()).toMatchObject({ winnerPlayerIds: [] });
+  });
+
+  it("solo: asking is enough", () => {
+    const { module } = startGame(1);
+    act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    expect(module.getPublicState()).toMatchObject({ phase: "lost", stopped: true });
+  });
+
+  it("a rejected vote closes and starts a cooldown", () => {
+    const { module } = startGame(3);
+    act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    vote(module, "player-2", false);
+    vote(module, "player-3", false);
+    const pub = module.getPublicState();
+    expect(pub.phase).toBe("play");
+    expect(pub.endVote).toBeNull();
+    expect(pub.endVoteCooldownUntil).toBeGreaterThan(Date.now());
+    expect(act(module, "player-1", SUDOKU_ACTIONS.proposeEnd)).toMatchObject({ ok: false, detail: { key: "voteCooldown" } });
+  });
+
+  it("a disconnected player does not deadlock the vote: the base is the connected players", () => {
+    const { module } = startGame(3);
+    module.onPlayerLeave("player-3");
+    act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    expect(module.getPublicState().endVote).toMatchObject({ connectedCount: 2, needed: 2 });
+    vote(module, "player-2", true);
+    expect(module.getPublicState().phase).toBe("lost");
+  });
+
+  it("a voter dropping mid-vote re-counts it (2 of 4 → 2 of 3 passes)", () => {
+    const { module } = startGame(4);
+    act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    vote(module, "player-2", true);
+    expect(module.getPublicState().phase).toBe("play"); // 2 of 4 needs 3
+    module.onPlayerLeave("player-4");
+    expect(module.getPublicState().phase).toBe("lost"); // 2 of 3
+  });
+
+  it("kicking the proposer leaves no ghost; kicking a no-voter can pass it", () => {
+    const first = startGame(3).module;
+    act(first, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    first.onPlayerRemoved("player-1");
+    expect(first.getPublicState().endVote).toBeNull();
+    expect(JSON.stringify(first.getPublicState())).not.toContain("player-1");
+
+    const second = startGame(4).module;
+    act(second, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    vote(second, "player-2", true);
+    second.onPlayerRemoved("player-4");
+    expect(second.getPublicState().phase).toBe("lost");
+  });
+
+  it("the board keeps working while a vote is open, and winning closes it", () => {
+    const { module, solution } = startGame(3, { difficulty: "easy" });
+    act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    for (const index of emptyCells(module)) place(module, "player-2", index, solution[index]!);
+    const pub = module.getPublicState();
+    expect(pub.phase).toBe("won");
+    expect(pub.endVote).toBeNull();
+    expect(pub.stopped).toBe(false);
+  });
+});

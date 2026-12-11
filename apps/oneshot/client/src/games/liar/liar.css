@@ -15,10 +15,13 @@
 .scr--liar .li-label { margin: var(--space-inline) 0 0; font-size: var(--type-body-size); font-weight: var(--type-body-strong-style); }
 .scr--liar .li-note { display: grid; gap: var(--space-tight); padding: var(--space-inline) 0; border-bottom: var(--border-width) solid var(--border-default); word-break: keep-all; }
 .scr--liar .li-note span { color: var(--text-muted); font-size: var(--type-caption-size); }
-.scr--liar .gf-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* as many columns as hold a whole category name ("Vegetables", "대한민국 · 일본…"):
+   two on a phone, more on wider stages — three fixed columns cut the text */
+.scr--liar .gf-choices { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
 .scr--liar .gf-choice { word-break: keep-all; }
 .gf[data-band="phone"].scr--liar .gf-setup--host .gf-setup__options { padding-inline: var(--space-inline); }
 .scr--liar .gf-choice { position: relative; min-width: 0; padding-inline: var(--space-inline); }
-.scr--liar .gf-choice__title, .scr--liar .gf-choice__sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* three narrow cards across a phone: titles and samples wrap instead of being cut ("Vegetabl…") */
+.scr--liar .gf-choice__title, .scr--liar .gf-choice__sub { display: block; white-space: normal; overflow-wrap: break-word; line-height: 1.25; }
 .scr--liar .gf-choice__check { position: absolute; top: var(--space-tight); right: var(--space-tight); width: var(--size-icon-sm); height: var(--size-icon-sm); }
 .gf[data-band="phone"].scr--liar .gf-setup { padding: var(--space-inline); gap: var(--space-inline); }

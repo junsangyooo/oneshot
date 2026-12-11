@@ -170,7 +170,9 @@ export class AlloutCore {
 
   // ---- host: configure (setup -> play round 1) ----
   configure(isHost: boolean, payload: unknown): ActionResult {
-    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 시작된 게임");
+    // A second tap on [시작] crossing the first on the wire: the game did start, so
+    // this is a late duplicate, not an error (the client swallows STALE_ACTION).
+    if (this.phase !== "setup") return fail("STALE_ACTION", "이미 시작된 게임");
     if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
     const rec = payload as {
@@ -897,7 +899,10 @@ export class AlloutCore {
     const rejects = cast.filter(([, v]) => !v).length;
     if (agrees * 2 > total) {
       this.endVote = null;
-      this.finish("투표로 게임을 종료했어요.", true);
+      // A game that already has scores ends on the results screen like any other
+      // ending; only a game stopped before anything was scored is "canceled"
+      // (the room goes back to the lobby and says so with a notice).
+      this.finish("투표로 게임을 종료했어요.", !this.hasScores());
       return;
     }
     // A rejected vote starts a cooldown so nobody can spam re-proposals.
@@ -906,6 +911,10 @@ export class AlloutCore {
       this.endVote = null;
       this.voteCooldownUntil = Date.now() + END_VOTE_COOLDOWN_MS;
     }
+  }
+
+  private hasScores(): boolean {
+    return [...this.cumulative.values()].some((value) => value !== 0);
   }
 
   private finish(summary: string, canceled = false): void {

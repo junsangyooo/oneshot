@@ -1,24 +1,37 @@
-import { useState } from "react";
-import type { GomokuBlackChoice, GomokuOptions, GomokuTurnSeconds } from "@oneshot/shared";
-import { GOMOKU_RULES, GOMOKU_TURN_SECONDS, defaultGomokuOptions } from "@oneshot/shared";
+import type { GomokuBlackChoice, GomokuOptions, GomokuRule, GomokuTurnSeconds } from "@oneshot/shared";
+import { GOMOKU_BLACK_CHOICES, GOMOKU_RULES, GOMOKU_TURN_SECONDS, defaultGomokuOptions } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Chip, Segmented } from "../../ui/kit";
-import { LobbySetupCard, SetupGroup, useSeated } from "../chess/duel";
+import { LobbySetupCard, SetupGroup, useLobbyOptions, useSeated } from "../chess/duel";
 import { GomokuStone } from "./GomokuBoard";
 
-/* kept for the session so "one more game" keeps the host's choices */
+/* kept for the session so a trip through the picker keeps the host's choices */
 let remembered: GomokuOptions = { ...defaultGomokuOptions };
 
-/* Host-only lobby card: rule set, move clock, who takes black. */
-export const GomokuLobbySetup = () => {
+const parseOptions = (raw: Record<string, unknown>): GomokuOptions | null =>
+  GOMOKU_RULES.includes(raw.rule as GomokuRule) &&
+  GOMOKU_TURN_SECONDS.includes(raw.turnSeconds as GomokuTurnSeconds) &&
+  GOMOKU_BLACK_CHOICES.includes(raw.black as GomokuBlackChoice)
+    ? { rule: raw.rule as GomokuRule, turnSeconds: raw.turnSeconds as GomokuTurnSeconds, black: raw.black as GomokuBlackChoice }
+    : null;
+
+/** "한 판 더" with a picked black: the other player takes black (null = random stays random) */
+export const gomokuRematchOptions = (raw: Record<string, unknown> | undefined): Record<string, unknown> | null => {
+  const options = raw ? parseOptions(raw) : null;
+  if (!options || options.black === "random") return null;
+  return { ...options, black: options.black === "host" ? "guest" : "host" };
+};
+
+/* Lobby card: rule set, move clock, who takes black. The host edits it;
+   everyone else sees the same chips read-only. */
+export const GomokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => {
   const t = useT();
   const { seated: players } = useSeated();
-  const [options, setOptions] = useState<GomokuOptions>(remembered);
-  const patch = (part: Partial<GomokuOptions>) =>
-    setOptions((prev) => {
-      remembered = { ...prev, ...part };
-      return remembered;
-    });
+  const [options, setOptions] = useLobbyOptions<GomokuOptions>("gomoku", parseOptions, () => remembered);
+  const patch = (part: Partial<GomokuOptions>) => {
+    remembered = { ...options, ...part };
+    setOptions(remembered);
+  };
 
   // among the people who play, the server calls the room host (else the first seat) "host"
   const host = players.find((p) => p.isHost) ?? players[0];
@@ -29,6 +42,7 @@ export const GomokuLobbySetup = () => {
   return (
     <LobbySetupCard
       gameId="gomoku"
+      readOnly={readOnly}
       sheetTitle={t("gomoku.setup.sheet")}
       options={options}
       chips={

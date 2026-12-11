@@ -71,7 +71,7 @@ describe("KingGameModule — setup", () => {
       code: "INVALID_ACTION",
     });
     expect(configure(module, host, "mild")).toMatchObject({ ok: true });
-    expect(configure(module, host, "spicy")).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+    expect(configure(module, host, "spicy")).toMatchObject({ ok: false, code: "STALE_ACTION" });
   });
 });
 
@@ -533,5 +533,50 @@ describe("KingGameModule — QA regressions", () => {
       act(module, host.id, KING_ACTIONS.nextTurn, { round: module.getPublicState().round }, true);
     }
     expect(keys.size).toBe(5);
+  });
+});
+
+describe("KingGameModule — mission variety (UX QA F8)", () => {
+  const dealt = (module: KingGameModule): string => {
+    const king = module.getPublicState().kingPlayerId!;
+    const pending = module.getStateFor(king).pendingMission!;
+    return pending.missionId ?? pending.missionRaw ?? "";
+  };
+  const next = (module: KingGameModule, host: PublicPlayerState) =>
+    act(module, host.id, KING_ACTIONS.nextTurn, { round: module.getPublicState().round }, true);
+
+  it("does not repeat a preset mission until the whole pool has been dealt", () => {
+    for (const seed of ["a", "b", "c"]) {
+      const { module, host } = startGame(5, seed);
+      configure(module, host, "mild");
+      const seen: string[] = [dealt(module)];
+      for (let turn = 0; turn < 14; turn += 1) {
+        expect(next(module, host)).toMatchObject({ ok: true });
+        seen.push(dealt(module));
+      }
+      expect(new Set(seen).size).toBe(seen.length);
+    }
+  });
+
+  it("a small custom pool cycles through every mission and never deals the same one twice in a row", () => {
+    const { module, host } = startGame(4, "bag");
+    expect(
+      configure(module, host, "custom", [
+        { kind: "custom", text: "원샷하기", slots: 1 },
+        { kind: "custom", text: "노래 한 소절", slots: 1 },
+        { kind: "custom", text: "춤추기 열 번", slots: 1 },
+      ]),
+    ).toMatchObject({ ok: true });
+    const seen: string[] = [dealt(module)];
+    for (let turn = 0; turn < 11; turn += 1) {
+      next(module, host);
+      seen.push(dealt(module));
+    }
+    for (let index = 0; index < seen.length; index += 3) {
+      expect(new Set(seen.slice(index, index + 3)).size).toBe(3);
+    }
+    for (let index = 1; index < seen.length; index += 1) {
+      expect(seen[index]).not.toBe(seen[index - 1]);
+    }
   });
 });

@@ -29,14 +29,14 @@ export const sudokuResultView = (roomState: PartyRoomState, lang: Lang): SudokuR
       : fmt(tr("sudoku.status.mistakesFree"), { n: pub.mistakes }),
     won
       ? pub.hintsTotal > 0
-        ? fmt(tr("sudoku.hint"), { n: pub.hintsTotal - pub.hintsLeft })
+        ? fmt(tr("sudoku.result.hints"), { n: pub.hintsTotal - pub.hintsLeft })
         : null
       : fmt(tr("sudoku.result.left"), { n: pub.emptyCount }),
   ].filter(Boolean);
   const placed = new Map(pub.players.map((p) => [p.playerId, p.placed]));
   const mistakes = new Map(pub.players.map((p) => [p.playerId, p.mistakes]));
   return {
-    headline: tr(won ? "sudoku.result.won" : "sudoku.result.lost"),
+    headline: tr(won ? "sudoku.result.won" : pub.stopped ? "sudoku.result.stopped" : "sudoku.result.lost"),
     summary: facts.join(" · "),
     valueOf: (playerId) =>
       placed.has(playerId) ? fmt(tr("sudoku.result.count"), { n: placed.get(playerId) ?? 0 }) : undefined,

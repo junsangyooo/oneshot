@@ -61,8 +61,13 @@
 .scr--allout .ao-hand .ao-card + .ao-card { margin-left: var(--ao-step, 0px); }
 .scr--allout .ao-hand__more {
   position: absolute; top: 0; right: 0; bottom: var(--space-tight); display: grid; place-items: center; padding: 0 var(--space-snug);
-  background: var(--bg-default); font-size: var(--type-caption-size); font-weight: var(--type-body-strong-style); white-space: nowrap; pointer-events: none;
+  min-width: var(--size-touch); margin: 0; border: 0; border-left: var(--border-width) solid var(--border-default); color: var(--text-primary); font-family: inherit; cursor: pointer;
+  align-content: center; gap: var(--space-hairline);
+  background: var(--bg-default); font-size: var(--type-caption-size); font-weight: var(--type-body-strong-style); white-space: nowrap;
 }
+.scr--allout .ao-hand__more:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: calc(var(--border-width-strong) * -1); }
+.scr--allout .ao-hand__more.has-playable { background: var(--turn-default); color: var(--turn-on); }
+.scr--allout .ao-hand__playable { font-weight: var(--type-body-strong-style); }
 
 /* ---------- table ---------- */
 .scr--allout .ao-table { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
@@ -72,6 +77,11 @@
 .scr--allout .ao-center .hk-feed { position: absolute; bottom: calc(100% + var(--space-control)); left: 50%; translate: -50% 0; }
 .scr--allout .ao-center__cards { display: flex; align-items: flex-start; gap: var(--space-section); padding-right: var(--elevation-x); }
 .scr--allout .ao-deck { display: grid; justify-items: center; gap: var(--space-snug); }
+.scr--allout .ao-deck--btn { margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.scr--allout .ao-deck--btn:disabled { cursor: default; }
+.scr--allout .ao-deck--btn:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: var(--space-hairline); border-radius: var(--radius-tile); }
+/* which way play runs: a sign, not a control — no pill, no border, no shadow */
+.scr--allout .ao-dirchip { display: inline-grid; place-items: center; color: var(--text-muted); }
 .scr--allout .ao-deck__n { color: var(--text-muted); font-size: var(--type-caption-size); white-space: nowrap; }
 .scr--allout .ao-chips { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-inline); }
 .scr--allout .ao-color, .ao-colorsheet .ao-colorbtn { background: var(--ao-hue); color: var(--ao-on); }

@@ -4,7 +4,6 @@ import type { GameCatalogItem } from "@oneshot/shared";
 import { gameRules, useLangStore, useT } from "../i18n";
 import { Chip, GameThumb, Icon, Sheet } from "../ui/kit";
 import { fitReason, gameHowto, gameStyle, isAdultGame, gameMetaLine, titleOf } from "./gameInfo";
-import { lookup } from "../i18n";
 
 /* SCR-GAME-DETAIL: name, one-line style, players/time, three "how to play"
    lines (the counter-intuitive rule in bold) and the full rules, expanded in
@@ -30,7 +29,6 @@ export const GameDetailSheet = ({
   const howto = gameHowto(lang, game.id);
   const rules = gameRules(lang, game.id);
   const unfit = playerCount === undefined ? null : fitReason(lang, game, playerCount);
-  const blurb = howto.lines.length === 0 ? lookup(lang, `gamedesc.${game.id}`) : undefined;
 
   return (
     <Sheet open onClose={onClose} title={titleOf(lang, game)} variant="side" className="detail-sheet" foot={foot}>
@@ -66,8 +64,6 @@ export const GameDetailSheet = ({
             ))}
           </ol>
         </section>
-      ) : blurb ? (
-        <p className="ui-text">{blurb}</p>
       ) : null}
 
       {rules.length > 0 ? (

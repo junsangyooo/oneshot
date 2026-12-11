@@ -64,7 +64,13 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
     const home = () => {
       window.location.href = "/";
     };
-    return <StateScreen kind="roomNotFound" onHome={home} onRetry={home} />;
+    // "make a room" really makes one when this device already has a nickname
+    const create = () => {
+      const name = identity.nickname.trim();
+      if (name.length === 0) home();
+      else void useRoomStore.getState().createRoom(name, { avatarKey: identity.avatarId, themeId: theme });
+    };
+    return <StateScreen kind="roomNotFound" onHome={home} onRetry={create} />;
   }
 
   // mid-game joiners watch and are seated when the next game starts
@@ -220,7 +226,6 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
             icon={running ? "eye" : undefined}
             className="join-go"
             loading={connecting && pending === "join"}
-            disabled={nickname.trim().length === 0}
             onClick={canResume ? () => doJoin(false) : undefined}
           >
             {running ? t("join.watch") : canResume ? t("join.fresh") : t("home.join")}

@@ -146,7 +146,7 @@ describe("PartyRoomCore", () => {
     expect(Object.keys(st.players)).toHaveLength(2); // team preserved
   });
 
-  it("returns to the lobby when an end vote passes via a disconnect hook (no room stall)", () => {
+  it("leaves the game when an end vote passes via a disconnect hook (no room stall)", () => {
     const core = createCore();
     const host = joinOrThrow(core, "host");
     const g1 = joinOrThrow(core, "g1");
@@ -181,11 +181,12 @@ describe("PartyRoomCore", () => {
     core.markReconnecting(g2.playerId);
 
     const st = core.toState();
-    expect(st.phase).toBe("lobby"); // not stuck in "game" with a dead module
-    expect(st.activeGame).toBeNull();
+    // not stuck in "game" with a dead module; round 1 was scored → results
+    expect(st.phase).toBe("results");
+    expect(st.activeGame?.result?.canceled).toBe(false);
   });
 
-  it("returns to the lobby when an end vote passes via a reconnect hook (no room stall)", () => {
+  it("leaves the game when an end vote passes via a reconnect hook (no room stall)", () => {
     const core = createCore();
     const host = joinOrThrow(core, "host");
     const b = joinOrThrow(core, "b");
@@ -231,11 +232,11 @@ describe("PartyRoomCore", () => {
     expect(back).toMatchObject({ ok: true });
 
     const st = core.toState();
-    expect(st.phase).toBe("lobby");
-    expect(st.activeGame).toBeNull();
+    expect(st.phase).toBe("results");
+    expect(st.activeGame?.result?.canceled).toBe(false);
   });
 
-  it("returns to the lobby when an end vote passes via a kick hook (no room stall)", () => {
+  it("leaves the game when an end vote passes via a kick hook (no room stall)", () => {
     const core = createCore();
     const host = joinOrThrow(core, "host");
     const g1 = joinOrThrow(core, "g1");
@@ -273,8 +274,8 @@ describe("PartyRoomCore", () => {
     core.handleMessage(host.playerId, { type: "room:kickPlayer", playerId: g2.playerId });
 
     const st = core.toState();
-    expect(st.phase).toBe("lobby");
-    expect(st.activeGame).toBeNull();
+    expect(st.phase).toBe("results");
+    expect(st.activeGame?.result?.canceled).toBe(false);
     expect(st.players[g2.playerId]).toBeUndefined();
   });
 

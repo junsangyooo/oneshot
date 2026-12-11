@@ -10,6 +10,8 @@ import { useAutoFullscreen, useFullscreenPref } from "../../ui/useFullscreen";
 import { useLatest } from "../../ui/useLatest";
 import { ActionDock, GameFrame, HandCover, Seat, SetupRow, SetupStage, seatsFromRoom, useFrame, useHandCover, useLockRelease, useSizeBand } from "../frame";
 import type { FrameMenuItem, FrameSeat, FrameStatus } from "../frame";
+import { isBool, isIntIn, isOneOf, useSetupMemory } from "../frame/useSetupMemory";
+
 import type { GameScreenProps } from "../registry";
 import {
   checkCommit,
@@ -26,6 +28,8 @@ import {
 } from "./staging";
 import { grabChain, sort777, sort789 } from "./tileSort";
 import { useFitBoard, useFitHand, useFitRail, useFitTarget } from "./fit";
+
+const isSortMode = isOneOf<"none" | "777" | "789">(["none", "777", "789"]);
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
@@ -184,15 +188,21 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const isHost = isActingHost(roomState, currentPlayerId);
   const [covered, uncover] = useHandCover();
   const needsRotate = useNeedsRotate();
-  const [rotateDismissed, setRotateDismissed] = useState(false);
+  // dismissed once per tab: a refresh mid-turn must not put the gate back in
+  // front of a running clock
+  const [rotateDismissed, setRotateDismissed] = useSetupMemory<boolean>("rummikub.rotateDismissed", false, isBool);
   const band = useSizeBand();
   const landscape = useLandscape();
   // Immersive = rail · board · action column side by side. A portrait screen
   // folds to the hand-type layout (players on top, dock row at the bottom).
   const immersive = band === "landscape" || ((band === "wide" || band === "tablet") && landscape);
 
-  const [turnIdx, setTurnIdx] = useState(() => Math.max(0, RUMMIKUB_TURN_SECONDS.indexOf(RUMMIKUB_DEFAULT_TURN_SECONDS)));
-  const [sortMode, setSortMode] = useState<"none" | "777" | "789">("none");
+  const [turnIdx, setTurnIdx] = useSetupMemory<number>(
+    "rummikub.turnIdx",
+    Math.max(0, RUMMIKUB_TURN_SECONDS.indexOf(RUMMIKUB_DEFAULT_TURN_SECONDS)),
+    isIntIn(0, RUMMIKUB_TURN_SECONDS.length - 1),
+  );
+  const [sortMode, setSortMode] = useSetupMemory<"none" | "777" | "789">("rummikub.sort", "none", isSortMode);
   const [sel, setSel] = useState<string[]>([]);
   const [stage, setStage] = useState<Stage>(() => stageFromServer(pub?.board ?? [], me?.hand ?? []));
   const [glowMelds, setGlowMelds] = useState<string[]>([]);
@@ -293,6 +303,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   // Say so, and say which tile. The hand and the event arrive in either order,
   // so remember the last single tile gained and match it to the event.
   const gainRef = useRef<{ tile: Tile; at: number } | null>(null);
+  const playersLatest = useLatest(roomState.players);
   const handRef = useRef<Set<string> | null>(null);
   const toldSeqRef = useRef(0);
   const waitSeqRef = useRef(0);
@@ -317,7 +328,16 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
       if (gained.length === 1) gainRef.current = { tile: gained[0]!, at: Date.now() };
     }
     const event = pub?.lastEvent;
-    if (!event || event.playerId !== currentPlayerId || toldSeqRef.current === event.seq) return;
+    if (!event || toldSeqRef.current === event.seq) return;
+    // someone else's clock ran out: the table sees why their turn just ended
+    if (event.playerId !== currentPlayerId) {
+      if (event.kind !== "timeout") return;
+      toldSeqRef.current = event.seq;
+      useRoomStore.setState({
+        toast: fmt(t("hand.feed.timeout"), { name: playersLatest.current[event.playerId]?.nickname ?? "—" }),
+      });
+      return;
+    }
     // The server's timeout draws in the same tick, so the event that reaches
     // us says "draw" either way: a draw of mine that I did not ask for IS the
     // timeout. ("timeout" is honoured too, should the server ever send it.)
@@ -336,7 +356,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     useRoomStore.setState({
       toast: gain ? fmt(t("rummikub.toast.timeoutTile"), { tile: tileName(gain) }) : t("rummikub.toast.timeout"),
     });
-  }, [eventSeq, handSig, live, tellLive]);
+  }, [eventSeq, handSig, live, tellLive, playersLatest]);
 
   // Ticks for every seat, not just the active one — spectators need to feel the
   // clock too, and it makes a stalled turn obvious.
@@ -447,7 +467,8 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
           isHost={isHost}
           summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
         >
-          <SetupRow label={t("rummikub.setup.turnTime")} hint={t("rummikub.setup.turnUnit")}>
+          {/* the same control and the same 무제한 hint as the hand games' turn row */}
+          <SetupRow label={t("rummikub.setup.turnTime")} hint={`${t("rummikub.setup.turnUnit")} · ${t("hand.setup.turnHint")}`}>
             <Segmented
               label={t("rummikub.setup.turnTime")}
               value={String(turnIdx)}

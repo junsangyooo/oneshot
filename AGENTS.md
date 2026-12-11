@@ -84,6 +84,9 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | 스크롤 없는 레이아웃 fit | `client/src/games/rummikub/fit.ts` (`useFitTarget`, `useFitHand/Board/Rail`) — §8 |
 | 상태/에러 페이지 | `client/src/ui/states.tsx` (`StateScreen`, `StateKind`) + `ui/StatusScreen.tsx` |
 | 화면 켜두기 | `client/src/ui/useWakeLock.ts` (게임 중 Wake Lock, 미지원 기기는 설정 줄 자체가 없음) |
+| 닉네임 한 줄 표시 | `ui/kit.tsx`의 `NickText` — 긴 이름은 말줄임하되 서버가 붙인 중복 번호("민수2")는 끝에 남긴다. 로비 좌석·게임 좌석·결과 행이 쓴다. 닉네임을 새로 그릴 때도 이걸 쓴다 |
+| 가상 키보드 | `client/src/ui/useKeyboardInset.ts` — 입력칸에 포커스가 가면 그 칸과 다음 버튼이 보이게 스크롤하고, 아래 시트는 `--kb-inset`만큼 올린다 |
+| 한국어 조사 | `shared/src/josa.ts`(`josa`·`fillTemplate`) — `fmt`의 `{name:이/가}` 토큰이 쓴다. 왕게임 미션 템플릿도 같은 토큰이다 |
 | 화면 라우팅 | `client/src/app/App.tsx` (게임 phase면 `GAME_SCREENS`의 로더를 `useGameScreen`으로 받아 자동 렌더, 방에 들어오면 전부 미리 받음) |
 | 서버 게임 규칙 | `server/src/games/<id>/`, 계약은 `server/src/games/GameModule.ts`, 등록은 `server/src/games/registry.ts`, 종료 투표 공용 `server/src/games/endVote.ts` |
 | 서버 방(멤버·방장·관전·이어하기·건너뛰기) | `server/src/rooms/PartyRoomCore.ts`(규칙, 테스트 `server/tests/RoomFeatures.test.ts`·`TurnTimers.test.ts`) · `PartyRoom.ts`(Colyseus 접착) · `RoomRegistry.ts`(미리보기 요약) — §9 |
@@ -130,13 +133,14 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 
 4. **사용자 노출 텍스트를 JSX/마크업에 하드코딩하지 않는다.** `i18n/index.ts`의 `ko`/`en` dict에 키를 추가하고
    `const t = useT(); t("my.key")` 로 쓴다. 게임 이름은 `gameTitle(lang,id,fallback)`, 카드 문구는 `room/gameInfo.ts`(`gameStyle`·`gameHowto` 등)가 `gamestyle.<id>`·`gametag.<id>`·`gamedesc.<id>` 키를 읽는다.
-   - 값이 들어가는 문구는 `fmt(t("lobby.players"), { n })`처럼 `{이름}` 자리표시를 쓴다. 한국어 조사(은/는)는 `topicParticle()`.
+   - 값이 들어가는 문구는 `fmt(t("lobby.players"), { n })`처럼 `{이름}` 자리표시를 쓴다. 한국어 조사는 자리표시 안에 쌍으로 적는다: `{name:이/가}` · `{game:은/는}` — `fmt`가 들어온 값의 받침을 보고 고른다(`shared/src/josa.ts`). 자리표시 뒤에 조사를 직접 붙여 쓰지 않는다("1번와 2번는"이 그렇게 나왔다).
    - **문구는 적을수록 좋다**(`product/_work/copy/rules.md`): 화면이 이미 보여 주는 걸 말로 반복하는 캡션, 사용법·안심 문구,
      마케팅 문장은 넣지 않는다. 잠긴 이유·오류와 해결 방법·되돌릴 수 없는 결과는 남긴다.
    - HUD 영문 플레이버 같은 장식 문구는 만들지 않는다.
    - **서버가 보내는 문장을 화면에 그대로 쓰지 않는다 — 한국어뿐이다.** 오류는 `error.<CODE>` 키로(`useRoomStore`의 `errorText`),
      방 알림은 `notice.*` 키로, 결과 문구는 게임의 `GAME_RESULT_VIEWS`가 공개 상태에서 직접 만든다. 서버의 `result.summary`는 화면에 쓰지 않는다.
-   - 조사는 `topicParticle()`(은/는) · `subjectParticle()`(이/가)로 붙인다. 영어에서는 빈 문자열이 되게 쓴다.
+   - 코드에서 직접 조사를 골라야 하면 `josa(word, "이/가")`(공유 헬퍼)를 쓴다. 숫자·영문 이름도 읽는 소리로 고른다. 영어 문구에는 `{n?player|players}`로 단·복수를 적는다.
+   - **ko 화면 문구는 명사형으로 끝낸다**("방장 시작 대기", "코드 복사됨", "닉네임 필요"). `-요/-세요/-주세요` 문장은 룰 시트(`*.rules.p*`)에만 쓴다. 확인 창 제목만 질문형을 허용한다.
 
 5. **플레이어 아이콘은 `<Avatar avatarKey={p.avatarKey} />`(키트) 로 그린다.** 게임 좌석은 틀의 `Seat`가 그린다.
    캐릭터는 10종(`01`~`10`) + 빈자리(`00`)이고 **보는 사람의 테마**로 그려진다(팝=스티커, 아케이드=32px 픽셀 + `image-rendering: pixelated`).
@@ -764,22 +768,30 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 - `hostPlayerId`(진짜 방장) · `temporaryHostPlayerId`(방장이 끊긴 동안 대신하는 사람). 화면에서 권한은 `player.isHost`(= 지금 진행하는 사람)로 본다.
 - **방장 넘기기**(`room:transferHost`)는 진짜 방장만, 로비·결과에서만, 접속 중인 사람에게만 된다. 메뉴는 그 조건이 안 맞으면 항목 자체를 안 보인다.
 - 좌석 표시: 방장 = 깃발, 임시 방장 = 깃발 + '임시'. '임시' 글자는 아바타 위에 얹어서 **손패 수 같은 다른 표시를 밀어내지 않는다.**
-- 방장이 바뀌면 서버가 `room:notice`(`host_changed`)를 보내고 토스트가 뜬다("민수 연결이 끊겨서 지우가 대신 진행해요" 등).
+- 방장이 바뀌면 서버가 `room:notice`(`host_changed`)를 보내고 토스트가 뜬다("민수 끊김 · 지우 임시 방장" 등).
+  **임시 방장 승격은 즉시지만 알림은 `HOST_NOTICE_GRACE_MS`(3초) 뒤에 간다** — 방장이 새로고침만 한 경우(0.2초)에는 아무 토스트도 안 뜬다.
 
 ### 9-4. 구경과 시작 잠금
 
 - `room:sitOut`으로 다음 판을 쉰다(자기 자리, 방장은 남의 자리도). 로비·결과에서만 바꿀 수 있다.
+  **한 판만 유효하다**: 게임이 끝나거나 게임을 바꾸면 서버가 푼다(`releaseSitOuts`). 정원 초과라 누군가 꼭 쉬어야 하는 동안만 유지된다.
 - **시작 가능 여부는 `roomState.startBlock`이 말한다**(`null`이면 시작 가능). `NOT_ENOUGH_PLAYERS` / `TOO_MANY_PLAYERS`와
   `seated`·`minPlayers`·`maxPlayers`가 온다. 로비는 이유 + 푸는 방법을 **방장과 참가자 모두에게** 보여 준다:
   "타일은 8명까지 · 지금 11명 / 3명이 구경해야 시작돼요" + `구경 n / 3명` + [이번 판은 구경] 토글.
 - 구경 중인 사람은 로비 좌석에 눈 표시가 붙고(좌석 배치가 바뀌어 상태 글자가 안 보여도 남는다), 참가자 제목 옆에 "구경 중 n명"이 뜬다.
-- 1:1 게임(체스·오목)은 로비 카드에서 방장이 두 사람을 고른다(`games/chess/duel.tsx`의 `LobbySetupCard`). 같은 `room:sitOut`을 쓴다.
+- 1:1 게임(체스·오목)은 3명 이상이어도 **시작이 잠기지 않는다**: 아무도 안 골랐으면 방장 + 먼저 들어온 사람이 두고 나머지는 자동 관전이다
+  (서버 `tableFor`). 고르기 목록에는 "2명 대국 · n명 관전"으로 뜬다. 방장은 로비 카드의 멤버 칩으로 두 사람을 바꾼다(`games/chess/duel.tsx`의 `LobbySetupCard`, 같은 `room:sitOut`).
+- 로비 설정 카드(스도쿠·체스·오목)는 **게스트에게도 읽기 전용으로 보인다.** 고른 옵션은 방 상태 `selectedGameOptions`에 있고,
+  카드는 방 값과 다를 때만 `room:selectGame`을 보낸다(마운트할 때마다 보내면 [한 판 더] 직후 `GAME_ALREADY_RUNNING` 토스트가 뜬다 — 실제로 그랬다).
 
 ### 9-5. 게임 중 입장과 이어하기 (참여 화면)
 
 - 참여 화면은 `GET /api/rooms/:code/summary?nickname=`으로 방을 미리 본다: `hostNickname`("지은님의 방") · `phase` · `playerCount` ·
   `spectatorCount` · `joinsAsSpectator` · `resumeCandidate`.
-- **게임 중이면** 1차 버튼이 [구경하며 기다리기]가 되고 "다음 게임부터 같이 해요"를 말한다. 들어가면 관전 화면이다.
+- **게임 중이면** 1차 버튼이 [관전하며 기다리기]가 되고 "다음 게임부터 참여"를 말한다. 들어가면 관전 화면이고, 관전 칩이 같은 말을 계속 보여 준다
+  (홈 코드 칸으로 바로 들어온 사람도 본다). 테이블에는 "{이름} 관전 중" 토스트가 간다.
+- 코드 칸은 초대 링크·`#CODE`·공백 섞인 값을 붙여 넣어도 코드만 뽑는다(`lobby/roomCode.ts`의 `parseRoomCode`). 입력에 `maxLength`를 걸지 않는다 — 브라우저가 먼저 잘라 "HTTP"가 됐었다.
+- 홈·참여의 1차 버튼은 비워 둔 채로 **잠그지 않는다**: 누르면 이유("닉네임 필요")를 보여 주고 그 칸에 포커스를 준다(Enter도 같다).
 - **친 이름이 끊긴 자리와 같으면**(`resumeCandidate`) 카드가 묻는다: [이어하기](1차, Enter) / [새로 참여](2차, "새로 들어오면 민수2로 앉아요").
   이어하기는 `join`에 `resume: true`를 붙인다. 홈의 코드 칸으로 들어와도 같은 이름이면 참여 화면으로 보내 같은 질문을 한다.
 - 이어받으면 **옛 기기의 토큰은 무효**가 된다. 옛 기기는 `room:takenOver` 이벤트(소켓이 살아 있을 때) 또는 재접속 거절(닫힘 코드 4008)로
@@ -792,7 +804,10 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 - **방장만** 다음 행동을 고른다: [다른 게임] + **[한 판 더](1차)**, 그 아래 [고르지 않고 로비로]. [한 판 더]는 `startBlock`이 있으면 잠긴다.
 - 참가자는 "방장이 고르는 중" 한 줄 + [방 나가기]. ⋯ 메뉴는 로비와 같다(`RoomMenu`).
 - 협동 게임(스도쿠)은 트로피·꼴찌·순위가 없다: "완성!" / "실패" + 시간·실수 + 각자 채운 칸.
-- 1:1 게임은 자기 결과 화면(`DuelResult`)을 그리되 같은 버튼 규칙을 따른다.
+- 1:1 게임은 자기 결과 화면(`DuelResult`)을 그리되 같은 버튼 규칙을 따른다. 색을 지정해 둔 대국은 [한 판 더]에서 흑백이 바뀐다(랜덤은 그대로).
+- **[한 판 더]는 설정을 기억한다.** 게임 안 설정 단계의 값은 `games/frame/useSetupMemory.ts`(탭 단위 sessionStorage)로 되살린다 — 새 설정 항목을 만들면 여기에 넣는다.
+- **끝내기 투표로 끝난 판**: 점수가 하나라도 났으면 결과 화면("투표로 종료")으로, 아니면 로비로 가면서 전원에게 `game_canceled` 알림이 뜬다. 말없이 로비로 보내지 않는다.
+- 나가기 확인 창의 열림 상태는 스토어에 있다 — 창을 연 채로 방장이 게임을 시작해도 창이 남는다(예전에는 사라지고 게임에 끌려 들어갔다).
 
 ### 9-7. 재촉·건너뛰기 (`roomState.turnWait`)
 
@@ -808,6 +823,8 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 - 서버가 시간 초과로 대신 처리한 직후의 내 탭, 같은 `clientActionId`의 두 번째 전송은 `STALE_ACTION`으로 돌아온다.
   **토스트도 오류 화면도 없다.** 다만 `errorSeq`는 올라가서 전송 중 잠금(busy)이 풀린다(§7-5).
 - 액션에 `basedOnSeq: roomState.activeGame.actionSeq`를 실어 보내면 서버가 "옛 상태를 보고 누른 탭"을 가려낸다.
+- 설정 단계의 [시작]·업스테이지 [이 순서로 시작]을 두 번(또는 두 사람이 동시에) 눌러도 두 번째는 `STALE_ACTION`이다(`server/tests/DuplicateStart.test.ts`).
+  로비 밖에서 늦게 도착한 `room:selectGame`도 같다.
 
 ### 9-9. 알림 토스트 (`room:notice`)
 
@@ -815,9 +832,11 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 |---|---|
 | `host_changed` | 끊김→임시 / 돌아옴 / 넘김·나감. 내가 대상이면 "내가…"로 바꿔 말한다 |
 | `seat_resumed` | "민수가 다른 기기에서 이어해요"(본인에게는 안 뜬다) |
-| `player_left` | "민수가 방에서 나갔어요" |
+| `player_left` | "민수 퇴장" |
+| `game_canceled` | "투표로 게임 종료"(점수 없이 투표로 끝나 로비로 갈 때, 전원) |
 | `turn_auto`(skip) | "민수 차례를 건너뛰었어요" / 본인에게 "방장이 내 차례를 건너뛰었어요" |
 
+- **게임 화면에서는 토스트가 상단바 위에 뜨고 탭을 받지 않는다**(`pointer-events: none`). 아래쪽에 띄우면 손패·숫자판을 덮고 첫 탭을 삼킨다(업스테이지·스도쿠에서 실제로 그랬다).
 - 알림은 id만 싣고 온다. 이름은 가진 방 상태에서 찾는다. **내 입장 과정에서 온 알림은 버린다**(새로고침할 때마다 자기 복귀 토스트가 뜨지 않게).
 - 비밀은 절대 싣지 않는다(서버 규칙). 시간 초과 자동 처리는 알림이 아니라 게임 공개 상태의 `lastAuto`로 읽는다.
 

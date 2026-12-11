@@ -267,13 +267,22 @@ test("three in the room: one watches and cannot act; a draw offer is a chip, acc
   const host = pages[0]!;
   await pickGame(host, "체스");
 
-  // the card says who plays; with three seated the start stays locked
+  // two play and the third watches: the game is never "too many" and the start is not locked.
+  // The card says who plays — the host and the first to join — and the host can change it.
   await expect(host.locator(".du-member")).toHaveCount(3);
-  await expect(host.locator(".du-lobby__seats")).toHaveClass(/is-bad/);
-  await expect(host.locator(".lobby-start")).toBeDisabled();
-  await host.locator('.du-member[data-member="민수"]').click();
+  await expect(host.locator(".du-lobby__seats")).not.toHaveClass(/is-bad/);
+  await expect(host.locator(".du-lobby__seats")).toHaveText("2명 대국 · 1명 관전");
+  await expect(host.locator('.du-member[data-member="호스트"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(host.locator('.du-member[data-member="지영"]')).toHaveAttribute("aria-pressed", "true");
   await expect(host.locator('.du-member[data-member="민수"]')).toHaveAttribute("aria-pressed", "false");
-  await expect(host.locator(".du-lobby__seats")).toHaveText("2명이 두고 나머지는 관전");
+  await expect(host.locator(".lobby-start")).toBeEnabled();
+  // tapping the watcher gives them the second seat, tapping again gives it back
+  await host.locator('.du-member[data-member="민수"]').click();
+  await expect(host.locator('.du-member[data-member="민수"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(host.locator('.du-member[data-member="지영"]')).toHaveAttribute("aria-pressed", "false");
+  await host.locator('.du-member[data-member="지영"]').click();
+  await expect(host.locator('.du-member[data-member="지영"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(host.locator('.du-member[data-member="민수"]')).toHaveAttribute("aria-pressed", "false");
   await expect(host.locator(".lobby-start")).toBeEnabled();
 
   // a clock from the options sheet
@@ -281,6 +290,13 @@ test("three in the room: one watches and cannot act; a draw offer is a chip, acc
   await host.locator(".du-setup").getByRole("radio", { name: "10분", exact: true }).click();
   await host.locator(".du-setup").getByRole("button", { name: "닫기" }).last().click();
   await expect(host.locator(".du-lobby__time")).toHaveText("10분");
+  // guests read the same card (who plays, the clock) but have nothing to press on it
+  for (const guest of [pages[1]!, pages[2]!]) {
+    await expect(guest.locator(".du-lobby__time")).toHaveText("10분");
+    await expect(guest.locator(".du-lobby__seats")).toHaveText("2명 대국 · 1명 관전");
+    await expect(guest.locator(".du-lobby__edit")).toHaveCount(0);
+    await expect(guest.locator(".du-lobby button")).toHaveCount(0);
+  }
 
   const sides = await startChess(pages);
   const watcher = pages[2]!;
@@ -308,9 +324,14 @@ test("three in the room: one watches and cannot act; a draw offer is a chip, acc
   await expect(watcher.locator(".du-stage")).toHaveAttribute("data-plies", "2");
 
   // black offers a draw: white gets a chip, not a modal — the board stays usable
+  // and stays exactly where it was (a chip that pushes the board mis-aims the next tap)
+  const boardBefore = (await sides.w.locator(".ch-board").boundingBox())!;
   await request(sides.b, "draw");
   const chip = sides.w.locator('.du-offer[data-offer="draw"]');
   await expect(chip).toBeVisible();
+  const boardAfter = (await sides.w.locator(".ch-board").boundingBox())!;
+  expect(boardAfter.y, "the board does not move when an offer arrives").toBe(boardBefore.y);
+  expect(boardAfter.height).toBe(boardBefore.height);
   await expect(chip.locator(".du-offer__yes")).toBeVisible();
   await expect(sides.b.locator('.du-offer[data-offer="draw"] .du-offer__cancel')).toBeVisible();
   // the watcher reads it but has nothing to press
@@ -334,6 +355,94 @@ test("three in the room: one watches and cannot act; a draw offer is a chip, acc
   await sides.w.locator(".du-toresult").click();
   await expect(sides.w.locator(".du-result__headline")).toHaveText("무승부");
   await expect(sides.w.locator('.du-card[data-outcome="draw"]')).toHaveCount(2);
+
+  // "한 판 더": the same two play again, the third still watches, and no error toast shows
+  if (host !== sides.w) await host.locator(".du-toresult").click();
+  await host.locator(".du-result__replay").click();
+  for (const page of pages) await expect(page.locator('.du-stage[data-plies="0"]')).toBeVisible({ timeout: 10_000 });
+  await expect(watcher.locator(".gf-spectating")).toBeVisible();
+  await host.waitForTimeout(600);
+  await expect(host.locator(".ui-toast")).toHaveCount(0);
+
+  for (const context of contexts) await context.close();
+});
+
+test("touch: tapping the promotion square opens the picker instead of queening", async ({ browser }) => {
+  const contexts: BrowserContext[] = [];
+  const pages: Page[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+    await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
+    contexts.push(context);
+    pages.push(await context.newPage());
+  }
+  const code = await createRoom(pages[0]!, "호스트");
+  await joinRoom(pages[1]!, code, "지영");
+  await pickGame(pages[0]!, "체스");
+  const sides = await startChess(pages);
+  await play(sides, ["e2e4", "d7d5", "e4d5", "c7c6", "d5c6", "g8f6", "c6b7", "f6d7"]);
+
+  // a real tap: pointerdown/up on the square, then the click the same finger produces —
+  // which used to land on the queen that had just appeared under it
+  await sq(sides.w, "b7").tap();
+  await expect(sq(sides.w, "a8")).toHaveClass(/is-capture/);
+  await sq(sides.w, "a8").tap();
+  const picker = sides.w.locator(".ch-promo");
+  await expect(picker).toBeVisible();
+  await sides.w.waitForTimeout(500);
+  await expect(picker).toBeVisible();
+  await plies(sides.b, 8);
+  await expect(sq(sides.w, "b7")).toHaveAttribute("data-piece", "wp");
+
+  await picker.locator('.ch-promo__opt[data-promo="n"]').tap();
+  await plies(sides.b, 9);
+  for (const page of [sides.w, sides.b]) await expect(sq(page, "a8")).toHaveAttribute("data-piece", "wn");
+
+  for (const context of contexts) await context.close();
+});
+
+test("rematch with picked colours swaps sides, and the lock on a repeated request says why", async ({ browser }) => {
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영"]);
+  const [host, guest] = pages as [Page, Page];
+  await pickGame(host, "체스");
+  await host.locator(".du-lobby__edit").click();
+  await host.locator(".du-setup").getByRole("radio", { name: "선택", exact: true }).click();
+  await host.locator(".du-setup").getByRole("button", { name: "닫기" }).last().click();
+  await expect(host.locator(".du-lobby__color")).toHaveText("백 호스트 · 흑 지영");
+  // the guest reads the same choice before the game starts
+  await expect(guest.locator(".du-lobby__color")).toHaveText("백 호스트 · 흑 지영");
+
+  const sides = await startChess(pages);
+  expect(sides.w).toBe(host);
+  await play(sides, ["e2e4"]);
+
+  // white asks to take back, black says no: white is told, and asking again is locked with the reason
+  await request(sides.w, "takeback");
+  await sides.b.locator('.du-offer[data-offer="takeback"] .du-offer__no').click();
+  await expect(sides.w.locator(".ui-toast")).toHaveText("무르기 · 거절됨");
+  await expect(sides.w.locator(".du-offer")).toHaveCount(0);
+  const panel = sides.w.locator('.du-actions [data-item="takeback"]');
+  if ((await panel.count()) > 0) {
+    await expect(panel).toBeDisabled();
+    await expect(panel).toContainText("한 수 둔 뒤 가능");
+  } else {
+    await sides.w.getByRole("button", { name: "메뉴", exact: true }).click();
+    const item = sides.w.locator('[role="menuitem"][data-item="takeback"]');
+    await expect(item).toBeDisabled();
+    await expect(item).toContainText("한 수 둔 뒤 가능");
+    await sides.w.keyboard.press("Escape");
+  }
+
+  await request(sides.w, "resign");
+  await sides.w.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
+  await host.locator(".du-toresult").click();
+  await host.locator(".du-result__replay").click();
+  for (const page of pages) await expect(page.locator('.du-stage[data-plies="0"]')).toBeVisible({ timeout: 10_000 });
+  // the sides swapped: the host now has black
+  await expect(host.locator(".du-bar.is-me")).toHaveAttribute("data-color", "b");
+  await expect(guest.locator(".du-bar.is-me")).toHaveAttribute("data-color", "w");
+  await host.waitForTimeout(600);
+  await expect(host.locator(".ui-toast")).toHaveCount(0);
 
   for (const context of contexts) await context.close();
 });

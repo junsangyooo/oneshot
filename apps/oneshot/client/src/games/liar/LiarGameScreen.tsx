@@ -17,11 +17,14 @@ import {
   useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameRules } from "../frame";
+import { isIntIn, useSetupMemory } from "../frame/useSetupMemory";
 import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 import { NoCard, SecretCard } from "../secret/SecretCard";
 
 type CategoryPick = LiarCategoryId | "any";
+const isCategoryPick = (value: unknown): value is CategoryPick | null =>
+  value === null || value === "any" || (LIAR_CATEGORY_IDS as readonly unknown[]).includes(value);
 
 /* 라이어 · 바보 라이어. One screen for both: the server deals the cards, so the
    only differences are the action namespace and the rule text.
@@ -34,8 +37,9 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const errorSeq = useRoomStore((s) => s.errorSeq);
   const band = useSizeBand();
 
-  const [pick, setPick] = useState<CategoryPick | null>(null);
-  const [liarCount, setLiarCount] = useState(1);
+  // "한 판 더" opens setup again: the last category and liar count are still picked
+  const [pick, setPick] = useSetupMemory<CategoryPick | null>("liar.pick", null, isCategoryPick);
+  const [liarCount, setLiarCount] = useSetupMemory<number>("liar.count", 1, isIntIn(1, 99));
   const [endOpen, setEndOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -94,7 +98,7 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       `${LIAR_CATEGORIES[id]
         .slice(0, 2)
         .map((word) => word[lang])
-        .join("·")}…`;
+        .join(" · ")}…`;
     return (
       <>
         <GameFrame
@@ -104,7 +108,7 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
             !isHost
               ? { title: t("frame.setup.hostSetting") }
               : pick == null
-                ? { title: t("liar.setup.pick"), detail: t("liar.setup.pickDetail") }
+                ? { title: t("liar.setup.pick") }
                 : { title: t("frame.setup.title") }
           }
           menu={menu}

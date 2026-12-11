@@ -226,7 +226,7 @@ test.describe("TILE", () => {
     const first = await seconds();
     await guest.waitForTimeout(2500);
     expect(await seconds()).toBeLessThan(first);
-    await expect(guest.locator(".gf-status__title")).toHaveText("초보자 차례 · 정렬만 돼요");
+    await expect(guest.locator(".gf-status__title")).toHaveText("초보자 차례 · 정렬만 가능");
 
     await guestContext.close();
     await hostContext.close();
@@ -266,13 +266,13 @@ test.describe("TILE", () => {
     await host.locator(".rk-rack .rk-tilebtn").first().click();
     await expect(host.locator(".gf-status__title")).toHaveText("1장 선택 · 놓을 곳 탭");
     await host.locator('.rk-board [data-drop="new"]').click();
-    await expect(host.locator(".gf-status__title")).toHaveText("빨간 세트를 고치세요");
+    await expect(host.locator(".gf-status__title")).toHaveText("빨간 세트 수정 필요");
     await expect(host.locator(".rk-board .rk-meld.is-invalid .rk-meld__tag")).toHaveText("무효");
-    await expect(host.locator(".rk-mainsub")).toHaveText("놓은 것을 취소하고 1장");
+    await expect(host.locator(".rk-mainsub")).toHaveText("놓은 것 취소하고 1장");
 
     // the waiting player's button is locked and the line says whose turn it is
     await expect(guest.locator(".rk-main")).toBeDisabled();
-    await expect(guest.locator(".gf-status__title")).toHaveText("초보자 차례 · 정렬만 돼요");
+    await expect(guest.locator(".gf-status__title")).toHaveText("초보자 차례 · 정렬만 가능");
 
     await guestContext.close();
     await hostContext.close();
@@ -306,7 +306,7 @@ test.describe("TILE", () => {
 
     // always in its place; locked with the reason while there is nothing to undo
     await expect(host.locator(".rk-undo")).toBeDisabled();
-    await expect(host.locator(".rk-undo")).toHaveAttribute("title", "놓은 게 없어요");
+    await expect(host.locator(".rk-undo")).toHaveAttribute("title", "놓은 것 없음");
 
     const handCount = await host.locator(".rk-rack .rk-tile").count();
     await host.locator(".rk-rack .rk-tilebtn").first().click();
@@ -457,7 +457,7 @@ test.describe("TILE", () => {
     await expect(guest.locator(".gf-seat.is-turn.is-me")).toBeVisible({ timeout: 20_000 });
     await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(15);
     // and the host is told what happened (which tile, too)
-    await expect(host.locator(".ui-toast")).toHaveText(/^시간 초과 · 1장 가져왔어요 · /);
+    await expect(host.locator(".ui-toast")).toHaveText(/^시간 초과 · 1장 가져옴 · /);
 
     await guestContext.close();
     await hostContext.close();
@@ -567,7 +567,7 @@ test.describe("TILE", () => {
     await expect(host.locator(".gf-vote__yes")).toHaveCount(0);
     await expect(guest.locator(".gf-vote__yes")).toHaveCount(1);
     await expect(guest.locator(".gf-vote__no")).toHaveCount(1);
-    await expect(host.locator(".gf-vote__tally")).toHaveText("끝낼까요? 찬성 1 / 접속 2 · 과반 2");
+    await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/2 · 과반 2");
     const tileReachable = await host.evaluate(() => {
       const el = document.querySelector(".rk-rack .rk-tilebtn")!;
       const r = el.getBoundingClientRect();
@@ -622,7 +622,7 @@ test.describe("TILE", () => {
 
     // nothing on the table: the zoom has nothing to show, and says so
     await expect(host.locator(".rk-zoombtn")).toBeDisabled();
-    await expect(host.locator(".rk-zoombtn")).toHaveAttribute("title", "아직 놓인 세트가 없어요");
+    await expect(host.locator(".rk-zoombtn")).toHaveAttribute("title", "놓인 세트 없음");
 
     // stage one tile by tap, then drag a second one onto the bare table (not the ＋ slot)
     await host.locator(".rk-rack .rk-tilebtn").first().click();
@@ -633,7 +633,7 @@ test.describe("TILE", () => {
     await host.mouse.move(tile.x + tile.width / 2, tile.y + tile.height / 2);
     await host.mouse.down();
     await host.mouse.move(table.x + table.width - 24, table.y + table.height - 16, { steps: 8 });
-    await expect(host.locator(".gf-status__title")).toHaveText("놓을 곳에 떼세요");
+    await expect(host.locator(".gf-status__title")).toHaveText("놓을 곳에서 떼기");
     await host.mouse.up();
     await expect(host.locator(".rk-board .rk-meld:not(.rk-meld--new)")).toHaveCount(2);
     await expect(host.locator(".rk-rack .rk-tile")).toHaveCount(12);

@@ -40,7 +40,7 @@ test("a guest leaves for good: home, seat gone, the room is told", async ({ brow
   await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
   await expect(third.locator(".seat-grid .ui-seat")).toHaveCount(2);
   await expect(toast(host)).toContainText("민수");
-  await expect(toast(host)).toContainText("나갔어요");
+  await expect(toast(host)).toContainText("퇴장");
 
   // a reload does not sneak the leaver back in (the token was dropped)
   await guest.reload();
@@ -81,9 +81,9 @@ test("the host hands the room over, then leaves: the next in line runs it", asyn
 
   // the new host leaving says who takes over (next in join order, wrapping: 지은)
   await openRoomMenu(third);
-  await expect(third.locator('.menu-item[data-item="leave"] .menu-item__sub')).toHaveText("진행은 지은에게 넘어가요");
+  await expect(third.locator('.menu-item[data-item="leave"] .menu-item__sub')).toHaveText("다음 방장 · 지은");
   await third.locator('.menu-item[data-item="leave"]').click();
-  await expect(third.locator(".leave-dialog")).toContainText("진행은 지은에게 넘어가요");
+  await expect(third.locator(".leave-dialog")).toContainText("다음 방장 · 지은");
   await third.locator(".leave-dialog__go").click();
   await expect(third.locator(".scr--home")).toBeVisible({ timeout: 10_000 });
 

@@ -5,6 +5,7 @@ import type { GameScreenProps } from "../registry";
 import { DuelResult } from "../chess/duel";
 import type { DuelCard } from "../chess/duel";
 import { GomokuStone } from "./GomokuBoard";
+import { gomokuRematchOptions } from "./GomokuLobbySetup";
 import { GomokuGameScreen, gomokuResultText, gomokuSeat } from "./GomokuGameScreen";
 
 /* Results phase: the final board first (the winning line is on it), then the
@@ -32,6 +33,7 @@ export const GomokuResultScreen = (props: GameScreenProps) => {
       headline={winner ? `${headline}!` : headline}
       detail={[reason, fmt(t("gomoku.result.moves"), { n: pub.moves.length }), t(`gomoku.rule.${pub.rule}`)].join(" · ")}
       cards={[card(mine), card(mine === "white" ? "black" : "white")]}
+      rematchOptions={gomokuRematchOptions(props.roomState.selectedGameOptions)}
       onShowBoard={() => setView("board")}
     />
   );

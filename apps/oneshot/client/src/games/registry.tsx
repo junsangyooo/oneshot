@@ -4,6 +4,7 @@ import type { GameId, PartyRoomState } from "@oneshot/shared";
 import { ChessLobbySetup } from "./chess/ChessLobbySetup";
 import { GomokuLobbySetup } from "./gomoku/GomokuLobbySetup";
 import { sudokuResultView } from "./sudoku/results";
+import { alloutResultView, diceResultView, upstageResultView } from "./scoreResults";
 import { SudokuLobbySetup } from "./sudoku/SudokuLobbySetup";
 
 /* Common props every in-game screen receives. Keep this in sync with the
@@ -106,22 +107,26 @@ export const preloadGameScreens = (): void => {
 };
 
 /* Options a game takes BEFORE it starts (sent with `room:selectGame`, read by
-   the server at start): a host-only card the lobby shows under the selected
-   game. Games with an in-game setup step do not need this. */
-export const GAME_LOBBY_SETUP: Partial<Record<GameId, ComponentType>> = {
+   the server at start): a card the lobby shows under the selected game. The
+   host edits it; everyone else gets the same card read-only, so nobody learns
+   the clock or the difficulty only once the game is on. Games with an in-game
+   setup step do not need this. */
+export const GAME_LOBBY_SETUP: Partial<Record<GameId, ComponentType<{ readOnly?: boolean }>>> = {
   sudoku: SudokuLobbySetup,
   chess: ChessLobbySetup,
   gomoku: GomokuLobbySetup,
 };
-export const GameLobbySetup = ({ gameId }: { gameId: GameId }) => {
+export const GameLobbySetup = ({ gameId, readOnly = false }: { gameId: GameId; readOnly?: boolean }) => {
   const Setup = GAME_LOBBY_SETUP[gameId];
-  return Setup ? <Setup /> : null;
+  return Setup ? <Setup readOnly={readOnly} /> : null;
 };
 
 /* Final-results copy a game overrides (co-op games have no winner line). */
 export type GameResultView = {
-  headline: string;
-  summary: string;
+  /** replaces the "○○ 우승!" line (co-op games) */
+  headline?: string;
+  /** one fact line under it */
+  summary?: string;
   /** the value at the end of a player's row */
   valueOf: (playerId: string) => string | undefined;
   /** small second value under it */
@@ -132,4 +137,7 @@ export const GAME_RESULT_VIEWS: Partial<
   Record<GameId, (roomState: PartyRoomState, lang: "ko" | "en") => GameResultView | null>
 > = {
   sudoku: sudokuResultView,
+  dice: diceResultView,
+  upstage: upstageResultView,
+  allout: alloutResultView,
 };

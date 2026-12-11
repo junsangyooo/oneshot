@@ -2,7 +2,7 @@
    UI kit styles (ui/kit.tsx). Tokens only — no literals.
    ========================================================= */
 .ui-icon { width: var(--size-icon); height: var(--size-icon); flex: 0 0 auto; display: block; }
-.ui-icon--char { display: grid; place-items: center; font-size: var(--size-icon-sm); line-height: 1; }
+.ui-icon--char { display: block; overflow: visible; }
 .ui-spin { animation: ui-spin 0.9s linear infinite; }
 @keyframes ui-spin { to { transform: rotate(360deg); } }
 .ui-text { margin: 0; color: var(--text-muted); }
@@ -174,14 +174,18 @@ button.ui-seat:hover { background: var(--bg-subtle); }
 .ui-seat__body { display: grid; gap: var(--space-hairline); min-width: 0; }
 .ui-seat__name { display: flex; align-items: center; gap: var(--space-tight); min-width: 0; font-weight: var(--type-body-strong-style); }
 .ui-seat__nick { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ui-seat__status { color: var(--text-muted); font-size: var(--type-caption-size); }
+/* NickText: one line, cut in the middle so the end of the name always shows */
+.ui-nick--split { display: flex; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; }
+.ui-nick__head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.ui-nick__tail { flex: 0 0 auto; white-space: pre; }
+.ui-seat__status { display: flex; align-items: center; gap: var(--space-tight); min-width: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
 .ui-seat.is-off .ui-avatar img { opacity: 0.4; }
 .ui-seat.is-off .ui-seat__nick { color: var(--text-muted); }
 /* 9–16 players: avatar over name */
 .ui-seat--tile { flex-direction: column; gap: var(--space-snug); padding: var(--space-inline) var(--space-tight); border-color: transparent; background: transparent; text-align: center; }
 .ui-seat--tile .ui-avatar { width: var(--size-avatar-md); height: var(--size-avatar-md); }
-.ui-seat--tile .ui-seat__body { justify-items: center; max-width: 100%; }
-.ui-seat--tile .ui-seat__name { font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
+.ui-seat--tile .ui-seat__body { width: 100%; min-width: 0; }
+.ui-seat--tile .ui-seat__name { justify-content: center; max-width: 100%; font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
 .ui-seat--tile .ui-seat__status { display: none; }
 /* 17+ players: one tight row per seat */
 .ui-seat--compact { gap: var(--space-snug); padding: var(--space-tight); border-color: transparent; background: transparent; }
@@ -237,10 +241,12 @@ button.ui-gamecard:active { transform: translate(var(--press-shift-x), var(--pre
 /* ---------- Sheet / Modal ---------- */
 .ui-scrim {
   position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center;
+  /* lifted above the on-screen keyboard (ui/useKeyboardInset) */
+  bottom: var(--kb-inset, 0px);
   background: var(--overlay-scrim);
 }
 .ui-sheet {
-  display: flex; flex-direction: column; width: 100%; max-height: 92svh; min-height: 0;
+  display: flex; flex-direction: column; width: 100%; max-height: min(92svh, 100%); min-height: 0;
   border: var(--border-width) solid var(--border-default); border-bottom: 0;
   border-radius: var(--radius-card) var(--radius-card) 0 0; background: var(--bg-raised); color: var(--text-primary);
   padding-bottom: env(safe-area-inset-bottom); outline: none;
@@ -281,6 +287,8 @@ button.ui-gamecard:active { transform: translate(var(--press-shift-x), var(--pre
   background: var(--bg-inverse); color: var(--text-inverse); box-shadow: var(--shadow-raised);
   font-family: var(--type-body-family); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); text-align: center; cursor: pointer;
 }
+/* in a game: over the top bar, and taps go straight through to the game */
+.ui-toast--passive { top: calc(env(safe-area-inset-top) + var(--space-tight)); bottom: auto; cursor: default; pointer-events: none; }
 
 /* ---------- Banner ---------- */
 .ui-banner {

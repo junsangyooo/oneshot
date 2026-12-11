@@ -53,6 +53,8 @@
 .ch-sq.is-dark { background: var(--ch-sq-dark); }
 .ch-sq.is-last { background: var(--ch-last); }
 .ch-sq.is-sel { background: var(--ch-sel); }
+.ch-sq.is-stuck { box-shadow: inset 0 0 0 var(--border-width-strong) var(--status-error); }
+.ch-sq.is-stuck .ch-pc { opacity: 0.55; }
 .ch-sq.is-check { background: var(--status-error-subtle); box-shadow: inset 0 0 0 var(--border-width-strong) var(--status-error); }
 .ch-sq.is-over-ok { box-shadow: inset 0 0 0 var(--border-width-strong) var(--highlight-default); }
 .ch-sq.is-over-no { box-shadow: inset 0 0 0 var(--border-width-strong) var(--status-error); }
@@ -101,6 +103,8 @@
   background: var(--bg-subtle); color: var(--text-muted);
   font-family: var(--type-numeral-family); font-size: var(--type-numeral-sm-size); line-height: 1.2; font-variant-numeric: tabular-nums;
 }
+/* beside a big board the clock grows with it */
+.gf[data-band="tablet"] .ch-clock, .gf[data-band="wide"] .ch-clock { min-width: 104px; font-size: var(--size-24); }
 .ch-clock.is-run { background: var(--bg-raised); color: var(--text-primary); }
 .ch-clock.is-urgent { border-color: var(--timer-urgent); color: var(--timer-urgent); }
 .ch-clock.is-run.is-urgent { background: var(--status-error-subtle); }
@@ -138,3 +142,5 @@
 .gf[data-band="landscape"] .ch-moves--strip { grid-column: 1; grid-row: 2; align-self: end; }
 .du-play[data-band="wide"] .ch-moves { grid-column: 2; grid-row: 4; }
 .ch-moves__san { line-height: 1.3; }
+.gf[data-band="landscape"] .ch-stagedock { grid-column: 1; grid-row: 2; align-self: start; }
+.gf[data-band="landscape"] .ch-stagedock .gf-dock > .ui-btn--primary { flex: 1 1 0; }

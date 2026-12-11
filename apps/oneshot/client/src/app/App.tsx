@@ -6,6 +6,7 @@ import { ResultsScreen } from "../room/ResultsScreen";
 import { GAME_RESULT_SCREENS, GAME_SCREENS, preloadGameScreens, useGameScreen } from "../games/registry";
 import { FrameGallery } from "../games/frame/FrameGallery";
 import { Toast } from "../ui/kit";
+import { useKeyboardInset } from "../ui/useKeyboardInset";
 import { useWakeLock } from "../ui/useWakeLock";
 import { StateScreen, StatesGallery, kindForCode } from "../ui/states";
 import { storage } from "./storage";
@@ -61,6 +62,8 @@ export const App = () => {
 
   // keep the screen awake while a game is on (preference in settings)
   useWakeLock(roomState?.phase === "game");
+  // keep the focused field and its action above the on-screen keyboard
+  useKeyboardInset();
 
   const path = window.location.pathname;
   const routeRoomCode = useMemo(() => {
@@ -87,7 +90,6 @@ export const App = () => {
     screen = (
       <StateScreen
         kind={kind}
-        message={kind === "generic" ? screenError.message : undefined}
         onHome={goHome}
         onRetry={() => {
           // "continue here": deliberately take the seat back from the other tab
@@ -130,7 +132,7 @@ export const App = () => {
   return (
     <div className="app-shell">
       {screen}
-      <Toast message={toast} onClose={clearToast} />
+      <Toast message={toast} onClose={clearToast} passive={roomState?.phase === "game"} />
     </div>
   );
 };

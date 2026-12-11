@@ -10,12 +10,14 @@ import {
   UPSTAGE_HANDS_MIN,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { fmt, useLangStore, useT } from "../../i18n";
+import { fmt, lookup, useLangStore, useT } from "../../i18n";
+import type { Lang } from "../../i18n";
 import { Button, Chip, Icon, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
 import { useLatest } from "../../ui/useLatest";
 import { ActionDock, FitBox, GameFrame, RoundResult, SetupRow, SetupStage, seatsFromRoom, useSizeBand } from "../frame";
 import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData } from "../frame";
+import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
 import type { GameScreenProps } from "../registry";
 import {
   CardBack,
@@ -46,11 +48,11 @@ import {
 import type { Selection, Stack } from "./stacks";
 import { HandStacks, UpCard } from "./UpstageCards";
 
-/** "2등" / "2nd" */
-export const rankLabel = (lang: string, n: number): string => {
-  if (lang === "ko") return `${n}등`;
-  const tail = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-  return `${n}${tail}`;
+/** "2등" / "2nd" — the wording lives in i18n (`rank.nth`); only the English
+ * ordinal suffix is computed here. */
+export const rankLabel = (lang: Lang, n: number): string => {
+  const ord = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return fmt(lookup(lang, "rank.nth") ?? "{n}", { n, ord });
 };
 
 /** who hands their best cards to whom at the start of a penalty hand */
@@ -69,9 +71,9 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const band = useSizeBand();
 
   // setup controls (host)
-  const [penalty, setPenalty] = useState(false);
-  const [hands, setHands] = useState<number>(UPSTAGE_HANDS_DEFAULT);
-  const [turnSeconds, setTurnSeconds] = useState<TurnSecondsOption>(DEFAULT_TURN_SECONDS);
+  const [penalty, setPenalty] = useSetupMemory<boolean>("upstage.penalty", false, isBool);
+  const [hands, setHands] = useSetupMemory<number>("upstage.hands", UPSTAGE_HANDS_DEFAULT, isIntIn(UPSTAGE_HANDS_MIN, UPSTAGE_HANDS_MAX));
+  const [turnSeconds, setTurnSeconds] = useSetupMemory<TurnSecondsOption>("upstage.turnSeconds", DEFAULT_TURN_SECONDS, isTurnSeconds);
 
   const pub = roomState.activeGame?.publicState as UpstagePublicState | undefined;
   const mine = privateState as UpstagePrivateState | null;
@@ -286,7 +288,10 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const turnName = pub.currentTurnPlayerId ? nameOf(pub.currentTurnPlayerId) : "—";
   let status: FrameStatus;
   if (phase === "draw") {
-    status = { title: t("upstage.draw.status") };
+    // two equal cards: say what put one of them first (the server breaks the tie by seat order)
+    const drawn = Object.values(pub.drawnCards ?? {}).map((card) => card.value);
+    const tied = new Set(drawn).size < drawn.length;
+    status = { title: t("upstage.draw.status"), detail: tied ? t("upstage.draw.tie") : null };
   } else if (phase === "declare") {
     status = { title: t("upstage.deal"), timerUntil: pub.declareDeadline };
   } else if (phase === "tax") {

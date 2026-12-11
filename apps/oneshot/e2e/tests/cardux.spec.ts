@@ -186,7 +186,7 @@ test.describe("upstage card UX", () => {
     // (3) play a card; a follower sees the one counter-intuitive hint
     await active.locator(".up-play").click();
     await expect(waiting.locator(".up-pile__cards .up-card").first()).toBeVisible({ timeout: 10_000 });
-    await expect(waiting.getByText("낮은 숫자가 강해요")).toBeVisible();
+    await expect(waiting.getByText("낮은 숫자가 강함")).toBeVisible();
 
     const other = (await active.evaluate(() => document.documentElement.dataset.theme)) === "pop" ? "arcade" : "pop";
     await active.evaluate((theme) => document.documentElement.setAttribute("data-theme", theme), other);

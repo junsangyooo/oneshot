@@ -95,6 +95,10 @@ const noopCallbacks: PartyRoomCoreCallbacks = {
 // How long after the server acted for a player (timeout / skip) their own late
 // action is answered STALE_ACTION instead of a scary error.
 const STALE_AFTER_AUTO_MS = 3000;
+/** A host whose socket drops is replaced at once (the room is never without
+ * someone to run it), but the room is only TOLD after this long: a page
+ * refresh reconnects in a blink and must not fire two toasts at everyone. */
+export const HOST_NOTICE_GRACE_MS = 3000;
 const RECENT_ACTION_IDS = 64;
 
 // Member maps are plain objects keyed by player id, and ids arrive from
@@ -130,6 +134,8 @@ export class PartyRoomCore {
   private lastEffectiveHostId = "";
   private hostChangeReason: HostChangeReason | null = null;
   private pendingNotices: RoomNotice[] = [];
+  /** "the host dropped, X stands in" — held back for HOST_NOTICE_GRACE_MS */
+  private heldHostNotice: { notice: Extract<RoomNotice, { kind: "host_changed" }>; dueAt: number } | null = null;
 
   constructor(options: PartyRoomCoreOptions) {
     const now = options.now?.() ?? Date.now();
@@ -348,6 +354,7 @@ export class PartyRoomCore {
   /** Room-level timer. PartyRoom calls this a few times a second; the game
    * runs any expired deadline (turn timer, dealing window, forced move). */
   tick(): void {
+    this.flushHeldHostNotice();
     const game = this.activeGame;
     if (!game?.tick || this.roomState.phase !== "game") {
       return;
@@ -504,15 +511,22 @@ export class PartyRoomCore {
       return;
     }
     if (this.roomState.phase !== "lobby") {
-      this.callbacks.sendError(playerId, "GAME_ALREADY_RUNNING", "게임 중에는 다른 게임을 고를 수 없습니다.");
+      // Only the lobby can send this, so outside it the message crossed the
+      // host's own start/replay on the wire: late, not an error worth showing.
+      this.callbacks.sendError(playerId, "STALE_ACTION", "게임 중에는 다른 게임을 고를 수 없습니다.");
       return;
     }
     if (!isGameAvailable(gameId)) {
       this.callbacks.sendError(playerId, "GAME_NOT_FOUND", "아직 준비 중인 게임입니다.");
       return;
     }
+    const changed = this.roomState.selectedGameId !== gameId;
     this.roomState.selectedGameId = gameId;
     this.selectedGameOptions = options;
+    if (changed) {
+      // a sit-out left over from a capped game does not follow into the next one
+      this.releaseSitOuts();
+    }
     this.touch();
     this.broadcastEverything();
   }
@@ -554,9 +568,7 @@ export class PartyRoomCore {
       return;
     }
 
-    const seated = this.getPlayers()
-      .filter((player) => !player.sittingOut)
-      .sort((left, right) => left.seatIndex - right.seatIndex);
+    const seated = this.tableFor(selectedGame);
     const options = { ...selectedGame.defaultOptions, ...this.selectedGameOptions };
     try {
       module.start({ players: seated, options, randomSeed: createRandomSeed() });
@@ -566,8 +578,9 @@ export class PartyRoomCore {
     }
 
     // Whoever sits this one out watches it: `players` is exactly the table.
+    const atTable = new Set(seated.map((player) => player.id));
     for (const player of this.getPlayers()) {
-      if (player.sittingOut) {
+      if (!atTable.has(player.id)) {
         delete this.roomState.players[player.id];
         this.spectators[player.id] = player;
       }
@@ -812,6 +825,9 @@ export class PartyRoomCore {
       // Stopped early by a vote — go straight back to the (team-preserving)
       // lobby instead of the results screen.
       this.backToLobby();
+      this.releaseSitOuts();
+      // Never silent: everyone is told why they are suddenly in the lobby.
+      this.pendingNotices.push({ kind: "game_canceled" });
       return true;
     }
     this.roomState.activeGame = {
@@ -822,6 +838,7 @@ export class PartyRoomCore {
     };
     this.roomState.phase = "results";
     this.seatSpectators();
+    this.releaseSitOuts();
     return true;
   }
 
@@ -831,6 +848,21 @@ export class PartyRoomCore {
     this.roomState.activeGame = null;
     this.waitActorId = null;
     this.seatSpectators();
+  }
+
+  /** "Sit THIS one out" ends with the game. The choice only survives while
+   * the selected game cannot seat everyone and someone HAS to sit out for it
+   * to start (a capped game over its cap): there a rematch must stay one tap.
+   * Two-seat games pick their own table (`extraWatch`), so nothing is kept. */
+  private releaseSitOuts(): void {
+    const game = this.findCatalogItem(this.roomState.selectedGameId);
+    const members = this.allMembers();
+    if (game && !game.extraWatch && game.maxPlayers !== null && members.length > game.maxPlayers) {
+      return;
+    }
+    for (const player of members) {
+      player.sittingOut = false;
+    }
   }
 
   /** Watchers become seated members again (keeping their sit-out choice). */
@@ -1014,7 +1046,7 @@ export class PartyRoomCore {
     if (!game) {
       return null;
     }
-    const seated = this.allMembers().filter((player) => !player.sittingOut).length;
+    const seated = this.tableFor(game).length;
     const base = { seated, minPlayers: game.minPlayers, maxPlayers: game.maxPlayers };
     if (seated < game.minPlayers) {
       return { reason: "NOT_ENOUGH_PLAYERS", ...base };
@@ -1023,6 +1055,23 @@ export class PartyRoomCore {
       return { reason: "TOO_MANY_PLAYERS", ...base };
     }
     return null;
+  }
+
+  /** Who would play `game` if it started now: everyone not sitting out, in
+   * seat order. A two-seat game (`extraWatch`) takes the host first and then
+   * seat order up to its maximum — the rest watch without having to sit out. */
+  private tableFor(game: GameCatalogItem): PublicPlayerState[] {
+    const willing = this.allMembers()
+      .filter((player) => !player.sittingOut)
+      .sort((left, right) => left.seatIndex - right.seatIndex);
+    if (!game.extraWatch || game.maxPlayers === null || willing.length <= game.maxPlayers) {
+      return willing;
+    }
+    const host = this.effectiveHostPlayerId();
+    const chosen = [...willing]
+      .sort((left, right) => Number(right.id === host) - Number(left.id === host))
+      .slice(0, game.maxPlayers);
+    return chosen.sort((left, right) => left.seatIndex - right.seatIndex);
   }
 
   private requireHost(playerId: string): boolean {
@@ -1074,17 +1123,45 @@ export class PartyRoomCore {
     if (effectiveHost !== this.lastEffectiveHostId) {
       if (this.lastEffectiveHostId && effectiveHost) {
         const temporary = this.roomState.temporaryHostPlayerId !== null;
-        this.pendingNotices.push({
+        const notice: Extract<RoomNotice, { kind: "host_changed" }> = {
           kind: "host_changed",
           hostPlayerId: effectiveHost,
           previousHostPlayerId: this.member(this.lastEffectiveHostId) ? this.lastEffectiveHostId : null,
           temporary,
           reason: this.hostChangeReason ?? (temporary ? "disconnected" : "returned"),
-        });
+        };
+        const held = this.heldHostNotice;
+        if (notice.reason === "disconnected") {
+          // Not announced yet: a refresh is back before anyone needs to know.
+          // (A second drop inside the grace keeps the first deadline and the
+          // real host's name.)
+          this.heldHostNotice = held
+            ? { notice: { ...notice, previousHostPlayerId: held.notice.previousHostPlayerId }, dueAt: held.dueAt }
+            : { notice, dueAt: this.now() + HOST_NOTICE_GRACE_MS };
+        } else if (held && notice.reason === "returned") {
+          // back within the grace: the room never heard they were gone
+          this.heldHostNotice = null;
+        } else {
+          this.heldHostNotice = null;
+          this.pendingNotices.push(notice);
+        }
       }
       this.lastEffectiveHostId = effectiveHost;
     }
     this.hostChangeReason = null;
+  }
+
+  /** Sends the held "host dropped" notice once its grace has passed. */
+  private flushHeldHostNotice(): void {
+    const held = this.heldHostNotice;
+    if (!held || this.now() < held.dueAt) {
+      return;
+    }
+    this.heldHostNotice = null;
+    // only if that stand-in is still the one running the room
+    if (this.effectiveHostPlayerId() === held.notice.hostPlayerId && this.roomState.temporaryHostPlayerId !== null) {
+      this.callbacks.broadcastNotice(held.notice);
+    }
   }
 
   /** Everyone in the room: the table plus whoever is watching. */
@@ -1248,6 +1325,7 @@ export class PartyRoomCore {
         : null,
       spectators,
       spectatorCount: Object.keys(spectators).length,
+      selectedGameOptions: this.selectedGameOptions,
       startBlock:
         this.roomState.phase === "game"
           ? null

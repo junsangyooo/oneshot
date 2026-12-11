@@ -101,16 +101,23 @@
   border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-raised);
 }
 .gf-status__text { min-width: 0; display: grid; gap: var(--space-hairline); }
-.gf-status__title { margin: 0; font-weight: var(--type-body-strong-style); font-size: var(--type-body-size); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gf-status__detail { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The status line is the one place that says whose turn it is and why a button
+   is locked: it wraps (a 12-character nickname, an English sentence) and is
+   never cut with an ellipsis. */
+.gf-status__title { margin: 0; font-weight: var(--type-body-strong-style); font-size: var(--type-body-size); line-height: 1.25; overflow-wrap: anywhere; }
+.gf-status__detail { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); line-height: 1.25; overflow-wrap: anywhere; }
 .gf-status__end { flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-tight); }
 .gf-status .ui-chip { background: var(--bg-raised); font-family: var(--type-numeral-family); }
 .gf-progress .ui-icon { color: var(--status-success); }
 .gf-timer.is-urgent { border-color: var(--timer-urgent); color: var(--timer-urgent); }
 .gf-status--inline { flex: 1 1 auto; min-width: 0; min-height: var(--size-chip); padding-block: 0; }
-.gf-status--inline .gf-status__text { display: flex; align-items: baseline; gap: var(--space-inline); }
-.gf-status--inline .gf-status__title { font-size: var(--type-label-size); flex: 0 1 auto; }
-.gf-status--inline .gf-status__detail { flex: 1 10 0; }
+/* A landscape phone gives the status ~300px inside the top bar. Nothing in it is
+   ever cut: the title and the lock reason stack and wrap, and the bar grows by
+   a line when it must (the stage below is fit-to-size, so it absorbs that). */
+.gf-status--inline { padding-block: var(--space-hairline); }
+.gf-status--inline .gf-status__text { display: grid; gap: 0; }
+.gf-status--inline .gf-status__title { font-size: var(--type-label-size); line-height: 1.2; }
+.gf-status--inline .gf-status__detail { line-height: 1.2; }
 .gf-status--inline .ui-chip { min-height: 0; padding-block: var(--space-hairline); border: 0; font-size: var(--type-caption-size); }
 
 /* ---------- stage ---------- */
@@ -279,6 +286,12 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf[data-band="landscape"] .gf-setup.gf-setup--host { grid-template-columns: minmax(0, 1fr); }
 .gf-preview__links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-inline); }
 .gf-preview__lines { margin: 0; padding-left: var(--space-section); display: grid; gap: var(--space-inline); }
+/* the preview shares a narrow column on a landscape phone: its lines and the
+   hint chip wrap inside it instead of running off the screen */
+.gf-preview { min-width: 0; }
+.gf-preview > * { min-width: 0; max-width: 100%; }
+.gf-preview__lines li { min-width: 0; overflow-wrap: anywhere; }
+.gf-preview .ui-chip { height: auto; white-space: normal; text-align: left; }
 .gf[data-band="wide"] .gf-setup--host, .gf[data-band="tablet"] .gf-setup--host { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 .gf[data-band="landscape"] .gf-setup { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; padding: var(--space-inline); gap: var(--space-inline); }
 .gf[data-band="landscape"] .gf-preview { padding: var(--space-inline); gap: var(--space-tight); font-size: var(--type-caption-size); }

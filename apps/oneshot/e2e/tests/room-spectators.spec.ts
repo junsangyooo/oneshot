@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, createRoom, joinRoom, nicknameInput, openSeats, pickGame } from "./helpers/room";
+import { closeAll, createRoom, joinRoom, nicknameInput, openRoomMenu, openSeats, pickGame, toast } from "./helpers/room";
 
 /* Watching journeys: "sit this one out" + the start lock (startBlock), and a
    late joiner who watches the running game and is dealt in from the next one.
@@ -8,38 +8,36 @@ import { closeAll, createRoom, joinRoom, nicknameInput, openSeats, pickGame } fr
    `.lobby-sitout[aria-pressed]`, frame root `.gf[data-watching="1"]` with the
    `.gf-spectating` chip, no `.gf-dock` / private zone for a watcher. */
 
-test("over the cap: the lock says how many must watch; sitting out unlocks the start", async ({ browser }) => {
+test("a two-seat game with three in the room: no lock, the third watches without sitting out", async ({ browser }) => {
   const { contexts, pages } = await openSeats(browser, ["지은", "민수", "하준"]);
   const [host, second, third] = pages as [Page, Page, Page];
 
-  // gomoku seats two: with three in the room the start is locked, with the reason
-  await pickGame(host, "오목");
-  await expect(host.locator(".lobby-start")).toBeDisabled();
+  // gomoku seats two. Three in the room is not "too many": the picker lists it as playable,
+  // says who watches, and the start is not locked (the real caps — 8 for tiles / sudoku —
+  // still lock: server/tests/RoomFeatures.test.ts "maxPlayers + sit out")
+  await host.locator(".selected-game__change").or(host.locator(".lobby-picker")).first().waitFor();
+  const change = host.locator(".selected-game__change");
+  if (await change.isVisible()) await change.click();
+  const card = host.locator('.picker .ui-gamecard:has(.ui-gamecard__name:text-is("오목"))');
+  await expect(card).toContainText("2명 대국 · 1명 관전");
+  await expect(host.locator('.picker .picker-unfit:has(.picker-unfit__name:text-is("오목"))')).toHaveCount(0);
+  await card.click();
+  await host.locator(".detail-pick").click();
+  await expect(host.locator(".selected-game__name")).toHaveText("오목");
+
   for (const page of pages) {
-    await expect(page.locator(".lobby-lock").first()).toContainText("오목은 2명까지 · 지금 3명");
-    await expect(page.locator(".lobby-lock").first()).toContainText("1명이 구경해야 시작돼요");
-    await expect(page.locator(".lobby-sitcount")).toHaveText("구경 0 / 1명");
-    await expect(page.locator(".lobby-sitout")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".lobby-lock")).toHaveCount(0);
+    await expect(page.locator(".lobby-sitcount")).toHaveCount(0);
+    // everyone reads who plays: the host and the first to join
+    await expect(page.locator(".du-lobby__seats")).toHaveText("2명 대국 · 1명 관전");
+    await expect(page.locator('.du-member[data-member="하준"] .du-member__role')).toHaveText("관전");
   }
-
-  // a guest sits out → everyone sees it, and the host may start
-  await third.locator(".lobby-sitout").click();
-  await expect(third.locator(".lobby-sitout")).toHaveAttribute("aria-pressed", "true");
-  await expect(host.locator(".lobby-sitcount")).toHaveText("구경 1 / 1명");
-  await expect(host.locator(".lobby-watching")).toHaveText("구경 중 1명");
-  await expect(host.locator(".lobby-lock")).toHaveCount(0);
-  await expect(host.locator(".lobby-start")).toBeEnabled();
-
-  // …and can change their mind: the lock comes back
-  await third.locator(".lobby-sitout").click();
-  await expect(host.locator(".lobby-start")).toBeDisabled();
-  await third.locator(".lobby-sitout").click();
   await expect(host.locator(".lobby-start")).toBeEnabled();
 
   await host.locator(".lobby-start").click();
   await expect(host.locator(".scr--gomoku")).toBeVisible({ timeout: 10_000 });
 
-  // the one sitting out watches: the chip, no dock, and nothing to place
+  // the third watches: the chip, no dock, and nothing to place
   await expect(third.locator('.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
   await expect(third.locator(".gf-spectating")).toBeVisible();
   await expect(third.locator(".gf-dock")).toHaveCount(0);
@@ -70,14 +68,25 @@ test("a late joiner watches the running game and is dealt in from the next one",
   await expect(late.locator(".join-preview__phase")).toContainText("주사위");
   await nicknameInput(late).fill("하준");
   await expect(late.getByRole("button", { name: "참여", exact: true })).toHaveCount(0);
-  await expect(late.locator(".join-note")).toContainText("다음 게임부터 같이 해요");
+  await expect(late.locator(".join-note")).toContainText("다음 게임부터 참여");
   // keyboard path: Enter presses the one primary action
   await nicknameInput(late).press("Enter");
 
   // straight into the game screen as a watcher: URL == room, no seat, no dock
   await expect(late.locator('.scr--dice.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
   expect(new URL(late.url()).pathname).toBe(`/r/${code}`);
-  await expect(late.locator(".gf-spectating")).toBeVisible();
+  // the watcher is told when they get in; the table is told somebody arrived
+  await expect(late.locator(".gf-spectating")).toContainText("다음 게임부터 참여");
+  await expect(toast(host)).toHaveText("하준 관전 중");
+  // a toast in a game never takes a tap: it sits over the top bar, see-through to the pointer
+  expect(
+    await host.locator(".ui-toast").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const under = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const dock = document.querySelector(".gf-dock")?.getBoundingClientRect();
+      return { takesTap: under === el || el.contains(under), overDock: !!dock && r.bottom > dock.top };
+    }),
+  ).toEqual({ takesTap: false, overDock: false });
   await expect(late.locator(".scr--dice .dc-cell")).toHaveCount(2);
   await expect(late.locator(".scr--dice .dc-cell.is-me")).toHaveCount(0);
   await expect(roll(late)).toHaveCount(0);
@@ -124,4 +133,46 @@ test("the room preview names the host, and a second visitor can still join the l
   await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
   await other.context().close();
   await context.close();
+});
+
+test("sitting out lasts one game, and an open leave question survives the game starting", async ({ browser }) => {
+  test.setTimeout(90_000);
+  const { contexts, pages } = await openSeats(browser, ["지은", "민수", "서연"]);
+  const [host, second, third] = pages as [Page, Page, Page];
+  await pickGame(host, "주사위");
+
+  // 서연 sits this one out from the room menu
+  await openRoomMenu(third);
+  await third.locator('.menu-item[data-item="sitout"]').click();
+  await expect(host.locator(".lobby-watching")).toBeVisible();
+
+  // 민수 is looking at "leave the room?" when the host starts
+  await openRoomMenu(second);
+  await second.locator('.menu-item[data-item="leave"]').click();
+  await expect(second.locator(".leave-dialog")).toBeVisible();
+  await host.locator(".lobby-start").click();
+  await expect(second.locator(".scr--dice")).toBeVisible({ timeout: 10_000 });
+  // the question is still up (now the in-game one), and staying keeps the seat
+  await expect(second.getByRole("dialog")).toBeVisible();
+  await second.locator(".gf-leave__stay").click();
+  await expect(second.getByRole("dialog")).toHaveCount(0);
+
+  await host.locator(".scr--dice .gf-dock").getByRole("button", { name: "시작", exact: true }).click();
+  const roll = (page: Page) => page.getByRole("button", { name: "주사위 굴리기" });
+  await expect(third.locator('.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
+  await roll(host).click();
+  await roll(second).click();
+  await host.getByRole("button", { name: "최종 결과 보기" }).click({ timeout: 15_000 });
+  await expect(third.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+
+  // "한 판 더": the one who sat out is dealt in without doing anything
+  await host.locator(".results-replay").click();
+  await host.locator(".scr--dice .gf-dock").getByRole("button", { name: "시작", exact: true }).click({ timeout: 10_000 });
+  for (const page of [host, second, third]) {
+    await expect(page.locator(".scr--dice .dc-cell")).toHaveCount(3, { timeout: 10_000 });
+    await expect(page.locator('.gf[data-watching="1"]')).toHaveCount(0);
+  }
+  await expect(roll(third)).toBeVisible();
+
+  await closeAll(contexts);
 });

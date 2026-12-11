@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
+import type { CSSProperties } from "react";
 import type { SudokuPrivateState, SudokuPublicState } from "@oneshot/shared";
 import {
   SUDOKU_ACTIONS,
@@ -15,8 +15,9 @@ import { resolveAvatar } from "../../design/avatars";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
+import { useCountdown } from "../../ui/useCountdown";
 import { GameFrame, seatsFromRoom, useFrame, useLockRelease } from "../frame";
-import type { FrameStatus } from "../frame";
+import type { FrameMenuItem, FrameStatus } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "./options";
 
@@ -29,6 +30,7 @@ const FRESH_MS = 700; // the "just placed" ring on a correct cell
 const NOTE_OUT_MS = 420; // a note digit fading away after an auto-clear
 const PENDING_MAX_MS = 5000; // an optimistic digit nobody answered for
 const OVERLAY_MAX_MS = 2500; // optimistic notes the server never confirmed
+const TAKEN_GUARD_MS = 1200; // digits ignored right after a teammate took my cell
 
 const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 const ROWS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -112,6 +114,7 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
   const cellEls = useRef<Array<HTMLButtonElement | null>>([]);
   const flashKey = useRef(0);
   const selfRemoved = useRef<Record<number, number>>({});
+  const takenUntil = useRef(0);
   useEffect(
     () => () => {
       for (const id of Object.values(timers.current)) window.clearTimeout(id);
@@ -166,7 +169,7 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
   }, [serverNotes]);
 
   // events below fire once per sequence number and read the rest as of then
-  const live = useLatest({ lastResult, pub, currentPlayerId, showWrong, cells, shown });
+  const live = useLatest({ lastResult, pub, currentPlayerId, showWrong, cells, shown, sel });
 
   // a rejected action changes no state: drop every optimistic layer
   const seenError = useRef(errorSeq);
@@ -214,6 +217,12 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     seenPlacement.current = event.seq;
     const index = event.row * 9 + event.col;
     const bit = sudokuNoteBit(event.value);
+    // Someone else filled the cell I was on: let go of it, and swallow the
+    // digit I was about to tap — it must not turn into an armed digit.
+    if (event.playerId !== live.current.currentPlayerId && index === live.current.sel) {
+      setSel(null);
+      takenUntil.current = Date.now() + TAKEN_GUARD_MS;
+    }
     setOverlay((prev) => {
       let next = without(prev, index);
       for (const peer of SUDOKU_PEERS[index] ?? []) {
@@ -324,9 +333,13 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
   /* A digit from the pad or the keyboard.
      cell selected + empty → goes into that cell (digit or note).
      nothing selected (or a filled cell) → digit-first: the digit is armed and
-     every cell tapped next takes it. */
+     the NEXT cell tapped takes it (one cell, then it lets go: a forgotten
+     armed digit must not turn the next tap into a shared mistake). In note
+     mode it stays armed — notes cost nothing. The erase slot turns into
+     "{d} 취소" while a digit is armed. */
   const inputDigit = (digit: number, asNote: boolean) => {
     if ((remaining[digit - 1] ?? 0) <= 0) return; // all nine are on the board
+    if (Date.now() < takenUntil.current) return;
     if (sel === null || cells[sel] !== 0) {
       setSel(null);
       setArmed((current) => (current === digit ? null : digit));
@@ -336,16 +349,20 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     else place(sel, digit);
   };
 
-  const pressCell = (index: number, keyboard: boolean) => {
+  const pressCell = (index: number) => {
     if (armed !== null) {
       const value = cells[index] ?? 0;
       if (value !== 0) setArmed(value);
       else if (noteMode) toggleNote(index, armed);
-      else place(index, armed);
+      else {
+        place(index, armed);
+        setArmed(null);
+      }
       return;
     }
-    // tapping the selected cell again lets go of it (→ digit-first input)
-    setSel((current) => (current === index && !keyboard ? null : index));
+    // a second tap keeps the cell: a double tap must not drop the selection
+    // (the digit that follows would arm instead of going into the cell)
+    setSel(index);
   };
 
   const move = (dRow: number, dCol: number) => {
@@ -436,8 +453,6 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     return value ? `${where} · ${value}` : `${where} · ${t("sudoku.cell.empty")}`;
   };
 
-  const onCellClick = (index: number) => (e: ReactMouseEvent<HTMLButtonElement>) =>
-    pressCell(index, e.detail === 0);
 
   return (
     <div
@@ -488,7 +503,7 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
                 aria-label={cellLabel(index, value)}
                 aria-selected={index === sel}
                 tabIndex={index === (sel ?? 40) ? 0 : -1}
-                onClick={onCellClick(index)}
+                onClick={() => pressCell(index)}
               >
                 {digit ? (
                   <span key={wrong ? `w${wrong.key}` : "d"} className="su-digit">
@@ -549,19 +564,34 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
                 onClick={() => inputDigit(d, noteMode)}
               >
                 <b className="su-key__digit">{d}</b>
-                <small className="su-key__left">{left}</small>
+                <small className="su-key__left" aria-hidden="true">
+                  ×{left}
+                </small>
               </button>
             );
           })}
         </div>
         <div className="su-tools">
-          <Button
-            className="su-erase"
-            disabled={!selEmpty || selNotes === 0}
-            onClick={() => (sel !== null ? eraseNotes(sel) : undefined)}
-          >
-            {t("sudoku.erase")}
-          </Button>
+          {armed !== null ? (
+            /* an armed digit says so, with the way out, where erase (useless
+               with no cell selected) was */
+            <Button
+              kind="primary"
+              className="su-erase su-disarm"
+              aria-label={fmt(t("sudoku.disarm.label"), { d: armed })}
+              onClick={() => setArmed(null)}
+            >
+              {fmt(t("sudoku.disarm"), { d: armed })}
+            </Button>
+          ) : (
+            <Button
+              className="su-erase"
+              disabled={!selEmpty || selNotes === 0}
+              onClick={() => (sel !== null ? eraseNotes(sel) : undefined)}
+            >
+              {t("sudoku.erase")}
+            </Button>
+          )}
           <Button className="su-hint" disabled={pub.hintsLeft <= 0 || hintBusy} onClick={askHint}>
             {fmt(t("sudoku.hint"), { n: pub.hintsLeft })}
           </Button>
@@ -573,7 +603,9 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
 
 export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
+  const send = useRoomStore((s) => s.send);
   const pub = roomState.activeGame?.publicState as SudokuPublicState | undefined;
+  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
   const frame = { gameId: "sudoku" as const, roomState, currentPlayerId, className: "scr--sudoku" };
 
   if (!pub || !Array.isArray(pub.cells)) {
@@ -597,14 +629,55 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
     end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
   };
 
+  /* a long puzzle nobody wants to finish: anyone at the table may call a vote
+     to stop (connected players only count, like every other end vote) */
+  const act = (type: string, payload?: unknown) =>
+    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const seated = !!currentPlayerId && tally.has(currentPlayerId);
+  const vote = pub.phase === "play" ? (pub.endVote ?? null) : null;
+  const connectedIds = pub.players
+    .map((p) => p.playerId)
+    .filter((id) => roomState.players[id]?.connectionStatus === "online");
+  const menu: FrameMenuItem[] =
+    seated && pub.phase === "play"
+      ? [
+          {
+            id: "endVote",
+            label: t("frame.menu.endVote"),
+            icon: "flag",
+            disabled: vote !== null || voteCooldown > 0,
+            sub: vote
+              ? t("error.detail.voteOpen")
+              : voteCooldown > 0
+                ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
+                : undefined,
+            onSelect: () => act(SUDOKU_ACTIONS.proposeEnd),
+          },
+        ]
+      : [];
+
   return (
     <GameFrame
       {...frame}
       className={`scr--sudoku${danger ? " su-danger" : ""}`}
+      menu={menu}
+      endVote={
+        vote
+          ? {
+              agree: connectedIds.filter((id) => vote.votes[id] === true).length,
+              connected: connectedIds.length,
+              needed: Math.floor(connectedIds.length / 2) + 1,
+              voted: !!currentPlayerId && currentPlayerId in vote.votes,
+              onVote: seated ? (agree) => act(SUDOKU_ACTIONS.voteEnd, { agree }) : undefined,
+            }
+          : null
+      }
       subtitle={t(`sudoku.difficulty.${pub.difficulty}`)}
       status={status}
       stageBare
       players={{
+        // everyone fills at once: there is no order to number
+        unordered: true,
         seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({
           count: fmt(t("sudoku.seat.count"), { n: tally.get(p.id)?.placed ?? 0 }),
         })),

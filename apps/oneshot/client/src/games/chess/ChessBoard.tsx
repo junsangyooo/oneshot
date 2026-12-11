@@ -59,6 +59,10 @@ export const ChessBoard = ({
   const [promo, setPromo] = useState<{ from: ChessSquare; to: ChessSquare } | null>(null);
   const [cursor, setCursor] = useState<ChessSquare>(flipped ? "e8" : "e1");
   const press = useRef<Press | null>(null);
+  /* The picker opens under the finger that just chose the square. The click
+     that same tap produces must not pick a piece: an option only answers a
+     press that started on the picker (or the keyboard). */
+  const promoPressed = useRef(false);
   const snapTimer = useRef<number | null>(null);
 
   const targets = useMemo(() => {
@@ -95,6 +99,7 @@ export const ChessBoard = ({
     const target = known ?? targets.get(to);
     if (!target) return false;
     if (target.promotion) {
+      promoPressed.current = false;
       setPromo({ from, to });
       return true;
     }
@@ -264,6 +269,8 @@ export const ChessBoard = ({
               dark ? "is-dark" : "is-light",
               lastMove && (lastMove.from === square || lastMove.to === square) && "is-last",
               selected === square && "is-sel",
+              // picked up, but it has nowhere to go (pinned, or the king is in check)
+              selected === square && canMove && !drag && targets.size === 0 && "is-stuck",
               checkSquare === square && "is-check",
               target && (target.capture ? "is-capture" : "is-target"),
               drag?.square === square && "is-origin",
@@ -311,8 +318,12 @@ export const ChessBoard = ({
             type="button"
             className="ch-promo__scrim"
             aria-label={t("duel.cancel")}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => {
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              promoPressed.current = true;
+            }}
+            onClick={(e) => {
+              if (e.detail !== 0 && !promoPressed.current) return;
               setPromo(null);
               setSelected(null);
             }}
@@ -322,7 +333,10 @@ export const ChessBoard = ({
             role="group"
             aria-label={t("chess.promo")}
             style={{ "--ch-promo-col": promoCell.col, "--ch-promo-row": promoCell.row } as CSSProperties}
-            onPointerDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              promoPressed.current = true;
+            }}
           >
             {PROMOTIONS.map((type, i) => (
               <button
@@ -332,7 +346,8 @@ export const ChessBoard = ({
                 data-promo={type}
                 aria-label={t(`chess.piece.${type}`)}
                 autoFocus={i === 0}
-                onClick={() => {
+                onClick={(e) => {
+                  if (e.detail !== 0 && !promoPressed.current) return;
                   const move = promo;
                   setPromo(null);
                   setSelected(null);

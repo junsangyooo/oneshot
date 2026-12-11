@@ -37,8 +37,9 @@ export type FrameRound = {
 };
 
 export type FrameStatus = {
-  /** first line: whose turn / what I must do. Always visible. */
-  title: string;
+  /** first line: whose turn / what I must do. Always visible. A node lets a
+      screen keep the fixed part whole and shorten only a long name. */
+  title: ReactNode;
   /** second line: only a lock reason or how to fix it */
   detail?: string | null;
   /** deadline (epoch ms) shown as a timer chip at the end of the line */
@@ -60,6 +61,8 @@ export type FramePlayers = {
   turnBased?: boolean;
   /** turn order in play direction, for the turn window and the "+n" sheet */
   order?: string[];
+  /** a game without turns (co-op): seats are not numbered "1번째 …" */
+  unordered?: boolean;
   /** a step that takes a seat as input (exchange target …) */
   select?: {
     candidates: string[];
@@ -356,7 +359,10 @@ export const GameFrame = ({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [leaveOpen, setLeaveOpen] = useState(false);
+  // in the store: a question opened in the lobby / on the results is still
+  // there when the game starts under it (and the other way round)
+  const leaveOpen = useRoomStore((s) => s.leaveAsk);
+  const setLeaveOpen = useRoomStore((s) => s.setLeaveAsk);
   const [allOpen, setAllOpen] = useState(false);
   const [seatMenuId, setSeatMenuId] = useState<string | null>(null);
 
@@ -369,6 +375,9 @@ export const GameFrame = ({
   const roomWatching = isWatching(roomState, currentPlayerId);
   // `spectator` (prop) only adds the chip: that game still decides its own dock
   const watching = spectator || roomWatching;
+  // a watcher is dealt in from the next game — unless they sit out of a game
+  // that cannot seat everyone (then somebody keeps watching)
+  const joinsNext = !me?.sittingOut;
   const inSetup = (roomState.activeGame?.publicState as { phase?: unknown } | undefined)?.phase === "setup";
 
   /* who the game is waiting on, and what the host may do about it */
@@ -483,6 +492,7 @@ export const GameFrame = ({
   const spectatorChip = watching ? (
     <Chip icon="eye" className="gf-spectating">
       {t("frame.spectating")}
+      {roomWatching && joinsNext ? ` · ${t("frame.spectating.next")}` : null}
     </Chip>
   ) : null;
 
@@ -516,6 +526,7 @@ export const GameFrame = ({
       variant={v}
       band={band}
       order={players?.order}
+      unordered={players?.unordered}
       press={press}
       onMore={() => setAllOpen(true)}
     />
@@ -689,7 +700,7 @@ export const GameFrame = ({
             const pickable = select ? select.candidates.includes(seat.id) : false;
             const nextUp = turnIndex >= 0 && i === (turnIndex + 1) % sheetSeats.length && sheetSeats.length > 1;
             const sub = [
-              fmt(t("frame.seat.nth"), { n: i + 1 }),
+              players?.unordered ? null : fmt(t("frame.seat.nth"), { n: i + 1 }),
               seat.state === "turn" ? t("frame.seat.turn") : nextUp ? t("frame.seat.next") : null,
               seat.host ? t("role.host") : seat.tempHost ? t("role.temp") : null,
             ]

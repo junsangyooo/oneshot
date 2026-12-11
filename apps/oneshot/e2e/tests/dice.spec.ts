@@ -166,7 +166,7 @@ test("three players play a full 2-round dice game to the results screen", async 
   for (const context of contexts) await context.close();
 });
 
-test("host end vote from round 2 cancels the game back to the lobby", async ({ browser }) => {
+test("host end vote from round 2 ends on the results (scores so far), and 한 판 더 keeps the rounds", async ({ browser }) => {
   const { contexts, pages } = await openThreeSeats(browser);
   const [host, guest1, guest2] = pages as [Page, Page, Page];
 
@@ -181,7 +181,7 @@ test("host end vote from round 2 cancels the game back to the lobby", async ({ b
 
   // proposer auto-voted yes: the band shows the tally against CONNECTED seats
   // and "voted" instead of buttons; guests get agree/reject
-  await expect(host.locator(".gf-vote__tally")).toHaveText("끝낼까요? 찬성 1 / 접속 3 · 과반 2", { timeout: 10_000 });
+  await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/3 · 과반 2", { timeout: 10_000 });
   await expect(host.locator(".gf-vote__voted")).toBeVisible();
   await expect(guest2.getByRole("button", { name: "찬성", exact: true })).toBeVisible({ timeout: 10_000 });
 
@@ -197,10 +197,23 @@ test("host end vote from round 2 cancels the game back to the lobby", async ({ b
 
   await guest1.getByRole("button", { name: "찬성", exact: true }).click();
 
-  // 2/3 majority — everyone lands back in the lobby with the team kept
+  // 2/3 majority — round 1 was scored, so nobody is dropped silently into the
+  // lobby: everyone sees the standings so far, labelled as a vote ending
   for (const page of pages) {
-    await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator(".results-summary")).toHaveText("투표로 종료");
+    await expect(page.locator(".results-rows .result-row")).toHaveCount(3);
   }
+
+  // 한 판 더: the setup opens with the rounds the host chose (3), not the default,
+  // and a double tap on [시작] starts once with no error toast
+  await host.locator(".results-replay").click();
+  await expect(statusTitle(host)).toHaveText("게임 설정", { timeout: 10_000 });
+  await expect(host.locator(".scr--dice .ui-stepper__value")).toHaveText("3");
+  await host.locator(".scr--dice .gf-dock").getByRole("button", { name: "시작", exact: true }).dblclick();
+  await expect(rollButton(host)).toBeVisible({ timeout: 10_000 });
+  await host.waitForTimeout(600);
+  await expect(host.locator(".ui-toast")).toHaveCount(0);
   for (const context of contexts) await context.close();
 });
 

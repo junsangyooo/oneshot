@@ -34,6 +34,9 @@ type MissionCandidate = {
   slots: number;
 };
 
+const missionKey = (candidate: MissionCandidate): string =>
+  candidate.missionId !== undefined ? `id:${candidate.missionId}` : `raw:${candidate.missionRaw ?? ""}`;
+
 const RANDOM_MODES: ReadonlySet<KingGameMode> = new Set(["mild", "spicy", "custom"]);
 
 export class KingGameModule
@@ -46,6 +49,8 @@ export class KingGameModule
   private randomizer = new Randomizer("kinggame");
   private mode: KingGameMode | null = null;
   private customCandidates: MissionCandidate[] = [];
+  private dealtMissions = new Set<string>();
+  private lastMissionKey: string | null = null;
   private phase: KingGamePublicState["phase"] = "setup";
   private round = 0;
   private assignments = new Map<string, Assignment>();
@@ -63,6 +68,8 @@ export class KingGameModule
     this.randomizer = new Randomizer(input.randomSeed);
     this.mode = null;
     this.customCandidates = [];
+    this.dealtMissions.clear();
+    this.lastMissionKey = null;
     this.phase = "setup";
     this.round = 0;
     this.assignments.clear();
@@ -211,7 +218,7 @@ export class KingGameModule
 
   private configure(isHost: boolean, payload: unknown): ActionResult {
     if (this.phase !== "setup") {
-      return { ok: false, code: "INVALID_ACTION", message: "이미 설정된 게임" };
+      return { ok: false, code: "STALE_ACTION", message: "이미 설정된 게임" };
     }
     if (!isHost) {
       return { ok: false, code: "HOST_ONLY", message: "방장만 모드 선택 가능" };
@@ -351,7 +358,18 @@ export class KingGameModule
     if (pool.length === 0) {
       return this.fallbackMission();
     }
-    const picked = this.randomizer.pick(pool);
+    // Shuffle-bag: a mission does not come back until every other one that fits
+    // the table has been dealt (a uniform pick repeated the same mission within
+    // a few turns). When the bag runs dry it refills, minus the one just played.
+    let fresh = pool.filter((candidate) => !this.dealtMissions.has(missionKey(candidate)));
+    if (fresh.length === 0) {
+      const last = this.lastMissionKey;
+      this.dealtMissions.clear();
+      fresh = pool.length > 1 ? pool.filter((candidate) => missionKey(candidate) !== last) : pool;
+    }
+    const picked = this.randomizer.pick(fresh);
+    this.lastMissionKey = missionKey(picked);
+    this.dealtMissions.add(this.lastMissionKey);
     return { missionId: picked.missionId, missionRaw: picked.missionRaw, slots: picked.slots };
   }
 

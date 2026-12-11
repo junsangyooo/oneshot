@@ -42,8 +42,12 @@
 .gf .hk-turnrow { display: grid; gap: var(--space-snug); padding-bottom: var(--space-control); border-bottom: var(--border-width) solid var(--border-default); }
 .gf .hk-turnrow__label { display: grid; font-weight: var(--type-body-strong-style); }
 .gf .hk-turnrow small { color: var(--text-muted); font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
-.gf .hk-turnrow .ui-seg { width: 100%; }
-.gf .hk-turnrow .ui-seg__opt { flex: 1 1 0; min-width: 0; padding-inline: var(--space-hairline); }
+/* options never go under 44px: they wrap to a second row when the row is narrow
+   (landscape phone beside a two-column rail). The last one is a word
+   ("무제한" / "No limit") and takes two tracks so it stays on one line. */
+.gf .hk-turnrow .ui-seg { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(var(--size-touch), 1fr)); }
+.gf .hk-turnrow .ui-seg__opt { min-width: 0; padding-inline: var(--space-hairline); }
+.gf .hk-turnrow .ui-seg__opt:last-child { grid-column: span 2; white-space: nowrap; }
 
 /* ---------- UPSTAGE ---------- */
 .scr--upstage {

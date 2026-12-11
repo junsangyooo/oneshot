@@ -110,14 +110,14 @@ describe("hub copy helpers", () => {
     expect(topicParticle("라이어")).toBe("는");
     expect(topicParticle("타일")).toBe("은");
     expect(topicParticle("왕게임")).toBe("은");
-    expect(topicParticle("LIAR")).toBe("");
+    expect(topicParticle("LIAR")).toBe("는");
   });
   it("labels player ranges and explains why a game does not fit", () => {
     expect(playersLabel("ko", { minPlayers: 3, maxPlayers: null })).toBe("3명~");
     expect(playersLabel("ko", { minPlayers: 2, maxPlayers: 8 })).toBe("2~8명");
     expect(playersLabel("en", { minPlayers: 2, maxPlayers: 2 })).toBe("2");
     expect(fitReason("ko", { minPlayers: 3, maxPlayers: null }, 2)).toBe("3명부터 · 1명 더");
-    expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 11)).toBe("8명까지 · 3명 많아요");
+    expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 11)).toBe("8명까지 · 3명 초과");
     expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 8)).toBeNull();
   });
   it("ships three how-to lines (ko and en) and full rules for every game with art", () => {

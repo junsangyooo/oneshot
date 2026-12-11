@@ -198,7 +198,7 @@ test("renju: black's forbidden point is marked, says why, and cannot be confirme
   await expect(statusTitle(black)).toHaveText(/내 차례/);
 
   await pt(black, 9, 7).click();
-  await expect(statusTitle(black)).toHaveText("쌍삼 금수 · 다른 자리");
+  await expect(statusTitle(black)).toHaveText("삼삼 금수 · 다른 자리");
   if (!(await isDirect(black))) {
     await expect(black.locator(".go-place")).toBeDisabled();
     await black.locator(".go-place").click({ force: true });
@@ -218,9 +218,11 @@ test("three in the room: one watches and cannot place; takeback and draw are chi
   const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const host = pages[0]!;
   await pickGame(host, "오목");
-  await expect(host.locator(".lobby-start")).toBeDisabled();
-  await host.locator('.du-member[data-member="민수"]').click();
-  await expect(host.locator(".du-lobby__seats")).toHaveText("2명이 두고 나머지는 관전");
+  // three in the room: the game is listed as playable and the start is not locked —
+  // the host and the first to join play, the third watches
+  await expect(host.locator(".du-lobby__seats")).toHaveText("2명 대국 · 1명 관전");
+  await expect(host.locator('.du-member[data-member="민수"]')).toHaveAttribute("aria-pressed", "false");
+  await expect(host.locator(".lobby-start")).toBeEnabled();
   // the host takes black, freestyle rule
   await setOption(host, "자유");
   await setOption(host, "호스트");
@@ -259,6 +261,8 @@ test("three in the room: one watches and cannot place; takeback and draw are chi
   await black.locator('.du-offer[data-offer="draw"] .du-offer__no').click();
   await expect(black.locator(".du-offer")).toHaveCount(0);
   await expect(white.locator(".du-offer")).toHaveCount(0);
+  // the one who asked is told it was declined (the chip does not just vanish)
+  await expect(white.locator(".ui-toast")).toHaveText("무승부 · 거절됨");
   await request(black, "draw");
   await white.locator('.du-offer[data-offer="draw"] .du-offer__yes').click();
   for (const page of pages) {

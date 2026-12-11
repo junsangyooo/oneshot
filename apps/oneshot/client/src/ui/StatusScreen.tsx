@@ -8,7 +8,8 @@ export type StatusAction = { label: string; primary?: boolean; onClick: () => vo
 export type StatusTone = "info" | "error" | "warning";
 
 type StatusScreenProps = {
-  /** small machine code under the card, e.g. ROOM_NOT_FOUND */
+  /** machine code, e.g. ROOM_NOT_FOUND — kept on the page root (`data-code`) for
+   * support and tests, never shown: raw English caps mean nothing to a player */
   code?: string;
   tone: StatusTone;
   icon: IconName;
@@ -19,12 +20,12 @@ type StatusScreenProps = {
 };
 
 /* Shared full-screen status surface (SCR-STATE): icon, title, one-line reason
-   and the primary action; the error code sits small underneath. */
+   and the primary action. */
 export const StatusScreen = ({ code, tone, icon, title, message, spinner, actions = [] }: StatusScreenProps) => {
   const t = useT();
   const [settingsOpen, setSettingsOpen] = useState(false);
   return (
-    <main className="scr scr--state">
+    <main className="scr scr--state" data-code={code}>
       <TopBar
         brand
         title="OneShot"
@@ -36,7 +37,7 @@ export const StatusScreen = ({ code, tone, icon, title, message, spinner, action
             <Icon name={icon} className={spinner ? "ui-spin" : undefined} />
           </span>
           <h1 className="state-title">{title}</h1>
-          <p className="state-msg">{message}</p>
+          {message ? <p className="state-msg">{message}</p> : null}
           {actions.length > 0 ? (
             <div className="state-actions">
               {actions.map((a) => (
@@ -47,7 +48,6 @@ export const StatusScreen = ({ code, tone, icon, title, message, spinner, action
             </div>
           ) : null}
         </section>
-        {code ? <p className="state-code">{code}</p> : null}
       </div>
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </main>

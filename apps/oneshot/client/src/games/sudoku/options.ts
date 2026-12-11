@@ -11,7 +11,7 @@ export const SUDOKU_MISTAKE_CHOICES = [3, 5, 0] as const;
 
 const STORAGE_KEY = "oneshot.sudoku.options";
 
-const sanitizeSudokuOptions = (raw: unknown): SudokuOptions => {
+export const sanitizeSudokuOptions = (raw: unknown): SudokuOptions => {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   return {
     difficulty: SUDOKU_DIFFICULTIES.includes(r.difficulty as SudokuDifficulty)

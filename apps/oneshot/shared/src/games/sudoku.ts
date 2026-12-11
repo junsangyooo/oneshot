@@ -10,6 +10,8 @@
 // (index = row * 9 + col, rows/cols 0-based). Digits are 1..9, 0 = empty.
 // Pencil notes are a 9-bit mask per cell (bit d-1 set = digit d noted).
 
+import type { EndVoteTally } from "../schema/domain";
+
 export const SUDOKU_SIZE = 9;
 export const SUDOKU_CELLS = 81;
 
@@ -79,8 +81,16 @@ export type SudokuPublicState = {
   lastMistake: SudokuCellEvent | null; // the wrong cell/value, visible to everyone
   lastPlacement: (SudokuCellEvent & { hint: boolean }) | null;
   /** The full solution — null while phase === "play"; revealed once the game ended. */
-  solution: number[] | null;
+  solution: number[] | null;  /** Open "stop here" vote (a long puzzle nobody wants to finish). Passing it
+   * ends the game as not completed, with the solution revealed. */
+  endVote?: SudokuEndVote | null;
+  endVoteCooldownUntil?: number | null; // epoch ms; re-propose blocked until then
+  /** true when the game ended by that vote (phase is then "lost") */
+  stopped?: boolean;
 };
+
+export type SudokuEndVote = { proposedBy: string; votes: Record<string, boolean> } & EndVoteTally;
+export type SudokuVoteEndPayload = { agree: boolean };
 
 export type SudokuActionFeedbackKind =
   | "placed" // correct — the cell is now filled
@@ -100,6 +110,8 @@ export const SUDOKU_ACTIONS = {
   note: "sudoku:note", // { row, col, value, on? } — on omitted = toggle
   clearNotes: "sudoku:clearNotes", // { row, col }
   hint: "sudoku:hint", // { row?, col? } — omitted = server picks an empty cell
+  proposeEnd: "sudoku:proposeEnd", // anyone: open the vote to stop (cooldown after a reject)
+  voteEnd: "sudoku:voteEnd", // { agree }
 } as const;
 
 export type SudokuPlacePayload = { row: number; col: number; value: number };

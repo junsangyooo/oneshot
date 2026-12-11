@@ -6,7 +6,7 @@ import { closeAll, createRoom, joinRoom, openRoomMenu, openSeats } from "./helpe
 
    QA #11: after a kick / a closed room the URL stayed on /r/CODE, so "홈으로"
    landed on that room's join page (a kicked guest was one tap from walking
-   back in; a closed room answered "방을 찾을 수 없어요").
+   back in; a closed room answered "없는 방").
    QA #12: browser Back in the lobby or on the results left the site without
    asking, and everyone else saw a dropped seat. */
 
@@ -19,7 +19,7 @@ test("kicked: the address leaves the room and 홈으로 really goes home", async
   await host.getByRole("button", { name: "민수 내보내기" }).click();
   await host.getByRole("button", { name: "내보내기", exact: true }).click();
 
-  await expect(guest.getByText("방에서 나왔어요")).toBeVisible({ timeout: 10_000 });
+  await expect(guest.getByText("방에서 내보내짐")).toBeVisible({ timeout: 10_000 });
   await expect.poll(() => pathOf(guest)).toBe("/");
 
   await guest.getByRole("button", { name: "홈으로" }).click();
@@ -45,14 +45,14 @@ test("room closed: everyone's address leaves the room and 홈으로 shows home, 
   await host.locator('.menu-item[data-item="close"]').click();
   await host.getByRole("button", { name: "방 닫기", exact: true }).click();
 
-  await expect(guest.getByRole("heading", { name: "방이 닫혔어요" })).toBeVisible({ timeout: 10_000 });
+  await expect(guest.getByRole("heading", { name: "닫힌 방" })).toBeVisible({ timeout: 10_000 });
   await expect.poll(() => pathOf(guest)).toBe("/");
   await expect.poll(() => pathOf(host)).toBe("/");
 
   await guest.getByRole("button", { name: "홈으로" }).click();
   await expect(guest.locator(".scr--home")).toBeVisible();
   expect(pathOf(guest)).toBe("/");
-  await expect(guest.getByText("방을 찾을 수 없어요")).toHaveCount(0);
+  await expect(guest.getByText("없는 방")).toHaveCount(0);
 
   await closeAll(contexts);
 });

@@ -81,11 +81,18 @@ export const SecretCard = ({
       type="button"
       className={cx("sc-card", shown ? "is-open" : "is-covered", pinned && "is-pinned")}
       aria-pressed={shown}
-      aria-label={shown ? undefined : t("secret.show")}
       title={pinned ? undefined : shown ? t("secret.hide") : t("secret.show")}
       onClick={toggle}
     >
-      {shown ? <span className="sc-card__value">{value}</span> : <CardBack />}
+      {shown ? (
+        <span className="sc-card__value">{value}</span>
+      ) : (
+        // the caption is the only thing telling a first-timer the card opens
+        <span className="sc-card__cover">
+          <CardBack />
+          <span className="sc-card__hint">{t("secret.show")}</span>
+        </span>
+      )}
       {open && !pinned ? (
         <span className="sc-card__ring" aria-hidden="true">
           <svg viewBox="0 0 40 40">
@@ -120,10 +127,3 @@ export const NoCard = ({ children }: { children: string }) => (
     <span className="sc-card__note">{children}</span>
   </div>
 );
-
-/** Korean subject particle (이/가) for a name; "" for names that do not end in Hangul. */
-export const subjectParticle = (word: string): string => {
-  const code = word.charCodeAt(word.length - 1);
-  if (Number.isNaN(code) || code < 0xac00 || code > 0xd7a3) return "";
-  return (code - 0xac00) % 28 === 0 ? "가" : "이";
-};

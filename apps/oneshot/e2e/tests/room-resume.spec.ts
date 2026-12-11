@@ -33,7 +33,7 @@ test("resume on another device: same seat, and the old device lands on the taken
   // resume is the primary action; joining fresh is the secondary one and says what it means
   await expect(newDevice.locator(".join-resume__go")).toHaveText("이어하기");
   await expect(newDevice.locator(".join-go")).toHaveText("새로 참여");
-  await expect(newDevice.locator(".join-hint")).toHaveText("새로 들어오면 민수2로 앉아요");
+  await expect(newDevice.locator(".join-hint")).toHaveText("새로 참여하면 이름은 민수2");
   // keyboard path: Enter = resume (the primary), not a fresh "민수2"
   await nicknameInput(newDevice).press("Enter");
 
@@ -43,13 +43,15 @@ test("resume on another device: same seat, and the old device lands on the taken
   await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
   await expect(host.locator(".seat-grid .ui-seat.is-off")).toHaveCount(0);
   await expect(host.locator(".seat-grid")).not.toContainText("민수2");
-  await expect(toast(host)).toContainText("다른 기기에서 이어해요");
+  await expect(toast(host)).toContainText("다른 기기에서 접속");
   await expect(newDevice.locator(".ui-seat.is-me")).toContainText("민수");
 
   // the old device comes back with its old token: it is told, not let in
   await oldDevice.goto(`/r/${code}`);
-  await expect(oldDevice.getByRole("heading", { name: "다른 기기에서 이어하고 있어요" })).toBeVisible({ timeout: 10_000 });
-  await expect(oldDevice.locator(".state-code")).toHaveText("SEAT_TAKEN_OVER");
+  await expect(oldDevice.getByRole("heading", { name: "다른 기기에서 이어하는 중" })).toBeVisible({ timeout: 10_000 });
+  // the machine code stays off the screen (page root attribute only)
+  await expect(oldDevice.locator(".scr--state")).toHaveAttribute("data-code", "SEAT_TAKEN_OVER");
+  await expect(oldDevice.locator(".state-code")).toHaveCount(0);
   await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
   // its token is void: a reload offers a normal join, never the seat
   await oldDevice.getByRole("button", { name: "홈으로" }).click();
@@ -140,7 +142,7 @@ test("host skips a dropped player once the 10s grace has passed", async ({ brows
   await expect(host.locator(".gf-skip")).toBeVisible({ timeout: 15_000 });
   await host.locator(".gf-skip").click();
   await expect(host.locator(".gf-status__title")).not.toHaveText(`${name} 끊김`, { timeout: 10_000 });
-  await expect(toast(bystander)).toContainText("건너뛰었어요");
+  await expect(toast(bystander)).toContainText("건너뜀");
 
   await closeAll(contexts);
 });
@@ -166,7 +168,7 @@ test("host nudges an idle player after 60s: only that player is buzzed", async (
   await expect(host.locator(".gf-nudge")).toBeVisible({ timeout: 75_000 });
   await expect(host.locator(".gf-status__title")).toHaveText("민수 응답 없음");
   await host.locator(".gf-nudge").click();
-  await expect(toast(guest)).toHaveText("내 차례예요 · 방장이 기다려요", { timeout: 10_000 });
+  await expect(toast(guest)).toHaveText("내 차례 · 방장이 기다리는 중", { timeout: 10_000 });
   await expect(toast(host)).toHaveCount(0);
   // still the guest's turn — a nudge moves nothing
   await expect(guest.locator(".ao-play, .ao-draw").first()).toBeVisible();

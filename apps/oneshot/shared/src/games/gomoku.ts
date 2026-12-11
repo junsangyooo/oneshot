@@ -103,6 +103,9 @@ export type GomokuPublicState = {
   /** Pending offers — at most one of each. */
   takebackRequest: { from: GomokuColor } | null;
   drawOffer: { from: GomokuColor } | null;
+  /** Sides that already asked at this position (one request per move): the
+   * button is locked for them until another stone is placed. */
+  asked?: { takeback: GomokuColor[]; draw: GomokuColor[] };
   /** Epoch ms since each side has been disconnected (null = connected). */
   disconnectedSince: Record<GomokuColor, number | null>;
   claimAfterMs: number;

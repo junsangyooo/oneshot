@@ -87,7 +87,7 @@ const isJoker = (t: Tile): t is { id: string; kind: "joker" } => t.kind === "jok
 
 // Try to classify `tiles` as a valid group or run, inferring what number each
 // joker represents. Deterministic: group is tried first, then run; within a run
-// the smallest valid window is chosen.
+// the highest valid window is chosen (a joker on an open end reads high).
 export const classifyMeld = (tiles: Tile[]): MeldClass => {
   if (tiles.length < RUMMIKUB_MIN_MELD || tiles.length > 13) return { valid: false };
   const jokers = tiles.filter(isJoker);
@@ -121,8 +121,12 @@ export const classifyMeld = (tiles: Tile[]): MeldClass => {
       const minReal = Math.min(...nums);
       const maxReal = Math.max(...nums);
       if (maxReal - minReal > L - 1) return { valid: false }; // can't fit in window
-      // Find the smallest window start s in [1, 13-L+1] containing every real.
-      for (let s = 1; s <= RUMMIKUB_MAX_NUM - L + 1; s += 1) {
+      // Find the HIGHEST window start s in [1, 13-L+1] containing every real:
+      // a joker on an open end counts as the high neighbour (9-10-joker = 30,
+      // not 8-9-10 = 27). The low window used to refuse a legitimate 30-point
+      // first meld, and no placement could change it. Extending the run later
+      // re-infers the joker, so the high reading never costs the player a move.
+      for (let s = RUMMIKUB_MAX_NUM - L + 1; s >= 1; s -= 1) {
         const end = s + L - 1;
         if (minReal < s || maxReal > end) continue;
         const occupied = new Set(nums);

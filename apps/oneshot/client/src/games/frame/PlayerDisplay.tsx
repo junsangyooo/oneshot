@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { fmt, useT } from "../../i18n";
-import { Avatar, Chip, Icon } from "../../ui/kit";
+import { Avatar, Chip, Icon, NickText } from "../../ui/kit";
 import type { AvatarSize } from "../../ui/kit";
 import { compactSeats, turnWindow } from "./layout";
 import type { FrameSeat, PlayerVariant, SizeBand } from "./layout";
@@ -98,7 +98,7 @@ export const Seat = ({
   const name = (
     <span className="gf-seat__name">
       {seat.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-      <span className="gf-seat__nick">{seat.nickname}</span>
+      <NickText className="gf-seat__nick" name={seat.nickname} />
     </span>
   );
   const body: ReactNode =
@@ -189,12 +189,15 @@ export const PlayerDisplay = ({
   variant,
   band,
   order,
+  unordered,
   press,
   onMore,
 }: {
   seats: FrameSeat[];
   variant: PlayerVariant;
   band: SizeBand;
+  /** no turns (co-op): the rail does not number the seats */
+  unordered?: boolean;
   /** turn order in play direction (defaults to seat order); used by the turn window */
   order?: string[];
   press?: SeatPress;
@@ -261,7 +264,7 @@ export const PlayerDisplay = ({
               seat={seat}
               shape="row"
               size="sm"
-              sub={fmt(t("frame.seat.nth"), { n: i + 1 })}
+              sub={unordered ? undefined : fmt(t("frame.seat.nth"), { n: i + 1 })}
               {...pressProps(seat)}
             />
           ),

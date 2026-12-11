@@ -154,7 +154,7 @@ test.describe("업스테이지", () => {
     }
     await expect(leader.locator(".up-pass")).toBeDisabled();
     await expect(leader.locator(".up-play")).toBeDisabled();
-    await expect(leader.locator(".gf-status__detail")).toHaveText("리드는 패스할 수 없어요");
+    await expect(leader.locator(".gf-status__detail")).toHaveText("리드는 패스 불가");
 
     // the leader dumps their WEAKEST number (stacks sort strongest-first), so the
     // next seat can surely beat it and the pass below is a real choice.
@@ -198,7 +198,7 @@ test.describe("업스테이지", () => {
     if ((await dimmed.count()) > 0) {
       await dimmed.first().click({ force: true });
       await expect(dimmed.first()).toHaveAttribute("data-picked", "0");
-      await expect(first.locator(".gf-status__detail")).toContainText("낮아야 해요");
+      await expect(first.locator(".gf-status__detail")).toContainText("낮은 숫자만");
     }
     await first.locator(".up-pass").click();
     // a pass is server state: the leader's display marks that seat
@@ -286,7 +286,7 @@ test.describe("업스테이지", () => {
       await expect(page.locator(".gf-vote")).toBeVisible({ timeout: 10_000 });
     }
     await expect(host.locator(".gf-vote__voted")).toBeVisible();
-    await expect(host.locator(".gf-vote__tally")).toHaveText("끝낼까요? 찬성 1 / 접속 3 · 과반 2");
+    await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/3 · 과반 2");
 
     // both guests reject -> the vote fails, the chip leaves every seat
     await guest1.locator(".gf-vote__no").click();

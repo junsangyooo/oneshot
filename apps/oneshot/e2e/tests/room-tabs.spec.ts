@@ -12,7 +12,7 @@ import { closeAll, openRoomMenu, openSeats } from "./helpers/room";
    "여기서 이어하기" to take it back on purpose. Other players never see the
    seat stuck as dropped. */
 
-const takenOver = (page: Page) => page.getByRole("heading", { name: "다른 기기에서 이어하고 있어요" });
+const takenOver = (page: Page) => page.getByRole("heading", { name: "다른 기기에서 이어하는 중" });
 const pathOf = (page: Page) => new URL(page.url()).pathname;
 
 test("a second tab takes the seat; the first tab says so and does not fight for it", async ({ browser }) => {

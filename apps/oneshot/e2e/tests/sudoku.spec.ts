@@ -315,8 +315,9 @@ test.describe("sudoku", () => {
     const { contexts, pages } = await openSeats(browser, 2);
     const [host, guest] = pages as [Page, Page];
 
-    // only the host gets the options card
-    await expect(guest.locator(".su-lobby")).toHaveCount(0);
+    // the guest reads the options card but cannot change it
+    await expect(guest.locator(".su-lobby")).toBeVisible();
+    await expect(guest.locator(".su-lobby__edit")).toHaveCount(0);
     await host.locator(".su-lobby__edit").click();
     const sheet = host.locator(".su-setup");
     await sheet.getByRole("radio", { name: "쉬움" }).click();
@@ -324,6 +325,8 @@ test.describe("sudoku", () => {
     await sheet.getByRole("button", { name: "줄이기" }).click();
     await sheet.locator(".ui-sheet__foot .ui-btn").click();
     await expect(host.locator(".su-lobby__difficulty")).toHaveText("쉬움");
+    await expect(guest.locator(".su-lobby__difficulty")).toHaveText("쉬움");
+    await expect(guest.locator(".su-lobby__chips")).toContainText(/실수.*5/);
 
     await startSudoku(pages);
     for (const page of pages) {
@@ -357,6 +360,79 @@ test.describe("sudoku", () => {
       await expect(page.locator(".result-row", { hasText: "지영" })).toContainText("1칸");
       await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText("0칸");
     }
+
+    await closeAll(contexts);
+  });
+
+  test("no accidental shared mistakes: double tap, one-shot armed digit, a cell taken by a teammate; stop vote", async ({
+    browser,
+  }) => {
+    const { contexts, pages } = await openSeats(browser, 2);
+    const [host, guest] = pages as [Page, Page];
+    await startSudoku(pages);
+    const clues = await readBoard(host);
+    const solution = solve(clues);
+    const empties = clues.map((v, i) => (v === 0 ? i : -1)).filter((i) => i >= 0);
+    const armedKeys = (page: Page) => page.locator('.scr--sudoku .su-key[aria-pressed="true"]');
+
+    // ---- a double tap keeps the cell selected, so the digit goes into it ----
+    const a = empties[0]!;
+    await cell(host, a).dblclick();
+    await expect(cell(host, a)).toHaveClass(/is-sel/);
+    await key(host, solution[a]!).click();
+    await expect(cell(host, a)).toHaveAttribute("data-value", String(solution[a]));
+    await expect(armedKeys(host)).toHaveCount(0);
+
+    // ---- an armed digit says so and has a way out ----
+    await host.keyboard.press("Escape");
+    const b = empties[1]!;
+    await key(host, solution[b]!).click();
+    await expect(armedKeys(host)).toHaveCount(1);
+    const disarm = host.locator(".scr--sudoku .su-disarm");
+    await expect(disarm).toHaveText(`${solution[b]} 취소`);
+    await disarm.click();
+    await expect(armedKeys(host)).toHaveCount(0);
+    await expect(host.locator(".scr--sudoku .su-disarm")).toHaveCount(0);
+
+    // ---- one shot: it goes into ONE cell, the next tap only selects ----
+    await key(host, solution[b]!).click();
+    await cell(host, b).click();
+    await expect(cell(host, b)).toHaveAttribute("data-value", String(solution[b]));
+    await expect(armedKeys(host)).toHaveCount(0);
+    const c = empties[2]!;
+    await cell(host, c).click();
+    await expect(cell(host, c)).toHaveClass(/is-sel/);
+    await expect(cell(host, c)).not.toHaveAttribute("data-value", /.+/);
+    await expect(statusTitle(host)).toHaveText("실수 0/3");
+
+    // ---- a teammate fills the cell I am on: my next digit is swallowed, nothing is armed ----
+    await cell(guest, c).click();
+    await key(host, solution[c]!).click();
+    await expect(cell(guest, c)).toHaveAttribute("data-value", String(solution[c]));
+    await expect(guest.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(0);
+    const other = [1, 2, 3, 4, 5, 6, 7, 8, 9].find((d) => d !== solution[c])!;
+    await key(guest, other).click();
+    await expect(armedKeys(guest)).toHaveCount(0);
+    await expect(statusTitle(guest)).toHaveText("실수 0/3");
+
+    // ---- a puzzle nobody wants to finish: anyone calls the vote, the board stays usable ----
+    await host.getByRole("button", { name: "메뉴", exact: true }).click();
+    await host.locator('[role="menuitem"][data-item="endVote"]').click();
+    await expect(guest.locator(".gf-vote")).toBeVisible();
+    const d = empties[3]!;
+    await cell(guest, d).click();
+    await expect(cell(guest, d)).toHaveClass(/is-sel/);
+    await guest.locator(".gf-vote__yes").click();
+    for (const page of pages) {
+      await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator(".results-headline")).toHaveText("중단");
+    }
+
+    // ---- "한 판 더": straight into a new board, without an error toast ----
+    await host.locator(".results-replay").click();
+    for (const page of pages) await expect(page.locator(".scr--sudoku .su-board")).toBeVisible({ timeout: 10_000 });
+    await host.waitForTimeout(600);
+    await expect(host.locator(".ui-toast")).toHaveCount(0);
 
     await closeAll(contexts);
   });

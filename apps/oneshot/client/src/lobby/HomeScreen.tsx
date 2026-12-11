@@ -10,7 +10,9 @@ import { useTheme } from "../theme";
 import { GAME_ORDER } from "../design/games";
 import { Button, CodeField, GameCard, IconButton, TextField, TopBar } from "../ui/kit";
 import { SettingsModal } from "../ui/SettingsSheet";
+import { useLatest } from "../ui/useLatest";
 import { GameDetailSheet } from "../room/GameDetailSheet";
+import { parseRoomCode } from "./roomCode";
 import { gameMetaLine, gameStyle, isAdultGame, listedGames, titleOf } from "../room/gameInfo";
 
 /* The home preview shows the games in GAME_ORDER that the catalog marks
@@ -42,13 +44,18 @@ export const HomeScreen = () => {
   const nickRef = useRef<HTMLInputElement | null>(null);
   const codeRef = useRef<HTMLInputElement | null>(null);
 
+  const codeNow = useLatest(code);
   const busy = checking || connectionState === "connecting";
   const hasCode = code.length > 0;
   const profile = useMemo(() => ({ avatarKey: identity.avatarId, themeId: theme }), [identity.avatarId, theme]);
 
   const onCode = (raw: string) => {
-    setCode(raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, CODE_LENGTH));
+    // a pasted invite link, "#CODE" or a code with spaces all mean that room
+    const parsed = parseRoomCode(raw, CODE_LENGTH);
+    setCode(parsed.code);
     setCodeError(null);
+    // a whole link is as clear as pressing Join (the nickname still has to be there)
+    if (parsed.fromLink && parsed.code !== code && nickname.trim().length > 0) void doJoin(parsed.code);
   };
 
   /* the trimmed nickname, or null after flagging the field */
@@ -63,17 +70,23 @@ export const HomeScreen = () => {
     return name;
   };
 
-  const doCreate = async () => {
+  /* `gameId`: the game opened on this page is the room's first pick */
+  const doCreate = async (gameId?: GameCatalogItem["id"]) => {
     if (busy) return;
     const name = validNickname();
     if (!name) return;
     setPending("create");
     await createRoom(name, profile);
     setPending(null);
+    const store = useRoomStore.getState();
+    if (gameId && store.roomState && store.roomState.selectedGameId !== gameId) {
+      store.send({ type: "room:selectGame", gameId });
+    }
   };
 
-  const doJoin = async () => {
+  const doJoin = async (typed?: string) => {
     if (busy) return;
+    const code = typed ?? codeNow.current;
     if (code.length < CODE_LENGTH) {
       setCodeError(fmt(t("home.err.codeShort"), { n: CODE_LENGTH }));
       codeRef.current?.focus();
@@ -141,7 +154,7 @@ export const HomeScreen = () => {
               size="lg"
               block
               loading={pending === "create"}
-              disabled={busy || nickname.trim().length === 0}
+              disabled={busy}
               onClick={() => void doCreate()}
             >
               {t("home.create")}
@@ -165,7 +178,7 @@ export const HomeScreen = () => {
               size="md"
               block
               loading={pending === "join"}
-              disabled={busy || !hasCode}
+              disabled={busy}
               onClick={() => void doJoin()}
             >
               {t("home.join")}
@@ -191,7 +204,28 @@ export const HomeScreen = () => {
         </section>
       </div>
 
-      <GameDetailSheet game={detail} onClose={() => setDetail(null)} />
+      <GameDetailSheet
+        game={detail}
+        onClose={() => setDetail(null)}
+        foot={
+          <Button
+            kind="primary"
+            size="lg"
+            block
+            className="home-create-with"
+            loading={pending === "create"}
+            disabled={busy}
+            onClick={() => {
+              const game = detail;
+              // the nickname error shows on the form under the sheet
+              if (nickname.trim().length === 0) setDetail(null);
+              void doCreate(game?.id);
+            }}
+          >
+            {t("home.createWith")}
+          </Button>
+        }
+      />
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

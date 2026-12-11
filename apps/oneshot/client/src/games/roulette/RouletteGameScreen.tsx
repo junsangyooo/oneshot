@@ -8,7 +8,7 @@ import { useLatest } from "../../ui/useLatest";
 import { GameFrame, useFrame } from "../frame";
 import type { FrameStatus, SizeBand } from "../frame";
 import type { GameScreenProps } from "../registry";
-import { shortName, sliceColors, sliceLabelMode } from "./slices";
+import { fitLabel, shortName, sliceColors, sliceLabelMode, sliceLabelRoom } from "./slices";
 import type { SliceLabelMode } from "./slices";
 
 const REDUCED_MOTION =
@@ -41,6 +41,23 @@ const sideListColumns = (band: SizeBand, count: number, landscapeTablet: boolean
   if (band === "wide" || landscapeTablet) return count <= 12 ? 1 : count <= 24 ? 2 : 0;
   return 0;
 };
+/* A portrait phone / tablet has no room beside the wheel, but it has room under
+   it: the same numbered list goes there (a slice label may be shortened, the
+   list never is). Past these counts it would squeeze the wheel — the sheet takes over. */
+const belowListColumns = (band: SizeBand, count: number, landscapeTablet: boolean): number => {
+  if (count <= 1 || landscapeTablet) return 0;
+  if (band === "phone") return count <= 12 ? 2 : 0;
+  if (band === "tablet") return count <= 12 ? 3 : count <= 24 ? 4 : 0;
+  return 0;
+};
+
+/* "나 · 지은" when it fits; otherwise the name alone, cut to the slice (my slice
+   keeps its outline, so "나" is the part that can go). */
+const meLabel = (entry: { name: string; me: boolean }, room: number, template: string): string => {
+  if (!entry.me) return fitLabel(entry.name, room);
+  const full = fmt(template, { name: entry.name });
+  return fitLabel(full, room) === full ? full : fitLabel(entry.name, room);
+};
 
 type Entry = { slot: RouletteSlot; index: number; name: string; avatarKey: string | undefined; me: boolean };
 
@@ -49,11 +66,14 @@ const SliceList = ({
   winnerId,
   columns,
   dense,
+  numbered,
 }: {
   entries: Entry[];
   winnerId: string | null;
   columns: number;
   dense: boolean;
+  /** the wheel shows slice numbers (17+): the rows carry the same "n번" */
+  numbered: boolean;
 }) => {
   const t = useT();
   return (
@@ -69,7 +89,15 @@ const SliceList = ({
             className={`rl-list__row${entry.me ? " is-me" : ""}${won ? " is-winner" : ""}`}
             data-player={entry.slot.playerId}
           >
-            <span className="rl-list__num">{won ? <Icon name="trophy" /> : entry.index + 1}</span>
+            {/* a bare 1·2·3 beside the trophy read as a ranking: the number shows
+                only when the wheel is numbered, and then as a slice name ("3번") */}
+            {won ? (
+              <span className="rl-list__num">
+                <Icon name="trophy" />
+              </span>
+            ) : numbered ? (
+              <span className="rl-list__num">{fmt(t("roulette.num"), { n: entry.index + 1 })}</span>
+            ) : null}
             <Avatar avatarKey={entry.avatarKey} size="sm" />
             {entry.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
             <span className="rl-list__name">{entry.name}</span>
@@ -98,7 +126,10 @@ const Wheel = ({
   const count = entries.length;
   const colors = sliceColors(entries.map((e) => e.avatarKey));
   const landed = winnerId != null;
-  const labelRadius = count === 1 ? 0 : mode === "number" ? 82 : mode === "short" ? 74 : 62;
+  // two halves: the label sits nearer the middle of its half, where it has the most room
+  const labelRadius = count === 1 ? 0 : mode === "number" ? 82 : mode === "short" ? 74 : count === 2 ? 52 : 62;
+  // font sizes mirror roulette.css (.rl-label): 14 alone, 10 names
+  const nameEm = sliceLabelRoom(count, labelRadius, R) / (count === 1 ? 14 : 10);
   return (
     <div className={`rl-wheel${landed ? " is-landed" : ""}`} data-slices={count} data-mode={mode}>
       <svg className="rl-wheel__svg" viewBox="-112 -112 224 224" role="img" aria-label={t("game.roulette")}>
@@ -164,9 +195,7 @@ const Wheel = ({
                 ? String(entry.index + 1)
                 : mode === "short"
                   ? shortName(entry.name)
-                  : entry.me
-                    ? fmt(t("roulette.slice.me"), { name: entry.name })
-                    : entry.name;
+                  : meLabel(entry, nameEm, t("roulette.slice.me"));
             return (
               <text
                 key={slot.playerId}
@@ -217,12 +246,13 @@ const RouletteStage = ({
   const count = entries.length;
   const mode = sliceLabelMode(count);
   const columns = sideListColumns(band, count, band === "tablet" && landscapeTablet);
+  const below = columns > 0 ? 0 : belowListColumns(band, count, band === "tablet" && landscapeTablet);
   const mine = entries.find((e) => e.me) ?? null;
   const winner = landedWinnerId ? (entries.find((e) => e.slot.playerId === landedWinnerId) ?? null) : null;
   const numbered = mode === "number";
 
   return (
-    <div className={`rl-stage${columns > 0 ? " has-side" : ""}`} data-mode={mode}>
+    <div className={`rl-stage${columns > 0 ? " has-side" : ""}${below > 0 ? " has-below" : ""}`} data-mode={mode}>
       <div className="rl-main">
         <Wheel entries={entries} rotation={rotation} spinning={spinning} winnerId={landedWinnerId} mode={mode} />
         <div className="rl-under">
@@ -241,7 +271,7 @@ const RouletteStage = ({
               {fmt(t(winner ? "roulette.mySliceWas" : "roulette.mySlice"), { n: mine.index + 1 })}
             </span>
           ) : null}
-          {mode !== "name" && columns === 0 && !winner ? (
+          {columns === 0 && below === 0 && count > 1 && !winner ? (
             <Button size="sm" icon="users" className="rl-list-open" onClick={() => setListOpen(true)}>
               {t("roulette.list")}
             </Button>
@@ -250,7 +280,11 @@ const RouletteStage = ({
       </div>
       {columns > 0 ? (
         <aside className="rl-side">
-          <SliceList entries={entries} winnerId={landedWinnerId} columns={columns} dense={band === "landscape" || count > 12} />
+          <SliceList entries={entries} winnerId={landedWinnerId} numbered={numbered} columns={columns} dense={band === "landscape" || count > 12} />
+        </aside>
+      ) : below > 0 ? (
+        <aside className="rl-below">
+          <SliceList entries={entries} winnerId={landedWinnerId} numbered={numbered} columns={Math.min(below, count)} dense />
         </aside>
       ) : null}
       <Sheet
@@ -264,7 +298,7 @@ const RouletteStage = ({
           </Button>
         }
       >
-        <SliceList entries={entries} winnerId={landedWinnerId} columns={2} dense />
+        <SliceList entries={entries} winnerId={landedWinnerId} numbered={numbered} columns={2} dense />
       </Sheet>
     </div>
   );

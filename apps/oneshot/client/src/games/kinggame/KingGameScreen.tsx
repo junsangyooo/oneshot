@@ -9,6 +9,7 @@ import type {
   MissionTemplatePart,
 } from "@oneshot/shared";
 import {
+  fixLeadingJosa,
   KING_ACTIONS,
   KING_CUSTOM_POOL_MAX,
   KING_CUSTOM_TEXT_MAX,
@@ -19,7 +20,7 @@ import {
   parseMissionTemplate,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { fmt, useLangStore, useT } from "../../i18n";
+import { fmt, lookup, useLangStore, useT } from "../../i18n";
 import type { Lang } from "../../i18n";
 import { canShare, useInviteActions } from "../../room/Invite";
 import { Avatar, Button, Chip, ConfirmDialog, IconButton, Segmented, Sheet, TextField } from "../../ui/kit";
@@ -33,11 +34,13 @@ import {
   seatsFromRoom,
   useFrame,
   useRevealHold,
+  useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameStatus } from "../frame";
 import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
-import { OpenCard, SecretCard, subjectParticle } from "../secret/SecretCard";
+import { OpenCard, SecretCard } from "../secret/SecretCard";
+import { readSetupMemory, useSetupMemory, writeSetupMemory } from "../frame/useSetupMemory";
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
@@ -48,7 +51,7 @@ const SNAP_BACK_MS = 160;
 /* on a landscape phone, from this many number cards they open in a keypad sheet */
 const PAD_SHEET_FROM_NUMBERS = 11;
 
-const numLabel = (n: number, lang: Lang): string => (lang === "ko" ? `${n}번` : `#${n}`);
+const numLabel = (n: number, lang: Lang): string => fmt(lookup(lang, "king.num") ?? "{n}", { n });
 
 /* ---------- mission text ----------
    A preset is a per-language template with {A} / {B}. A host-typed mission is
@@ -75,21 +78,29 @@ const missionView = (
     : { parts: [{ type: "text", value: raw }], trailing: true, adult: false };
 };
 
+/* In Korean the particle after a blank depends on what fills it ("1번이" / "2가"),
+   so the text right after each blank is corrected for that blank's word. `word`
+   is what the blank reads as; presets and host-typed missions both go through it. */
 const MissionText = ({
   view,
   slots,
   fill,
+  word,
   className,
 }: {
   view: MissionView;
   slots: number;
   fill: (index: number) => ReactNode;
+  word?: (index: number) => string;
   className?: string;
 }) => (
   <p className={cx("kg-mission", className)}>
-    {view.parts.map((part, i) =>
-      part.type === "text" ? <span key={`t${i}`}>{part.value}</span> : <span key={`s${i}`}>{fill(part.index)}</span>,
-    )}
+    {view.parts.map((part, i) => {
+      if (part.type === "slot") return <span key={`s${i}`}>{fill(part.index)}</span>;
+      const before = view.parts[i - 1];
+      const text = word && before?.type === "slot" ? fixLeadingJosa(word(before.index), part.value) : part.value;
+      return <span key={`t${i}`}>{text}</span>;
+    })}
     {view.trailing ? (
       <span className="kg-mission__tail">
         {Array.from({ length: slots }, (_, i) => (
@@ -110,12 +121,22 @@ type Composer = {
   pressSlot: (slot: number) => void;
 };
 
+const BLANKS_KEY = "king.blanks";
+type SavedBlanks = { key: string; values: (number | null)[] };
+const isSavedBlanks = (value: unknown): value is SavedBlanks =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as SavedBlanks).key === "string" &&
+  Array.isArray((value as SavedBlanks).values) &&
+  (value as SavedBlanks).values.every((n) => n === null || (typeof n === "number" && Number.isInteger(n)));
+
 const useComposer = (slots: number, numbers: number[], dealKey: string): Composer => {
-  const [state, setState] = useState<{ key: string; values: (number | null)[]; active: number | null }>({
+  // the blanks the king already filled survive a refresh (same deal only)
+  const [state, setState] = useState<{ key: string; values: (number | null)[]; active: number | null }>(() => ({
     key: dealKey,
-    values: [],
+    values: readSetupMemory(BLANKS_KEY, isSavedBlanks)?.key === dealKey ? readSetupMemory(BLANKS_KEY, isSavedBlanks)!.values : [],
     active: null,
-  });
+  }));
   // a new deal starts empty (decided during render so an old pick never flashes)
   const current = state.key === dealKey ? state : { key: dealKey, values: [], active: null };
   // numbers can disappear mid-turn (a kicked subject): drop them from the blanks
@@ -124,7 +145,10 @@ const useComposer = (slots: number, numbers: number[], dealKey: string): Compose
     return value != null && numbers.includes(value) ? value : null;
   });
   const activeSlot = current.active != null && current.active < slots ? current.active : null;
-  const write = (values: (number | null)[], active: number | null) => setState({ key: dealKey, values, active });
+  const write = (values: (number | null)[], active: number | null) => {
+    writeSetupMemory(BLANKS_KEY, { key: dealKey, values });
+    setState({ key: dealKey, values, active });
+  };
   const assign = (slot: number, number: number) =>
     write(
       assigned.map((value, i) => (i === slot ? number : value === number ? null : value)),
@@ -281,7 +305,13 @@ const KingComposer = ({
     <div className={cx("king-composer", keypad && "is-keypad")}>
       <div className="kg-card" data-state="compose">
         <div className="kg-card__chips">{chip}</div>
-        <MissionText view={view} slots={slots} fill={slotNode} className="kg-mission--compose" />
+        <MissionText
+          view={view}
+          slots={slots}
+          fill={slotNode}
+          word={lang === "ko" ? (index) => (composer.assigned[index] != null ? String(composer.assigned[index]) : "번") : undefined}
+          className="kg-mission--compose"
+        />
       </div>
       {padSheet ? (
         <>
@@ -398,7 +428,6 @@ const CustomBuilder = ({ pool, onChange }: { pool: KingCustomEntry[]; onChange: 
       {pool.length === 0 ? (
         <div className="kg-pool__empty">
           <b>{t("king.custom.empty")}</b>
-          <span>{t("king.custom.emptySub")}</span>
         </div>
       ) : (
         <ul className="kg-pool__list">
@@ -473,6 +502,18 @@ const KingStage = ({ fitKey, children }: { fitKey: string; children: ReactNode }
   </FitBox>
 );
 
+const isModeOrNull = (value: unknown): value is KingGameMode | null =>
+  value === null || (MODES as readonly unknown[]).includes(value);
+const isPool = (value: unknown): value is KingCustomEntry[] =>
+  Array.isArray(value) &&
+  value.length <= KING_CUSTOM_POOL_MAX &&
+  value.every((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const e = entry as { kind?: unknown; missionId?: unknown; text?: unknown; slots?: unknown };
+    if (e.kind === "preset") return typeof e.missionId === "string" && missionById(e.missionId) !== undefined;
+    return e.kind === "custom" && typeof e.text === "string" && (e.slots === 1 || e.slots === 2);
+  });
+
 /* =========================================================
    왕게임
    ========================================================= */
@@ -482,9 +523,11 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const send = useRoomStore((s) => s.send);
   const errorSeq = useRoomStore((s) => s.errorSeq);
   const invite = useInviteActions(roomState.roomCode);
+  const band = useSizeBand();
 
-  const [mode, setMode] = useState<KingGameMode | null>(null);
-  const [pool, setPool] = useState<KingCustomEntry[]>([]);
+  // "한 판 더" opens setup again: the last mode and the typed missions are still there
+  const [mode, setMode] = useSetupMemory<KingGameMode | null>("king.mode", null, isModeOrNull);
+  const [pool, setPool] = useSetupMemory<KingCustomEntry[]>("king.pool", [], isPool);
   const [endOpen, setEndOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -556,11 +599,11 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     const status: FrameStatus = !isHost
       ? { title: t("frame.setup.hostSetting") }
       : mode == null
-        ? { title: t("king.setup.pick"), detail: t("king.setup.pickDetail") }
+        ? { title: t("king.setup.pick") }
         : mode !== "custom"
           ? { title: t("frame.setup.title") }
           : pool.length === 0
-            ? { title: t("king.custom.needOne"), detail: t("king.custom.needOneDetail") }
+            ? { title: t("king.custom.needOne") }
             : {
                 title: fmt(t("king.custom.title"), { n: pool.length }),
                 detail: needsSolo
@@ -725,7 +768,12 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
             ))}
           </p>
         ) : null}
-        <MissionText view={view} slots={command.slots} fill={(index) => <b className="kg-mission__num">{nums[index]}</b>} />
+        <MissionText
+          view={view}
+          slots={command.slots}
+          fill={(index) => <b className="kg-mission__num">{nums[index]}</b>}
+          word={lang === "ko" ? (index) => nums[index] ?? "번" : undefined}
+        />
       </div>
     );
     const canNext = isKing || isHost;
@@ -734,10 +782,7 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       : {
           title: amTarget
             ? t("king.status.mine")
-            : fmt(t("king.status.doing"), {
-                names: names.join("·"),
-                p: lang === "ko" ? subjectParticle(names[names.length - 1] ?? "") : "",
-              }),
+            : fmt(t("king.status.doing"), { names: names.join("·") }),
           detail: canNext ? null : t("king.status.kingNext"),
         };
     dock = shown && canNext ? <ActionDock>{nextButton}</ActionDock> : null;
@@ -758,7 +803,8 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     const left = slots - composer.filled;
     status = {
       title: t("king.status.kingFill"),
-      detail: left > 0 ? fmt(t("king.status.blanksLeft"), { n: left, a: composer.filled, b: slots }) : null,
+      // a landscape phone has one status line: the n/N chip already says it there
+      detail: left > 0 && band !== "landscape" ? fmt(t("king.status.blanksLeft"), { n: left, a: composer.filled, b: slots }) : null,
       progress: `${composer.filled}/${slots}`,
     };
     const view = missionView(lang, pending);
@@ -807,10 +853,7 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           ) : undefined,
         }
       : {
-          title: fmt(t("king.status.kingIs"), {
-            name: kingName,
-            p: lang === "ko" ? subjectParticle(kingName) || "가" : "",
-          }),
+          title: fmt(t("king.status.kingIs"), { name: kingName }),
         };
     stageKey = random ? "choosing" : `free-${numbers.length}`;
     stage = random ? waitingCard : freeStage;

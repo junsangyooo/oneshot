@@ -68,7 +68,9 @@ export const RoomMenu = ({
   const leaveRoom = useRoomStore((s) => s.leaveRoom);
   const [transferOpen, setTransferOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
-  const [leaveOpen, setLeaveOpen] = useState(false);
+  // in the store: the question stays up when the host starts a game under it
+  const leaveOpen = useRoomStore((s) => s.leaveAsk);
+  const setLeaveOpen = useRoomStore((s) => s.setLeaveAsk);
   // Browser Back in the lobby / on the results asks first, like in a game.
   useBackGuard(() => setLeaveOpen(true));
 

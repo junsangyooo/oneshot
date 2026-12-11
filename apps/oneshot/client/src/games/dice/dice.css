@@ -36,6 +36,12 @@
 .scr--dice .dc-cell__top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-tight); min-width: 0; }
 .scr--dice .dc-cell__head { display: flex; align-items: center; gap: var(--space-snug); min-width: 0; }
 .scr--dice .dc-cell__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); }
+/* host flag (+ '임시' for the acting host) — same sign the frame's seats use */
+.scr--dice .dc-cell__host { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--space-hairline); color: var(--text-primary); font-size: var(--type-caption-size); font-weight: var(--type-body-strong-style); white-space: nowrap; }
+.scr--dice .dc-cell__host .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+/* the host's seat menu: the whole cell is the target */
+.scr--dice .dc-cell__press { position: absolute; inset: 0; z-index: 1; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.scr--dice .dc-cell__press:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: var(--space-hairline); }
 .scr--dice .dc-cell__mark { flex: 0 0 auto; display: grid; place-items: center; }
 .scr--dice .dc-cell__mark .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
 .scr--dice .dc-cell__mark--done { color: var(--status-success); }
@@ -84,6 +90,14 @@
 .scr--dice .dc-cell--mini .dc-cell__mark .ui-icon, .scr--dice .dc-cell--micro .dc-cell__mark .ui-icon { width: var(--size-13); height: var(--size-13); }
 .scr--dice .dc-cell--mini .dc-die, .scr--dice .dc-cell--micro .dc-die { --dc-die: var(--size-16); border-width: var(--border-width-hairline); }
 .scr--dice .dc-cell__auto { position: absolute; right: var(--space-hairline); bottom: var(--space-hairline); color: var(--text-muted); font-size: var(--type-card-label-size); }
+
+/* mini / micro: the host flag pins to the cell's top-left corner (on the avatar,
+   like the frame's seat pin) so it never takes a row from the name or the state */
+.scr--dice .dc-cell--mini .dc-cell__host, .scr--dice .dc-cell--micro .dc-cell__host {
+  position: absolute; top: 0; left: 0; z-index: 1; padding: 0 var(--space-hairline); border-radius: var(--radius-control);
+  background: var(--bg-raised); font-size: var(--type-card-label-size); line-height: 1.2;
+}
+.scr--dice .dc-cell--mini .dc-cell__host .ui-icon, .scr--dice .dc-cell--micro .dc-cell__host .ui-icon { width: var(--size-13); height: var(--size-13); }
 
 /* micro (17+ on a phone): avatar + sum, name under */
 .scr--dice .dc-cell--micro { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-hairline) var(--space-hairline); padding: var(--space-tight) var(--space-hairline) var(--space-hairline); }

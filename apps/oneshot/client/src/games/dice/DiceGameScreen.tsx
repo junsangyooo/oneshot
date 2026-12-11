@@ -18,6 +18,7 @@ import {
   useRevealHold,
 } from "../frame";
 import type { FrameMenuItem, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import { isIntIn, useSetupMemory } from "../frame/useSetupMemory";
 import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 
@@ -110,6 +111,9 @@ const DiceCell = ({
   name,
   avatarKey,
   offline,
+  host = false,
+  tempHost = false,
+  onPress,
 }: {
   roll: DiceRoll | null;
   size: CellSize;
@@ -117,6 +121,12 @@ const DiceCell = ({
   name: string;
   avatarKey: string | undefined;
   offline: boolean;
+  /** the room's host: the same flag the frame's seats carry */
+  host?: boolean;
+  /** standing in for a disconnected host: flag + '임시' */
+  tempHost?: boolean;
+  /** the host's seat menu (kick / nudge / skip) for this player */
+  onPress?: () => void;
 }) => {
   const t = useT();
   const stage = useRollStage(roll != null);
@@ -158,8 +168,18 @@ const DiceCell = ({
       <Avatar avatarKey={avatarKey} size="sm" />
       {isMe ? <Chip kind="me">{t("seat.me")}</Chip> : null}
       <span className="dc-cell__name">{name}</span>
+      {host || tempHost ? (
+        <span className="dc-cell__host" title={t(tempHost && !host ? "role.temp" : "role.host")}>
+          <Icon name="flag" />
+          {tempHost && !host ? <span className="dc-cell__temp">{t("frame.seat.temp")}</span> : null}
+        </span>
+      ) : null}
     </div>
   );
+  // the whole cell opens the host's seat menu; a real button laid over it
+  const press = onPress ? (
+    <button type="button" className="dc-cell__press" aria-label={name} onClick={onPress} />
+  ) : null;
 
   if (size === "mini" || size === "micro") {
     return (
@@ -183,6 +203,7 @@ const DiceCell = ({
         </div>
         {mark}
         {roll?.auto && done ? <span className="dc-auto dc-cell__auto">{t("dice.cell.autoTag")}</span> : null}
+        {press}
       </div>
     );
   }
@@ -206,6 +227,7 @@ const DiceCell = ({
       ) : offline && waiting ? (
         <span className="dc-cell__note">{t("dice.cell.autoPending")}</span>
       ) : null}
+      {press}
     </div>
   );
 };
@@ -215,11 +237,16 @@ const gridShape = (band: SizeBand, count: number): { size: CellSize; cols: numbe
   if (count <= 1) return { size: "big", cols: 1, meOnTop: true };
   if (band === "phone") {
     if (count <= 6) return { size: "regular", cols: 2, meOnTop: true };
+    // up to 10 the stage has rows to spare: two columns keep 4-character names whole
+    if (count <= 10) return { size: "mini", cols: 2, meOnTop: true };
     if (count <= 16) return { size: "mini", cols: 3, meOnTop: true };
     return { size: "micro", cols: 5, meOnTop: true };
   }
   if (band === "landscape") {
-    if (count <= 6) return { size: "regular", cols: 3, meOnTop: false };
+    // two columns, not three: at three a cell had ~120px and cut even a
+    // two-syllable name behind the avatar, the 나 chip and the state mark
+    if (count <= 6) return { size: "regular", cols: 2, meOnTop: false };
+    if (count <= 12) return { size: "mini", cols: 3, meOnTop: false };
     if (count <= 16) return { size: "mini", cols: 4, meOnTop: false };
     return { size: "micro", cols: 8, meOnTop: false };
   }
@@ -233,13 +260,17 @@ const DiceGrid = ({
   currentPlayerId,
   players,
   nameOf,
+  hostId,
+  tempHostId,
 }: {
   pub: DicePublicState;
   currentPlayerId: string | null;
   players: GameScreenProps["roomState"]["players"];
   nameOf: (id: string) => string;
+  hostId: string | null;
+  tempHostId: string | null;
 }) => {
-  const { band } = useFrame();
+  const { band, openSeatMenu } = useFrame();
   const count = pub.players.length;
   const shape = gridShape(band, count);
   // my cell is always first
@@ -257,6 +288,9 @@ const DiceGrid = ({
       name={nameOf(p.playerId)}
       avatarKey={players[p.playerId]?.avatarKey}
       offline={players[p.playerId]?.connectionStatus !== "online"}
+      host={hostId === p.playerId}
+      tempHost={tempHostId === p.playerId}
+      onPress={openSeatMenu && p.playerId !== currentPlayerId ? () => openSeatMenu(p.playerId) : undefined}
     />
   );
   return (
@@ -279,7 +313,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const send = useRoomStore((s) => s.send);
 
   // setup controls (host)
-  const [rounds, setRounds] = useState<number>(DICE_ROUNDS_DEFAULT);
+  const [rounds, setRounds] = useSetupMemory<number>("dice.rounds", DICE_ROUNDS_DEFAULT, isIntIn(DICE_ROUNDS_MIN, DICE_ROUNDS_MAX));
   const [rollPending, setRollPending] = useState(false);
 
   const pub = roomState.activeGame?.publicState as DicePublicState | undefined;
@@ -360,7 +394,12 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
                 kind="primary"
                 size="lg"
                 className="dc-start"
-                onClick={() => sendAction(DICE_ACTIONS.configure, { totalRounds: rounds })}
+                loading={rollPending}
+                onClick={() => {
+                  // the same in-flight lock as the roll: released by the phase change, a server error or silence
+                  setRollPending(true);
+                  sendAction(DICE_ACTIONS.configure, { totalRounds: rounds });
+                }}
               >
                 {t("frame.setup.start")}
               </Button>
@@ -493,7 +532,14 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       {showResult ? (
         <DiceRoundResult pub={pub} currentPlayerId={currentPlayerId} roomState={roomState} nameOf={nameOf} />
       ) : inRound ? (
-        <DiceGrid pub={pub} currentPlayerId={currentPlayerId} players={roomState.players} nameOf={nameOf} />
+        <DiceGrid
+          pub={pub}
+          currentPlayerId={currentPlayerId}
+          players={roomState.players}
+          nameOf={nameOf}
+          hostId={roomState.hostPlayerId ?? null}
+          tempHostId={roomState.temporaryHostPlayerId ?? null}
+        />
       ) : null}
     </GameFrame>
   );

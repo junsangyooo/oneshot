@@ -63,7 +63,7 @@ export class LiarCore {
 
   configure(isHost: boolean, payload: unknown): ActionResult {
     if (this.phase !== "setup") {
-      return { ok: false, code: "INVALID_ACTION", message: "이미 시작된 게임" };
+      return { ok: false, code: "STALE_ACTION", message: "이미 시작된 게임" };
     }
     if (!isHost) {
       return { ok: false, code: "HOST_ONLY", message: "방장만 설정 가능" };

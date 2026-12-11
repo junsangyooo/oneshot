@@ -439,6 +439,10 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
       clocks: this.clocks ? { ...this.clocks, remainingMs: { ...this.clocks.remainingMs } } : null,
       drawOffer: this.drawOffer,
       takebackRequest: this.takebackRequest ? { ...this.takebackRequest } : null,
+      asked: {
+        takeback: (["w", "b"] as const).filter((c) => this.lastTakebackPly[c] === this.records.length),
+        draw: (["w", "b"] as const).filter((c) => this.lastDrawOfferPly[c] === this.records.length),
+      },
       disconnectedSince: { ...this.disconnectedSince },
       result: this.result ? { ...this.result } : null,
     };

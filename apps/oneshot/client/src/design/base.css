@@ -6,6 +6,8 @@
    Loaded after tokens.generated.css, before kit.css.
    ========================================================= */
 [data-theme] {
+  /* height of the on-screen keyboard over the page; ui/useKeyboardInset keeps it current */
+  --kb-inset: 0px;
   --shadow-raised: var(--elevation-x) var(--elevation-y) var(--elevation-blur) var(--elevation-color);
   --shadow-pressed: var(--elevation-pressed-x) var(--elevation-pressed-y) var(--elevation-pressed-blur) var(--elevation-color);
   --press-shift-x: calc(var(--elevation-x) - var(--elevation-pressed-x));

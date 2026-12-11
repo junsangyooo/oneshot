@@ -88,10 +88,29 @@ describe("classifyMeld — runs", () => {
   });
 
   it("uses a joker to extend the low end", () => {
-    // joker-2-3 => joker must be 1
-    const cls = classifyMeld([j(), n("red", 2), n("red", 3)]);
+    // only the low end is open: 12-13 + joker can only be 11-12-13
+    const cls = classifyMeld([j(), n("red", 12), n("red", 13)]);
     expect(cls.valid).toBe(true);
-    if (cls.valid) expect(Object.values(cls.jokerValues)[0]).toBe(1);
+    if (cls.valid) expect(Object.values(cls.jokerValues)[0]).toBe(11);
+  });
+
+  it("a joker on an open end reads HIGH, wherever it sits in the list (UX QA partyB F2)", () => {
+    // 9-10-joker is a 30-point first meld: the joker is 11, not 8
+    for (const tiles of [
+      [n("black", 9), n("black", 10), j()],
+      [j(), n("black", 9), n("black", 10)],
+      [n("black", 9), j(), n("black", 10)],
+    ]) {
+      const cls = classifyMeld(tiles);
+      expect(cls.valid).toBe(true);
+      if (cls.valid) {
+        const joker = Object.values(cls.jokerValues)[0]!;
+        expect(joker).toBe(11);
+        expect(9 + 10 + joker).toBe(30);
+      }
+    }
+    const low = classifyMeld([j(), n("red", 2), n("red", 3)]);
+    if (low.valid) expect(Object.values(low.jokerValues)[0]).toBe(4);
   });
 
   it("rejects a run with a duplicate number", () => {

@@ -691,6 +691,9 @@ export type ChessPublicState = {
   drawOffer: ChessColor | null;
   /** Open takeback request: `plies` half-moves would be undone on accept. */
   takebackRequest: { by: ChessColor; plies: 1 | 2 } | null;
+  /** Sides that already asked at this position (one request per move): the
+   * button is locked for them until another move is played. */
+  asked?: { takeback: ChessColor[]; draw: ChessColor[] };
   /** Server epoch ms since each seated player dropped, null while connected. */
   disconnectedSince: Record<ChessColor, number | null>;
   result: ChessResult | null;

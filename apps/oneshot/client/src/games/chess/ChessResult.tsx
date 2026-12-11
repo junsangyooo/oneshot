@@ -4,6 +4,7 @@ import { fmt, useT } from "../../i18n";
 import type { GameScreenProps } from "../registry";
 import { ChessGameScreen, chessResultText } from "./ChessGameScreen";
 import { ChessPieceArt } from "./ChessPieces";
+import { chessRematchOptions } from "./ChessLobbySetup";
 import { DuelResult } from "./duel";
 import type { DuelCard } from "./duel";
 
@@ -33,6 +34,7 @@ export const ChessResultScreen = (props: GameScreenProps) => {
       headline={winner ? `${headline}!` : headline}
       detail={[reason, fmt(t("chess.result.moves"), { n: Math.ceil(pub.moves.length / 2) })].join(" · ")}
       cards={[card(mine), card(mine === "w" ? "b" : "w")]}
+      rematchOptions={chessRematchOptions(props.roomState.selectedGameOptions)}
       onShowBoard={() => setView("board")}
     />
   );

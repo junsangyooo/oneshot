@@ -8,7 +8,7 @@ import type {
   UpstagePublicState,
 } from "@oneshot/shared";
 import { SKIP_DISCONNECTED_GRACE_MS, SKIP_UNRESPONSIVE_GRACE_MS } from "@oneshot/shared";
-import { PartyRoomCore } from "../src/rooms/PartyRoomCore";
+import { HOST_NOTICE_GRACE_MS, PartyRoomCore } from "../src/rooms/PartyRoomCore";
 
 // Room-level features: leave / host transfer / sit-out + maxPlayers /
 // spectators / setup→lobby / resume (seat takeover) / notices / summary /
@@ -198,12 +198,22 @@ describe("room:transferHost", () => {
 });
 
 describe("temporary host notice", () => {
-  it("announces the stand-in when the host drops and the return when they are back", () => {
+  const hostChanges = (h: Harness) => h.notices.filter((n) => n.kind === "host_changed");
+
+  it("announces the stand-in once the grace has passed, and the return when they are back", () => {
     const h = createHarness();
     const host = join(h, "host");
     const guest = join(h, "guest");
 
     h.core.markReconnecting(host.playerId);
+    // the stand-in runs the room at once; the room is told after the grace
+    expect(h.core.toState().temporaryHostPlayerId).toBe(guest.playerId);
+    expect(hostChanges(h)).toHaveLength(0);
+    vi.advanceTimersByTime(HOST_NOTICE_GRACE_MS - 100);
+    h.core.tick();
+    expect(hostChanges(h)).toHaveLength(0);
+    vi.advanceTimersByTime(100);
+    h.core.tick();
     expect(h.notices).toContainEqual({
       kind: "host_changed",
       hostPlayerId: guest.playerId,
@@ -211,6 +221,8 @@ describe("temporary host notice", () => {
       temporary: true,
       reason: "disconnected",
     });
+    h.core.tick();
+    expect(hostChanges(h)).toHaveLength(1);
 
     h.core.reconnect({ reconnectToken: host.reconnectToken });
     expect(h.notices).toContainEqual({
@@ -221,7 +233,68 @@ describe("temporary host notice", () => {
       reason: "returned",
     });
     // no notice for the very first host
-    expect(h.notices.filter((n) => n.kind === "host_changed")).toHaveLength(2);
+    expect(hostChanges(h)).toHaveLength(2);
+  });
+
+  it("a host refresh (back within the grace) tells the room nothing", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const guest = join(h, "guest");
+
+    h.core.markReconnecting(host.playerId);
+    expect(h.core.toState().temporaryHostPlayerId).toBe(guest.playerId);
+    vi.advanceTimersByTime(200);
+    h.core.reconnect({ reconnectToken: host.reconnectToken });
+    expect(h.core.toState().temporaryHostPlayerId).toBeNull();
+    vi.advanceTimersByTime(HOST_NOTICE_GRACE_MS * 2);
+    h.core.tick();
+    expect(hostChanges(h)).toHaveLength(0);
+  });
+});
+
+describe("sit out lasts one game", () => {
+  const playDice = (h: Harness, ids: string[], hostId: string) => {
+    h.core.handleMessage(hostId, { type: "room:startGame" });
+    action(h, hostId, "dice:configure", { totalRounds: 1 });
+    for (const id of ids) action(h, id, "dice:roll");
+    if (h.core.toState().phase === "game") action(h, hostId, "dice:nextRound");
+    expect(h.core.toState().phase).toBe("results");
+  };
+
+  it("the sitter is seated again when the game ends, and plays the rematch", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const b = join(h, "b");
+    const sitter = join(h, "sitter");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "dice" });
+    h.core.handleMessage(sitter.playerId, { type: "room:sitOut", sitOut: true });
+    playDice(h, [host.playerId, b.playerId], host.playerId);
+
+    expect(h.core.toState().players[sitter.playerId]?.sittingOut).toBe(false);
+    // "한 판 더": back to the lobby and straight in
+    h.core.handleMessage(host.playerId, { type: "room:returnToLobby" });
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    const state = h.core.toState();
+    expect(state.activeGame?.playerIds).toContain(sitter.playerId);
+    expect(state.spectatorCount).toBe(0);
+  });
+
+  it("stays while a capped game is over its cap (someone has to watch for it to start)", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const others = Array.from({ length: 8 }, (_, i) => join(h, `p${i}`));
+    const sitter = others[7]!;
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "rummikub" }); // max 8
+    h.core.handleMessage(sitter.playerId, { type: "room:sitOut", sitOut: true });
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    expect(h.core.toState().phase).toBe("game");
+    // out of the setup step, back to the lobby: the same nine, the same game
+    h.core.handleMessage(host.playerId, { type: "room:returnToLobby" });
+    expect(h.core.toState().players[sitter.playerId]?.sittingOut).toBe(true);
+    expect(h.core.toState().startBlock).toBeNull();
+    // a game that seats everyone clears the leftover sit-out
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "dice" });
+    expect(h.core.toState().players[sitter.playerId]?.sittingOut).toBe(false);
   });
 });
 
@@ -528,7 +601,7 @@ describe("STALE_ACTION", () => {
     action(h, host.playerId, "dice:nextRound");
     action(h, host.playerId, "dice:proposeEnd");
     action(h, guest.playerId, "dice:voteEnd", { agree: true });
-    expect(h.core.toState().phase).toBe("lobby");
+    expect(h.core.toState().phase).toBe("results");
 
     action(h, guest.playerId, "dice:roll");
     expect(lastCode(h)).toBe("STALE_ACTION");
@@ -778,5 +851,139 @@ describe("avatars are unique per room while it fits the set", () => {
     h.core.handleMessage(b, { type: "room:updateProfile", avatarKey: "07" });
     expect(h.core.toState().players[b]!.avatarKey).toBe("07");
     expect(h.core.toState().players[a]!.avatarKey).toBe("01");
+  });
+});
+
+describe("end vote endings are never silent (UX QA partyA F12 / partyB)", () => {
+  it("a game stopped before anything was scored returns to the lobby WITH a notice", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const guest = join(h, "guest");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    action(h, host.playerId, "allout:configure", { totalRounds: 2, bankruptcyOn: false, bankruptcyLimit: 15 });
+    expect(h.core.toState().phase).toBe("game");
+    action(h, host.playerId, "allout:proposeEnd");
+    action(h, guest.playerId, "allout:voteEnd", { agree: true });
+    expect(h.core.toState().phase).toBe("lobby");
+    expect(h.notices).toContainEqual({ kind: "game_canceled" });
+  });
+
+  it("a game that already has scores ends on the results screen instead", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const guest = join(h, "guest");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "dice" });
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    action(h, host.playerId, "dice:configure", { totalRounds: 3 });
+    action(h, host.playerId, "dice:roll");
+    action(h, guest.playerId, "dice:roll");
+    action(h, host.playerId, "dice:nextRound");
+    action(h, host.playerId, "dice:proposeEnd");
+    action(h, guest.playerId, "dice:voteEnd", { agree: true });
+    const state = h.core.toState();
+    expect(state.phase).toBe("results");
+    expect(state.activeGame?.result?.ranking).toHaveLength(2);
+    expect(h.notices).not.toContainEqual({ kind: "game_canceled" });
+  });
+});
+
+describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
+  it("never blocks on too many: host + first joiner play, the others watch without sitting out", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const a = join(h, "a");
+    const b = join(h, "b");
+    const c = join(h, "c");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "gomoku" });
+
+    expect(h.core.toState().startBlock).toBeNull();
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    const state = h.core.toState();
+    expect(state.phase).toBe("game");
+    expect(state.activeGame?.playerIds).toEqual([host.playerId, a.playerId]);
+    expect(Object.keys(state.players).sort()).toEqual([host.playerId, a.playerId].sort());
+    expect(Object.keys(state.spectators ?? {}).sort()).toEqual([b.playerId, c.playerId].sort());
+    // watching because the table is full is not a sit-out choice
+    expect(state.spectators?.[b.playerId]?.sittingOut).toBeFalsy();
+    expect(JSON.stringify(state.activeGame?.publicState)).not.toContain(c.playerId);
+  });
+
+  it("the host stays first even after handing over the room; sit-outs still choose the pair", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const a = join(h, "a");
+    const b = join(h, "b");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "chess" });
+
+    // host picks a vs b by sitting out
+    h.core.handleMessage(host.playerId, { type: "room:sitOut", playerId: host.playerId, sitOut: true });
+    expect(h.core.toState().startBlock).toBeNull();
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    expect(h.core.toState().activeGame?.playerIds).toEqual([a.playerId, b.playerId]);
+  });
+
+  it("the new host takes a seat ahead of seat order", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const a = join(h, "a");
+    const b = join(h, "b");
+    h.core.handleMessage(host.playerId, { type: "room:transferHost", playerId: b.playerId });
+    h.core.handleMessage(b.playerId, { type: "room:selectGame", gameId: "chess" });
+    h.core.handleMessage(b.playerId, { type: "room:startGame" });
+    expect(h.core.toState().activeGame?.playerIds).toEqual([host.playerId, b.playerId]);
+    expect(Object.keys(h.core.toState().spectators ?? {})).toEqual([a.playerId]);
+  });
+
+  it("still says not enough when fewer than two are willing", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    const a = join(h, "a");
+    const b = join(h, "b");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "chess" });
+    h.core.handleMessage(host.playerId, { type: "room:sitOut", playerId: a.playerId, sitOut: true });
+    h.core.handleMessage(host.playerId, { type: "room:sitOut", playerId: b.playerId, sitOut: true });
+    expect(h.core.toState().startBlock).toMatchObject({ reason: "NOT_ENOUGH_PLAYERS", seated: 1 });
+  });
+
+  it("a game with a real cap (not two-seat) still blocks on too many", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    for (let i = 0; i < 8; i += 1) join(h, `p${i}`);
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "sudoku" }); // max 8
+    expect(h.core.toState().startBlock).toMatchObject({ reason: "TOO_MANY_PLAYERS", seated: 9 });
+  });
+});
+
+describe("selected game options are room state (UX QA sudoku F1 / chess F4)", () => {
+  it("every member sees what the host chose", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    join(h, "guest");
+    h.core.handleMessage(host.playerId, {
+      type: "room:selectGame",
+      gameId: "chess",
+      options: { whitePlayerId: null, blackPlayerId: null, minutes: 3, incrementSeconds: 2 },
+    });
+    expect(h.core.toState().selectedGameOptions).toEqual({
+      whitePlayerId: null,
+      blackPlayerId: null,
+      minutes: 3,
+      incrementSeconds: 2,
+    });
+  });
+
+  it("a selectGame that crosses the host's own start is stale, not an error, and changes nothing", () => {
+    const h = createHarness();
+    const host = join(h, "host");
+    join(h, "guest");
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "sudoku", options: { difficulty: "easy" } });
+    h.core.handleMessage(host.playerId, { type: "room:startGame" });
+    h.errors.length = 0;
+
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "sudoku", options: { difficulty: "hard" } });
+    expect(h.errors.map((e) => e.code)).toEqual(["STALE_ACTION"]);
+    expect(h.core.toState().phase).toBe("game");
+    expect(h.core.toState().selectedGameOptions).toEqual({ difficulty: "easy" });
   });
 });

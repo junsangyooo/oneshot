@@ -111,7 +111,7 @@ test("three players auto-spin to a single winner with zero clicks during the rou
 
   // reveal hold: the winner is already in the state, but nothing names them
   // while the wheel is still turning
-  await expect(host.locator(".scr--roulette .gf-status__title")).toHaveText("룰렛이 돌아가는 중…");
+  await expect(host.locator(".scr--roulette .gf-status__title")).toHaveText("룰렛 도는 중…");
   await expect(host.locator(".rl-winner")).toHaveCount(0);
   await expect(host.locator(".rl-slice.is-winner")).toHaveCount(0);
 

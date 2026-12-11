@@ -109,6 +109,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultGomokuOptions,
     status: "available",
+    extraWatch: true,
   },
   {
     id: "chess",
@@ -119,6 +120,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultChessOptions,
     status: "available",
+    extraWatch: true,
   },
   {
     id: "arithmetic",

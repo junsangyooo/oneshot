@@ -123,7 +123,7 @@ export const LIAR_CATEGORIES: Record<LiarCategoryId, LiarWord[]> = {
     { ko: "블랙베리", en: "Blackberry" },
     { ko: "대추", en: "Jujube" },
     { ko: "모과", en: "Quince" },
-    { ko: "앵두", en: "Cornelian cherry" },
+    { ko: "앵두", en: "Korean cherry" },
     { ko: "매실", en: "Green plum" },
     { ko: "천도복숭아", en: "Nectarine" },
     { ko: "아보카도", en: "Avocado" },

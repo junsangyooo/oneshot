@@ -37,6 +37,7 @@ import {
   useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
 import type { GameScreenProps } from "../registry";
 import {
   CardBack,
@@ -68,10 +69,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const band = useSizeBand();
 
   // setup controls (host)
-  const [rounds, setRounds] = useState<number>(ALLOUT_ROUNDS_DEFAULT);
-  const [bankruptcyOn, setBankruptcyOn] = useState(false);
-  const [limit, setLimit] = useState<number>(ALLOUT_BANKRUPT_DEFAULT);
-  const [turnSeconds, setTurnSeconds] = useState<TurnSecondsOption>(DEFAULT_TURN_SECONDS);
+  const [rounds, setRounds] = useSetupMemory<number>("allout.rounds", ALLOUT_ROUNDS_DEFAULT, isIntIn(ALLOUT_ROUNDS_MIN, ALLOUT_ROUNDS_MAX));
+  const [bankruptcyOn, setBankruptcyOn] = useSetupMemory<boolean>("allout.bankruptcyOn", false, isBool);
+  const [limit, setLimit] = useSetupMemory<number>("allout.limit", ALLOUT_BANKRUPT_DEFAULT, isIntIn(ALLOUT_BANKRUPT_MIN, ALLOUT_BANKRUPT_MAX));
+  const [turnSeconds, setTurnSeconds] = useSetupMemory<TurnSecondsOption>("allout.turnSeconds", DEFAULT_TURN_SECONDS, isTurnSeconds);
 
   const pub = roomState.activeGame?.publicState as AlloutPublicState | undefined;
   const mine = privateState as AlloutPrivateState | null;
@@ -546,10 +547,25 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
             <Center around={around} fitKey={`${band}|${drawn ? 1 : 0}|${underAttack ? 1 : 0}`}>
               <StageFeed feed={feed} />
               <div className="ao-center__cards">
-                <div className="ao-deck">
-                  <CardBack className="ao-card ao-card--table" />
-                  <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>
-                </div>
+                {/* the pile looks like the thing you draw from, so on my turn it IS:
+                    the same action (and the same lock) as the dock's 뽑기 */}
+                {phase === "play" && acting && !covered && !drawn ? (
+                  <button
+                    type="button"
+                    className="ao-deck ao-deck--btn"
+                    disabled={busy || picking}
+                    aria-label={underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")}
+                    onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.draw))}
+                  >
+                    <CardBack className="ao-card ao-card--table" />
+                    <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>
+                  </button>
+                ) : (
+                  <div className="ao-deck">
+                    <CardBack className="ao-card ao-card--table" />
+                    <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>
+                  </div>
+                )}
                 {topCard ? <AlloutCardFace key={topCard.id} card={topCard} size="table" className="ao-top" /> : null}
               </div>
               <div className="ao-chips">
@@ -558,7 +574,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                   <span>{fmt(t("allout.color.now"), { color: colorName })}</span>
                 </span>
                 <span
-                  className="ui-chip ao-dirchip"
+                  className="ao-dirchip"
                   role="img"
                   aria-label={t(pub.direction === 1 ? "allout.dir.cw" : "allout.dir.ccw")}
                   title={t(pub.direction === 1 ? "allout.dir.cw" : "allout.dir.ccw")}
@@ -671,6 +687,9 @@ const AlloutHand = ({
   // cards whose first 44px are still off to the right
   const shown = box.width > 0 ? Math.floor((box.left + box.width - 44) / step) + 1 : cards.length;
   const more = scrolls ? Math.max(0, cards.length - shown) : 0;
+  // cards I could play that sit past the edge: the marker says so, or a hand
+  // sorted by colour hides the only playable card with nothing pointing at it
+  const playableHidden = interactive && more > 0 ? cards.slice(shown).filter((card) => !dimOf(card)).length : 0;
 
   return (
     <div className="ao-handwrap">
@@ -693,9 +712,18 @@ const AlloutHand = ({
         ))}
       </div>
       {more > 0 ? (
-        <span className="ao-hand__more" aria-hidden="true">
-          {fmt(t("allout.more"), { n: more })} →
-        </span>
+        // a real button: it shows the next cards (the row also swipes)
+        <button
+          type="button"
+          className={`ao-hand__more${playableHidden > 0 ? " has-playable" : ""}`}
+          aria-label={
+            playableHidden > 0 ? fmt(t("allout.morePlayable"), { n: more, k: playableHidden }) : fmt(t("allout.more"), { n: more })
+          }
+          onClick={() => el?.scrollBy({ left: Math.max(step, box.width - box.card), behavior: "smooth" })}
+        >
+          <span>{fmt(t("allout.more"), { n: more })} →</span>
+          {playableHidden > 0 ? <b className="ao-hand__playable">{fmt(t("allout.moreK"), { k: playableHidden })}</b> : null}
+        </button>
       ) : null}
     </div>
   );

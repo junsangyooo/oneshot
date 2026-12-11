@@ -219,8 +219,10 @@ export const CodeField = ({
           className="ui-code__input"
           type="text"
           value={value}
-          maxLength={length}
+          /* no maxLength: a pasted invite link must reach onChange whole,
+             the screen takes the code out of it */
           autoComplete="off"
+          enterKeyHint="go"
           autoCapitalize="characters"
           autoCorrect="off"
           spellCheck={false}
@@ -362,6 +364,27 @@ export const Avatar = ({
   );
 };
 
+/* ---------- NickText ----------
+   A nickname that must fit one line. Two people in a room can differ only by the
+   number the server appends to a repeated name ("민수" and "민수2", however long
+   the name is), so a long name that ends in digits keeps those digits and is cut
+   before them: "가나다라마…2". Any other name gets a plain end ellipsis. */
+const NICK_SPLIT_FROM = 5;
+const NICK_SUFFIX = /\d{1,3}$/;
+
+export const NickText = ({ name, className }: { name: string; className?: string }) => {
+  const suffix = name.length >= NICK_SPLIT_FROM ? NICK_SUFFIX.exec(name)?.[0] : undefined;
+  if (!suffix || suffix.length === name.length) {
+    return <span className={cx("ui-nick", className)}>{name}</span>;
+  }
+  return (
+    <span className={cx("ui-nick ui-nick--split", className)}>
+      <span className="ui-nick__head">{name.slice(0, -suffix.length)}</span>
+      <span className="ui-nick__tail">{suffix}</span>
+    </span>
+  );
+};
+
 /* ---------- PlayerSeat ---------- */
 export type SeatLayout = "card" | "tile" | "compact";
 
@@ -395,6 +418,9 @@ export const PlayerSeat = ({
 }) => {
   const t = useT();
   const flagged = host || tempHost;
+  // cards: the "me" chip sits on the status line, so the name keeps the whole
+  // width (a 4-letter name next to the chip was cut on a phone)
+  const meOnStatus = me && layout === "card" && !!status;
   const body = (
     <>
       <span className="ui-seat__face">
@@ -416,10 +442,15 @@ export const PlayerSeat = ({
       </span>
       <span className="ui-seat__body">
         <span className="ui-seat__name">
-          {me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-          <span className="ui-seat__nick">{nickname}</span>
+          {me && !meOnStatus ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+          <NickText className="ui-seat__nick" name={nickname} />
         </span>
-        {status ? <span className="ui-seat__status">{status}</span> : null}
+        {status ? (
+          <span className="ui-seat__status">
+            {meOnStatus ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+            <span>{status}</span>
+          </span>
+        ) : null}
       </span>
     </>
   );
@@ -511,9 +542,12 @@ export const GameGlyph = ({ id, className }: { id: GameId; className?: string })
   const src = GAME_GLYPHS[id]?.[theme];
   if (!src) {
     return (
-      <span className={cx("ui-icon ui-icon--char", className)} aria-hidden="true">
-        {gameMeta(id).glyph}
-      </span>
+      // a character glyph drawn inside an svg so it scales with its box like the drawn glyphs do
+      <svg className={cx("ui-icon ui-icon--char", className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <text x="12" y="12.5" textAnchor="middle" dominantBaseline="central" fontSize="21" fill="currentColor">
+          {gameMeta(id).glyph}
+        </text>
+      </svg>
     );
   }
   return (
@@ -585,6 +619,9 @@ export const GameCard = ({
    and (variant "side") a right-hand panel from 1180px. Head and foot stay
    fixed; only the body scrolls, so the confirm button never leaves the screen.
    Use it for ONE person's decision — never to wait on other players. */
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export const Sheet = ({
   open,
   onClose,
@@ -618,6 +655,26 @@ export const Sheet = ({
       if (e.key === "Escape") {
         e.stopPropagation();
         onCloseRef.current();
+        return;
+      }
+      // Tab stays inside the open sheet (the page behind it is inert to the keyboard)
+      const panel = panelRef.current;
+      if (e.key !== "Tab" || !panel) return;
+      const stops = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      if (!first || !last) {
+        e.preventDefault();
+        return;
+      }
+      const active = document.activeElement;
+      const inside = active instanceof Node && panel.contains(active) && active !== panel;
+      if (e.shiftKey && (!inside || active === first)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || active === last)) {
+        e.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -698,18 +755,33 @@ export const ConfirmDialog = ({
 /* ---------- Toast ---------- */
 const TOAST_DISMISS_MS = 4000;
 
-export const Toast = ({ message, onClose }: { message: string | null; onClose: () => void }) => {
+export const Toast = ({
+  message,
+  onClose,
+  passive = false,
+}: {
+  message: string | null;
+  onClose: () => void;
+  /** game screens: shown over the top bar and never takes a tap — the hand,
+   * the number pad and the dock under it stay usable while it is up */
+  passive?: boolean;
+}) => {
   useEffect(() => {
     if (message == null) return;
     const id = setTimeout(onClose, TOAST_DISMISS_MS);
     return () => clearTimeout(id);
   }, [message, onClose]);
 
-  return message ? (
+  if (!message) return null;
+  return passive ? (
+    <div className="ui-toast ui-toast--passive" role="status">
+      {message}
+    </div>
+  ) : (
     <button className="ui-toast" type="button" role="status" onClick={onClose}>
       {message}
     </button>
-  ) : null;
+  );
 };
 
 /* ---------- Banner ---------- */

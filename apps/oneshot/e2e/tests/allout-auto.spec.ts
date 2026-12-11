@@ -131,7 +131,7 @@ test("allout auto-take resolves an unanswerable attack without a button", async 
 
   // no dead option: the dock is folded and the status line says why
   await expect(autoPage!.locator(".gf-dock")).toHaveCount(0);
-  await expect(autoPage!.locator(".gf-status__title")).toHaveText("막을 카드가 없어요");
+  await expect(autoPage!.locator(".gf-status__title")).toHaveText("막을 카드 없음");
   // hands off: the server takes the cards by itself (state + attack chip clear)
   await expect(autoPage!.locator(".ao-table[data-auto]")).toHaveCount(0, { timeout: 8_000 });
   await expect(autoPage!.locator(".ao-attack")).toHaveCount(0, { timeout: 8_000 });
@@ -185,7 +185,7 @@ test("allout shows the table to both seats and a hand only to its owner", async 
   if ((await dim.count()) > 0) {
     await dim.first().click({ force: true });
     await expect(dim.first()).toHaveAttribute("aria-pressed", "false");
-    await expect(active.locator(".gf-status__detail")).toContainText("낼 수 있어요");
+    await expect(active.locator(".gf-status__detail")).toContainText("만 가능");
   }
   // hand cards never show less than 44px each
   const lefts = await active.locator(".ao-hand .ao-card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
@@ -213,7 +213,7 @@ test("allout end-game vote is a non-blocking chip and a majority ends to lobby",
   await expect(guest.locator(".gf-vote")).toBeVisible({ timeout: 10_000 });
   await expect(host.locator(".ui-scrim")).toHaveCount(0);
   await expect(guest.locator(".ui-scrim")).toHaveCount(0);
-  await expect(host.locator(".gf-vote__tally")).toHaveText("끝낼까요? 찬성 1 / 접속 2 · 과반 2");
+  await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/2 · 과반 2");
   await expect(host.locator(".gf-vote .ui-btn")).toHaveCount(0); // proposer already voted
   await expect(guest.locator(".gf-vote .ui-btn")).toHaveCount(2);
 
@@ -234,10 +234,13 @@ test("allout end-game vote is a non-blocking chip and a majority ends to lobby",
   await expect(actor.locator(".ao-hand .ao-card")).toHaveCount(handBefore + 1, { timeout: 10_000 });
   await expect(actor.locator(".gf-vote")).toBeVisible(); // the vote survived the draw
 
-  // majority (2/2) ends the game straight back to the lobby
+  // majority (2/2) before any round was scored: back to the lobby — and both
+  // are told why (never a silent jump)
   await guest.locator(".gf-vote__yes").click();
   await expect(host.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
   await expect(guest.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  await expect(host.locator(".ui-toast")).toHaveText("투표로 게임 종료");
+  await expect(guest.locator(".ui-toast")).toHaveText("투표로 게임 종료");
 
   await ctxA.close();
   await ctxB.close();

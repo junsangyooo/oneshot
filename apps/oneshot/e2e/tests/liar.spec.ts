@@ -81,7 +81,7 @@ const startLiar = async (browser: Browser, title = "라이어") => {
   // no hardcoded default: start stays locked (and the status line says why) until a category is picked
   await expect(host.locator(".gf-choice.is-on")).toHaveCount(0);
   await expect(host.locator(".li-start")).toBeDisabled();
-  await expect(host.locator(".gf-status__title")).toHaveText("카테고리를 고르세요");
+  await expect(host.locator(".gf-status__title")).toHaveText("카테고리 선택");
   await host.locator(".gf-choice", { hasText: "과일" }).click();
   await expect(host.locator(".gf-choice.is-on")).toHaveCount(1);
   // 3 players allow exactly one liar: the stepper sits at 1 and cannot move
@@ -215,7 +215,7 @@ test.describe("라이어", () => {
     await host.locator('[role="menuitem"][data-item="endGame"]').click();
     // ...behind a confirm, so a stray tap can't nuke the round for everyone
     const dialog = host.getByRole("dialog");
-    await expect(dialog).toContainText("앱은 정답을 보여 주지 않아요");
+    await expect(dialog).toContainText("정답 공개 없음");
     await dialog.getByRole("button", { name: "끝내기", exact: true }).click();
 
     // every seat lands on the results screen naming the game that just ended
@@ -223,6 +223,12 @@ test.describe("라이어", () => {
       await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
       await expect(page.locator(".scr--results .results-game")).toContainText("라이어");
     }
+
+    // 한 판 더: setup opens with the last category still picked — one tap to deal again
+    await host.locator(".results-replay").click();
+    await expect(host.locator(".scr--liar .gf-setup--host")).toBeVisible({ timeout: 10_000 });
+    await expect(host.locator(".gf-choice.is-on")).toHaveText(/과일/);
+    await expect(host.locator(".li-start")).toBeEnabled();
 
     for (const ctx of contexts) await ctx.close();
   });

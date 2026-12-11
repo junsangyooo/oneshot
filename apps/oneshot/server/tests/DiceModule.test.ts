@@ -278,7 +278,7 @@ describe("DiceModule", () => {
     expect(act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true)).toMatchObject({ ok: false });
   });
 
-  it("passes the end vote on a connected majority and cancels the game", () => {
+  it("passes the end vote on a connected majority and ends on the results (round 1 is scored)", () => {
     const { module, players, host } = startGame(4);
     configure(module, host, 3);
     rollAll(module, players);
@@ -290,7 +290,10 @@ describe("DiceModule", () => {
     act(module, players[3]!.id, DICE_ACTIONS.voteEnd, { agree: true });
     const result = module.isOver();
     expect(result).not.toBeNull();
-    expect(result!.canceled).toBe(true);
+    // the vote opens from round 2, so there are always scores to show: the room
+    // goes to the results screen, not silently back to the lobby
+    expect(result!.canceled).toBe(false);
+    expect(result!.ranking.every((row) => (row.scoreDelta ?? 0) > 0)).toBe(true);
   });
 
   it("fails the vote when a majority is impossible and play continues", () => {
@@ -388,7 +391,7 @@ describe("DiceModule", () => {
     expect(module.isOver()).toBeNull();
     act(module, players[1]!.id, DICE_ACTIONS.voteEnd, { agree: true });
     expect(module.isOver()).not.toBeNull();
-    expect(module.isOver()!.canceled).toBe(true);
+    expect(module.isOver()!.canceled).toBe(false);
   });
 
   it("re-resolves an open vote when a yes-voter reconnects (majority is enacted)", () => {
@@ -405,7 +408,7 @@ describe("DiceModule", () => {
     // must be enacted by the return hook itself.
     module.onPlayerReturn(players[1]!.id);
     expect(module.isOver()).not.toBeNull();
-    expect(module.isOver()!.canceled).toBe(true);
+    expect(module.isOver()!.canceled).toBe(false);
   });
 
   it("keeps the vote resolvable when the proposer is removed", () => {

@@ -116,7 +116,9 @@ export class RummikubCore {
 
   // ---- host: configure (setup -> deal -> play) ----
   configure(isHost: boolean, payload: unknown): ActionResult {
-    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 시작된 게임");
+    // A second tap on [시작] crossing the first on the wire: the game did start, so
+    // this is a late duplicate, not an error (the client swallows STALE_ACTION).
+    if (this.phase !== "setup") return fail("STALE_ACTION", "이미 시작된 게임");
     if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
     const raw = (payload as { turnSeconds?: unknown }).turnSeconds;
@@ -300,8 +302,10 @@ export class RummikubCore {
     if (Date.now() < this.turnDeadline) return ok(); // too early
     const current = this.currentTurnId;
     if (!current) return ok();
-    this.bumpEvent("timeout", current);
     this.doDraw(current);
+    // the draw records its own event: the one the table receives must say WHY
+    // this player drew (their clock ran out), so every screen can tell
+    this.bumpEvent("timeout", current);
     return ok();
   }
 
@@ -313,8 +317,8 @@ export class RummikubCore {
     if (!current) return false;
     this.tickNow = now;
     try {
-      this.bumpEvent("timeout", current);
       this.doDraw(current);
+      this.bumpEvent("timeout", current); // see timeout(): the event names the reason
     } finally {
       this.tickNow = null;
     }

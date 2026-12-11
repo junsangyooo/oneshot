@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import type { GomokuCell, GomokuColor, GomokuMove, GomokuPoint } from "@oneshot/shared";
 import { GOMOKU_SIZE } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
@@ -94,6 +95,24 @@ export const GomokuBoard = ({
   const [cursor, setCursor] = useState<GomokuPoint>({ x: 7, y: 7 });
   const [hover, setHover] = useState<GomokuPoint | null>(null);
 
+  /* Touch: points are small, so the mark also follows a finger that slides
+     across the board — the crosshair shows where it is, the dock confirms. */
+  const sliding = useRef<number | null>(null);
+  const pointAt = (clientX: number, clientY: number): GomokuPoint | null => {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const x = Math.floor(((clientX - rect.left) / rect.width) * N);
+    const y = Math.floor(((clientY - rect.top) / rect.height) * N);
+    return x < 0 || y < 0 || x >= N || y >= N ? null : { x, y };
+  };
+  const slideTo = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (sliding.current !== e.pointerId || !canPlace || direct) return;
+    const point = pointAt(e.clientX, e.clientY);
+    if (!point || board[key(point.x, point.y)] !== 0) return;
+    if (preview && preview.x === point.x && preview.y === point.y) return;
+    onPick(point);
+  };
+
   const numberAt = new Map<number, number>();
   for (const move of moves) numberAt.set(key(move.x, move.y), move.n);
   const last = moves[moves.length - 1] ?? null;
@@ -110,6 +129,16 @@ export const GomokuBoard = ({
       role="grid"
       aria-label={t("gomoku.board")}
       onPointerLeave={() => setHover(null)}
+      onPointerDown={(e) => {
+        sliding.current = canPlace && !direct ? e.pointerId : null;
+      }}
+      onPointerMove={slideTo}
+      onPointerUp={() => {
+        sliding.current = null;
+      }}
+      onPointerCancel={() => {
+        sliding.current = null;
+      }}
     >
       <svg className="go-lines" viewBox={`0 0 ${N} ${N}`} aria-hidden="true" focusable="false">
         {Array.from({ length: N }, (_, i) => (

@@ -1,28 +1,29 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { SudokuDifficulty, SudokuOptions } from "@oneshot/shared";
 import { SUDOKU_DIFFICULTIES, SUDOKU_HINTS_MAX } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Icon, Segmented, Sheet, Stepper, Toggle } from "../../ui/kit";
-import { SUDOKU_MISTAKE_CHOICES, loadSudokuOptions, saveSudokuOptions } from "./options";
+import { useLobbyOptions, useLobbySync } from "../chess/duel";
+import { SUDOKU_MISTAKE_CHOICES, loadSudokuOptions, sanitizeSudokuOptions, saveSudokuOptions } from "./options";
 
-/* Host-only lobby card for the selected sudoku game: the current options as
-   chips, and a sheet to change them. Every change is sent with
-   `room:selectGame` (the only place the server takes options), so the puzzle
-   the lobby's start button creates already uses them. */
-export const SudokuLobbySetup = () => {
+const parseOptions = (raw: Record<string, unknown>): SudokuOptions | null =>
+  SUDOKU_DIFFICULTIES.includes(raw.difficulty as SudokuDifficulty) ? sanitizeSudokuOptions(raw) : null;
+
+/* Lobby card for the selected sudoku game: the current options as chips, and
+   (host) a sheet to change them. The options live in the room state — every
+   change is sent with `room:selectGame`, the only place the server takes
+   them — so guests see the same chips read-only. */
+export const SudokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => {
   const t = useT();
-  const send = useRoomStore((s) => s.send);
-  const [options, setOptions] = useState<SudokuOptions>(loadSudokuOptions);
+  const [options, setOptions] = useLobbyOptions<SudokuOptions>("sudoku", parseOptions, loadSudokuOptions);
   const [open, setOpen] = useState(false);
+  useLobbySync("sudoku", options, readOnly);
 
-  // also on mount: picking the game in the lobby resets the server's options
-  useEffect(() => {
-    send({ type: "room:selectGame", gameId: "sudoku", options });
-    saveSudokuOptions(options);
-  }, [options, send]);
-
-  const patch = (part: Partial<SudokuOptions>) => setOptions((prev) => ({ ...prev, ...part }));
+  const patch = (part: Partial<SudokuOptions>) => {
+    const next = { ...options, ...part };
+    saveSudokuOptions(next);
+    setOptions(next);
+  };
   const mistakeLabel = (n: number) => (n === 0 ? t("sudoku.setup.unlimited") : String(n));
 
   return (
@@ -32,9 +33,11 @@ export const SudokuLobbySetup = () => {
           <Icon name="gear" />
           <span>{t("frame.setup.title")}</span>
         </h2>
-        <Button size="sm" className="su-lobby__edit" onClick={() => setOpen(true)}>
-          {t("sudoku.setup.edit")}
-        </Button>
+        {readOnly ? null : (
+          <Button size="sm" className="su-lobby__edit" onClick={() => setOpen(true)}>
+            {t("sudoku.setup.edit")}
+          </Button>
+        )}
       </div>
       <div className="su-lobby__chips">
         <Chip className="su-lobby__difficulty">{t(`sudoku.difficulty.${options.difficulty}`)}</Chip>

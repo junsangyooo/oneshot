@@ -132,6 +132,8 @@ test.describe("왕게임", () => {
       await expect(page.locator(".gf-top__round")).toHaveText("턴 1");
       await expect(page.locator(".gf-top .ui-chip--adult")).toHaveCount(0); // 순한맛: no 19+
     }
+    // a covered card says it opens (a blank card back read as "nothing to do")
+    for (const subject of subjects) await expect(subject.locator(".sc-card.is-covered")).toHaveText("탭해서 보기");
     const hostIsKing = king === pages[0];
     await expect(pages[1]!.locator(".gf-seat__pin--flag")).toHaveCount(hostIsKing ? 0 : 1);
 
@@ -190,7 +192,7 @@ test.describe("왕게임", () => {
     expect(total).toBeGreaterThanOrEqual(1);
     expect(total).toBeLessThanOrEqual(2);
     // the locked button's reason is on the status line, with the progress chip
-    await expect(king.locator(".gf-status__detail")).toHaveText(`빈칸 ${total}개 남았어요 (0/${total})`);
+    await expect(king.locator(".gf-status__detail")).toHaveText(`빈칸 0/${total}`);
     await expect(king.locator(".gf-progress")).toHaveText(`0/${total}`);
     const slots = await fillBlanks(king);
     await expect(king.locator(".gf-status__detail")).toHaveCount(0);
@@ -259,7 +261,7 @@ test.describe("왕게임", () => {
     // a number that is already placed says so instead of doing nothing
     await king.locator(".king-num.is-used").focus();
     await king.keyboard.press("Enter");
-    await expect(king.locator(".ui-toast")).toHaveText("이미 넣은 번호예요");
+    await expect(king.locator(".ui-toast")).toHaveText("이미 넣은 번호");
     await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
 
     // (b) a filled blank clears on Enter
@@ -276,6 +278,12 @@ test.describe("왕게임", () => {
     await king.keyboard.press("Enter");
     await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
     await expect(king.locator(".king-slot.is-active")).toHaveCount(0);
+
+    // a refresh mid-pick keeps the blank the king already filled (same deal)
+    await king.reload();
+    await expect(king.locator(".king-composer")).toBeVisible({ timeout: 10_000 });
+    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
+    await expect(king.locator(".king-num.is-used")).toHaveCount(1);
 
     // (c) Escape mid-drag removes the ghost and assigns nothing
     const card = king.locator(".king-num:not(.is-used)").first();

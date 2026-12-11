@@ -3,8 +3,8 @@ import type { GameCatalogItem, PartyRoomState, PublicPlayerState } from "@onesho
 import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
 import { GameLobbySetup } from "../games/registry";
-import { fmt, topicParticle, useLangStore, useT } from "../i18n";
-import { Button, ConfirmDialog, GameThumb, Icon, IconButton, PlayerSeat, Sheet, TopBar } from "../ui/kit";
+import { fmt, useLangStore, useT } from "../i18n";
+import { Button, Chip, ConfirmDialog, GameThumb, Icon, IconButton, PlayerSeat, Sheet, TopBar } from "../ui/kit";
 import { allMembers, memberOf } from "./members";
 import { RoomMenu } from "./RoomMenu";
 import type { SeatLayout } from "../ui/kit";
@@ -12,7 +12,7 @@ import { SettingsModal } from "../ui/SettingsSheet";
 import { GameDetailSheet } from "./GameDetailSheet";
 import { GamePicker } from "./GamePicker";
 import { InviteCard, InviteRow, InviteSheet } from "./Invite";
-import { gameMetaLine, titleOf } from "./gameInfo";
+import { gameMetaLine, isAdultGame, titleOf } from "./gameInfo";
 
 type RoomScreenProps = {
   roomState: PartyRoomState;
@@ -88,20 +88,21 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
           ? "max"
           : null;
   // how many must watch before the game fits (only while over the cap)
-  const mustWatch = selectedGame?.maxPlayers != null ? Math.max(0, players.length - selectedGame.maxPlayers) : 0;
+  const mustWatch =
+    selectedGame?.maxPlayers != null && !selectedGame.extraWatch // two-seat games seat themselves
+      ? Math.max(0, players.length - selectedGame.maxPlayers)
+      : 0;
   const lockReason = (() => {
     if (!selectedGame || !block) return null;
     const game = titleOf(lang, selectedGame);
-    const josa = lang === "ko" ? topicParticle(game) : "";
     if (block === "min") {
       return fmt(t("lobby.lock.min"), {
         game,
-        josa,
         min: selectedGame.minPlayers,
         need: selectedGame.minPlayers - seated,
       });
     }
-    return fmt(t("lobby.lock.max"), { game, josa, max: selectedGame.maxPlayers ?? 0, n: seated });
+    return fmt(t("lobby.lock.max"), { game, max: selectedGame.maxPlayers ?? 0, n: seated });
   })();
   const lockSub =
     block === "max" && selectedGame?.maxPlayers != null
@@ -247,6 +248,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
                 <span className="selected-game__meta">
                   <Icon name="users" />
                   <span>{gameMetaLine(lang, selectedGame)}</span>
+                  {isAdultGame(selectedGame.id) ? <Chip kind="adult">19+</Chip> : null}
                 </span>
                 {wide ? lockNode : null}
                 {wide ? sitCountNode : null}
@@ -279,7 +281,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
               </div>
             </section>
           ) : null}
-          {isHost && selectedGame ? <GameLobbySetup gameId={selectedGame.id} /> : null}
+          {selectedGame ? <GameLobbySetup gameId={selectedGame.id} readOnly={!isHost} /> : null}
 
           {/* wide: the game list sits inline — the host picks from it, guests read it */}
           {wide ? (

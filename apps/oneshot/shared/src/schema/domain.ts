@@ -48,6 +48,10 @@ export type GameCatalogItem = {
   supportsJoinInProgress: boolean;
   defaultOptions: Record<string, unknown>;
   status: "available" | "coming_soon";
+  /** Two-seat board games: with more people in the room the first `maxPlayers`
+   * (host first, then seat order) play and everyone else watches — the room is
+   * never "too many" for the game. */
+  extraWatch?: boolean;
 };
 
 export type GameResult = {
@@ -117,6 +121,9 @@ export type PartyRoomState = {
    * back into `players` when the game ends / before the next one starts). */
   spectators?: Record<PlayerId, PublicPlayerState>;
   spectatorCount?: number;
+  /** Options the host chose for the selected game (sent with room:selectGame).
+   * Never secret: every member's lobby shows them. */
+  selectedGameOptions?: Record<string, unknown>;
   /** Lobby/results: why room:startGame would be refused for the selected game. */
   startBlock?: StartBlock | null;
   /** Game: the single actor the game is waiting on (null = nobody / everyone). */

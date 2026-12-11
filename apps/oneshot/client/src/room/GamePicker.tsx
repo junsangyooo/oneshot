@@ -35,7 +35,7 @@ export const GamePicker = ({
               key={game.id}
               id={game.id}
               title={titleOf(lang, game)}
-              meta={gameMetaLine(lang, game)}
+              meta={gameMetaLine(lang, game, playerCount)}
               tag={gameStyle(lang, game.id)}
               adult={isAdultGame(game.id)}
               selected={game.id === selectedId}

@@ -7,7 +7,7 @@ import type { Lang } from "../i18n";
 /* Display helpers shared by every place a game is listed (home preview,
    lobby picker, detail sheet, selected-game card). */
 
-type Range = Pick<GameCatalogItem, "minPlayers" | "maxPlayers">;
+type Range = Pick<GameCatalogItem, "minPlayers" | "maxPlayers" | "extraWatch">;
 
 export const playersLabel = (lang: Lang, game: Range): string => {
   const vars = { min: game.minPlayers, max: game.maxPlayers ?? 0 };
@@ -16,12 +16,24 @@ export const playersLabel = (lang: Lang, game: Range): string => {
   return fmt(lookup(lang, "players.range") ?? "", vars);
 };
 
-/** "2명~ · 10~30분" — player range and rough play time */
-export const gameMetaLine = (lang: Lang, game: GameCatalogItem): string =>
-  [playersLabel(lang, game), lookup(lang, `gametime.${game.id}`)].filter(Boolean).join(" · ");
+/** two-seat games with more people in the room: "2명 대국 · 1명 관전" */
+export const watchNote = (lang: Lang, game: Range, count: number): string | null =>
+  game.extraWatch && game.maxPlayers !== null && count > game.maxPlayers
+    ? fmt(lookup(lang, "picker.watch") ?? "", { max: game.maxPlayers, n: count - game.maxPlayers })
+    : null;
+
+/** "2명~ · 10~30분" — player range and rough play time. With `count` (the
+ * room's size) a two-seat game says who watches instead of its range. */
+export const gameMetaLine = (lang: Lang, game: GameCatalogItem, count?: number): string =>
+  [
+    (count === undefined ? null : watchNote(lang, game, count)) ?? playersLabel(lang, game),
+    lookup(lang, `gametime.${game.id}`),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 export const gameStyle = (lang: Lang, id: GameId): string =>
-  lookup(lang, `gamestyle.${id}`) ?? lookup(lang, `gametag.${id}`) ?? "";
+  lookup(lang, `gamestyle.${id}`) ?? "";
 
 export const isAdultGame = (id: GameId): boolean => ADULT_GAMES.has(id);
 
@@ -46,7 +58,8 @@ export const fitReason = (lang: Lang, game: Range, count: number): string | null
   if (count < game.minPlayers) {
     return fmt(lookup(lang, "picker.reason.min") ?? "", { min: game.minPlayers, need: game.minPlayers - count });
   }
-  if (game.maxPlayers !== null && count > game.maxPlayers) {
+  // two play and the rest watch: never "too many"
+  if (game.maxPlayers !== null && count > game.maxPlayers && !game.extraWatch) {
     return fmt(lookup(lang, "picker.reason.max") ?? "", { max: game.maxPlayers, over: count - game.maxPlayers });
   }
   return null;

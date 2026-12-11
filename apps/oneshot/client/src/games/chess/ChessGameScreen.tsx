@@ -30,6 +30,7 @@ import { ChessBoard } from "./ChessBoard";
 import { ChessPieceArt } from "./ChessPieces";
 import {
   ClaimChip,
+  NameTitle,
   OfferChip,
   Offers,
   ResignConfirm,
@@ -37,6 +38,7 @@ import {
   formatClock,
   useGameAction,
   useNow,
+  useOfferAnswers,
   useServerSkew,
   watcherCount,
 } from "./duel";
@@ -256,6 +258,13 @@ export const ChessGameScreen = ({
     act(CHESS_ACTIONS.flag);
   }, [runningLeft, linkLost, act, now]);
 
+  const withdrew = useOfferAnswers({
+    takebackMine: !!myColor && pub?.takebackRequest?.by === myColor,
+    drawMine: !!myColor && pub?.drawOffer === myColor,
+    plies: pub?.moves.length ?? 0,
+    ended,
+  });
+
   const frame = { gameId: "chess" as const, roomState, currentPlayerId };
   if (!pub) return <GameFrame {...frame} className="scr--chess" status={{ title: "" }} loading />;
 
@@ -282,14 +291,33 @@ export const ChessGameScreen = ({
   /* status */
   const result = chessResultText(t, pub, roomState);
   const check = !ended && pub.inCheck;
-  const turnText = myTurn ? t("duel.turn.mine") : fmt(t("duel.turn.other"), { name: nameOf(pub.turn) });
-  const title = ended ? `${result.headline} · ${result.reason}` : check ? `${t("chess.check")} · ${turnText}` : turnText;
+  // a long nickname is shortened, the reason / "차례" never is
+  const winnerColor = pub.result?.winner ?? null;
+  const title = ended ? (
+    winnerColor ? (
+      <NameTitle template={t("duel.wins")} name={nameOf(winnerColor)} rest={` · ${result.reason}`} />
+    ) : (
+      `${result.headline} · ${result.reason}`
+    )
+  ) : myTurn ? (
+    `${check ? `${t("chess.check")} · ` : ""}${t("duel.turn.mine")}`
+  ) : (
+    <NameTitle template={`${check ? `${t("chess.check")} · ` : ""}${t("duel.turn.other")}`} name={nameOf(pub.turn)} />
+  );
 
   /* requests */
   const iMoved = !!myColor && pub.moves.some((m) => m.color === myColor);
   const takebackBusy = pub.takebackRequest !== null;
   const drawMine = !!myColor && pub.drawOffer === myColor;
-  const takebackWhy = !iMoved ? t("duel.takeback.none") : takebackBusy ? t("duel.waiting") : null;
+  const asked = (kind: "takeback" | "draw") => !!myColor && !!pub.asked?.[kind].includes(myColor);
+  const takebackWhy = !iMoved
+    ? t("duel.takeback.none")
+    : takebackBusy
+      ? t("duel.waiting")
+      : asked("takeback")
+        ? t("duel.afterMove")
+        : null;
+  const drawWhy = drawMine ? t("duel.waiting") : asked("draw") ? t("duel.afterMove") : null;
   const playing = !!myColor && !ended;
   const actions: FrameMenuItem[] = playing
     ? [
@@ -305,8 +333,8 @@ export const ChessGameScreen = ({
           id: "draw",
           label: t("duel.draw.offer"),
           icon: "minus",
-          disabled: drawMine,
-          sub: drawMine ? t("duel.waiting") : undefined,
+          disabled: drawWhy !== null,
+          sub: drawWhy ?? undefined,
           onSelect: () => act(CHESS_ACTIONS.offerDraw),
         },
         { id: "resign", label: t("duel.resign"), icon: "close", danger: true, onSelect: () => setResignOpen(true) },
@@ -318,7 +346,15 @@ export const ChessGameScreen = ({
     const from = pub.drawOffer;
     offers.push(
       from === myColor ? (
-        <OfferChip key="draw" kind="draw" text={t("duel.draw.sent")} onCancel={() => act(CHESS_ACTIONS.declineDraw)} />
+        <OfferChip
+          key="draw"
+          kind="draw"
+          text={t("duel.draw.sent")}
+          onCancel={() => {
+            withdrew("draw");
+            act(CHESS_ACTIONS.declineDraw);
+          }}
+        />
       ) : (
         <OfferChip
           key="draw"
@@ -338,7 +374,10 @@ export const ChessGameScreen = ({
           key="takeback"
           kind="takeback"
           text={t("duel.takeback.sent")}
-          onCancel={() => act(CHESS_ACTIONS.declineTakeback)}
+          onCancel={() => {
+            withdrew("takeback");
+            act(CHESS_ACTIONS.declineTakeback);
+          }}
         />
       ) : (
         <OfferChip
@@ -377,6 +416,15 @@ export const ChessGameScreen = ({
     />
   );
   const panel = band === "wide" || band === "tablet";
+  /* On a landscape phone the frame's dock column would squeeze the bars under
+     the board, so the button sits in the stage beside it (like gomoku's). */
+  const toResult = onShowResult ? (
+    <ActionDock>
+      <Button kind="primary" size="lg" className="du-toresult" onClick={onShowResult}>
+        {t("duel.showResult")}
+      </Button>
+    </ActionDock>
+  ) : null;
 
   return (
     <GameFrame
@@ -391,18 +439,9 @@ export const ChessGameScreen = ({
       spectator={!myColor}
       menu={band === "wide" ? [] : actions}
       leaveNote={playing ? t("duel.leave.note") : undefined}
-      dock={
-        onShowResult ? (
-          <ActionDock>
-            <Button kind="primary" size="lg" className="du-toresult" onClick={onShowResult}>
-              {t("duel.showResult")}
-            </Button>
-          </ActionDock>
-        ) : null
-      }
+      dock={band === "landscape" ? null : toResult}
     >
       <div className="du-stage" data-turn={pub.turn} data-plies={pub.moves.length}>
-        {offers.length > 0 ? <Offers>{offers}</Offers> : null}
         {bar("top", top)}
         <div className="du-boardwrap">
           <div className="du-boardfit">
@@ -413,13 +452,19 @@ export const ChessGameScreen = ({
               myColor={myColor}
               canMove={canMove}
               lastMove={pending?.last ?? pub.lastMove}
-              checkSquare={pending ? null : pub.checkSquare}
+              // a game that ended some other way (time, resignation) leaves no check to answer
+              checkSquare={pending || (ended && pub.result?.reason !== "checkmate") ? null : pub.checkSquare}
               onMove={move}
             />
           </div>
         </div>
+        {band === "landscape" && toResult ? <div className="ch-stagedock">{toResult}</div> : null}
         {bar("bottom", bottom)}
-        {panel ? <MovePanel moves={pub.moves} /> : <MoveStrip moves={pub.moves} />}
+        {/* offers cover the move list instead of pushing the board down mid-game */}
+        <div className={cx("du-foot", panel && "du-foot--panel")}>
+          {panel ? <MovePanel moves={pub.moves} /> : <MoveStrip moves={pub.moves} />}
+          {offers.length > 0 ? <Offers>{offers}</Offers> : null}
+        </div>
         {band === "wide" && actions.length > 0 ? (
           <div className="du-actions">
             {actions.map((item) => (

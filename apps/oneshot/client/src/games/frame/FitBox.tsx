@@ -27,6 +27,11 @@ export const FitBox = ({
     const fit = () => {
       inner.style.width = "100%";
       inner.style.transform = "none";
+      // `--gf-fit` = the scale in force. Touch targets inside divide by it
+      // (`calc(var(--size-touch) / var(--gf-fit, 1))`) so they stay 44px on
+      // screen however far the stage shrinks; it is set at every probe so the
+      // measured height already includes that compensation.
+      outer.style.setProperty("--gf-fit", "1");
       const box = getComputedStyle(outer);
       const avail = outer.clientHeight - parseFloat(box.paddingTop) - parseFloat(box.paddingBottom);
       let scale = 1;
@@ -36,10 +41,12 @@ export const FitBox = ({
         for (let i = 0; i < 8; i += 1) {
           const mid = (lo + hi) / 2;
           inner.style.width = `${100 / mid}%`;
+          outer.style.setProperty("--gf-fit", String(mid));
           if (inner.scrollHeight * mid <= avail) lo = mid;
           else hi = mid;
         }
         scale = lo;
+        outer.style.setProperty("--gf-fit", String(scale));
         inner.style.width = `${100 / scale}%`;
         inner.style.transform = `scale(${scale})`;
       }

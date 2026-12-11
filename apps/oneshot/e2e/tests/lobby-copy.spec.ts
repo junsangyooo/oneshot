@@ -22,11 +22,11 @@ test("code button copies the code, link button copies the invite URL", async ({ 
   const link = `${new URL(page.url()).origin}/r/${code}`;
 
   await page.getByRole("button", { name: "코드 복사" }).click();
-  await expect(page.locator(".ui-toast")).toHaveText("코드를 복사했어요"); // feedback
+  await expect(page.locator(".ui-toast")).toHaveText("코드 복사됨"); // feedback
   expect(await clipboard(page)).toBe(code);
 
   await page.getByRole("button", { name: "링크 복사" }).click();
-  await expect(page.locator(".ui-toast")).toHaveText("링크를 복사했어요");
+  await expect(page.locator(".ui-toast")).toHaveText("링크 복사됨");
   expect(await clipboard(page)).toBe(link);
 
   // headless Chromium has no navigator.share → no share button anywhere (no dead button)

@@ -479,11 +479,14 @@ describe("GomokuModule — QA#24 one draw offer / takeback request per move", ()
     play(m, [[7, 7]]);
     expect(act(m, B, GOMOKU_ACTIONS.requestTakeback).ok).toBe(true);
     expect(act(m, W, GOMOKU_ACTIONS.declineTakeback).ok).toBe(true);
+    // the lock is public, so the button can say why before it is pressed
+    expect(pub(m).asked).toEqual({ takeback: ["black"], draw: [] });
     for (let i = 0; i < 5; i += 1) {
       expect(act(m, B, GOMOKU_ACTIONS.requestTakeback)).toMatchObject({ ok: false, code: "INVALID_ACTION" });
       expect(pub(m).takebackRequest).toBeNull();
     }
     expect(place(m, W, 8, 8).ok).toBe(true);
+    expect(pub(m).asked).toEqual({ takeback: [], draw: [] });
     expect(act(m, B, GOMOKU_ACTIONS.requestTakeback).ok).toBe(true);
   });
 });

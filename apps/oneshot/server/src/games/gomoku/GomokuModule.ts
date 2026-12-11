@@ -197,6 +197,10 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
       forbidden: playing ? this.forbidden.map((p) => ({ ...p })) : [],
       takebackRequest: this.takebackRequest ? { ...this.takebackRequest } : null,
       drawOffer: this.drawOffer ? { ...this.drawOffer } : null,
+      asked: {
+        takeback: (["black", "white"] as const).filter((c) => this.lastTakebackAt[c] === this.moves.length),
+        draw: (["black", "white"] as const).filter((c) => this.lastDrawOfferAt[c] === this.moves.length),
+      },
       disconnectedSince: { ...this.disconnectedSince },
       claimAfterMs: GOMOKU_CLAIM_AFTER_MS,
       result: this.result ? { ...this.result } : null,

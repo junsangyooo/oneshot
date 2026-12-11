@@ -40,7 +40,8 @@
 .go-board {
   position: relative; display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); grid-template-rows: repeat(15, minmax(0, 1fr));
   border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control); background: var(--go-board);
-  touch-action: manipulation; user-select: none; -webkit-user-select: none;
+  /* the board never scrolls, and a finger sliding over it moves the mark (AGENTS §7-3) */
+  touch-action: none; user-select: none; -webkit-user-select: none;
 }
 .go-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .go-lines line { stroke: var(--go-line); stroke-width: 1px; vector-effect: non-scaling-stroke; }

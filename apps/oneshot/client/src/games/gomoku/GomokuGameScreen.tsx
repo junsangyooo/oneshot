@@ -17,12 +17,14 @@ import { useLockRelease } from "../frame/useLockRelease";
 import type { GameScreenProps } from "../registry";
 import {
   ClaimChip,
+  NameTitle,
   OfferChip,
   Offers,
   ResignConfirm,
   SpectatorCount,
   useGameAction,
   useNow,
+  useOfferAnswers,
   useServerSkew,
   watcherCount,
 } from "../chess/duel";
@@ -157,6 +159,13 @@ export const GomokuGameScreen = ({
     act(GOMOKU_ACTIONS.timeout, { turnNumber });
   }, [expired, linkLost, act, turnNumber, now]);
 
+  const withdrew = useOfferAnswers({
+    takebackMine: !!myColor && pub?.takebackRequest?.from === myColor,
+    drawMine: !!myColor && pub?.drawOffer?.from === myColor,
+    plies: pub?.moves.length ?? 0,
+    ended,
+  });
+
   const frame = { gameId: "gomoku" as const, roomState, currentPlayerId };
   if (!pub) return <GameFrame {...frame} className="scr--gomoku" status={{ title: "" }} loading />;
 
@@ -185,10 +194,14 @@ export const GomokuGameScreen = ({
 
   /* status */
   const result = gomokuResultText(t, pub, roomState);
+  // a long nickname is shortened, the reason / "차례" never is
+  const winnerColor = pub.result?.winner ?? null;
   const title = ended
-    ? `${result.headline} · ${result.reason}`
+    ? winnerColor
+      ? <NameTitle template={t("duel.wins")} name={nameOf(winnerColor)} rest={` · ${result.reason}`} />
+      : `${result.headline} · ${result.reason}`
     : !myTurn
-      ? fmt(t("duel.turn.other"), { name: nameOf(pub.turn) })
+      ? <NameTitle template={t("duel.turn.other")} name={nameOf(pub.turn)} />
       : banReason
         ? fmt(t("gomoku.banned.status"), { reason: t(`gomoku.banned.${banReason}`) })
         : preview || direct
@@ -197,7 +210,15 @@ export const GomokuGameScreen = ({
 
   /* requests */
   const iMoved = !!myColor && pub.moves.some((m) => m.color === myColor);
-  const takebackWhy = !iMoved ? t("duel.takeback.none") : pub.takebackRequest ? t("duel.waiting") : null;
+  const asked = (kind: "takeback" | "draw") => !!myColor && !!pub.asked?.[kind].includes(myColor);
+  const takebackWhy = !iMoved
+    ? t("duel.takeback.none")
+    : pub.takebackRequest
+      ? t("duel.waiting")
+      : asked("takeback")
+        ? t("duel.afterMove")
+        : null;
+  const drawWhy = pub.drawOffer ? t("duel.waiting") : asked("draw") ? t("duel.afterMove") : null;
   const actions: FrameMenuItem[] = playing
     ? [
         {
@@ -212,8 +233,8 @@ export const GomokuGameScreen = ({
           id: "draw",
           label: t("duel.draw.offer"),
           icon: "minus",
-          disabled: pub.drawOffer !== null,
-          sub: pub.drawOffer ? t("duel.waiting") : undefined,
+          disabled: drawWhy !== null,
+          sub: drawWhy ?? undefined,
           onSelect: () => act(GOMOKU_ACTIONS.offerDraw),
         },
         { id: "resign", label: t("duel.resign"), icon: "close", danger: true, onSelect: () => setResignOpen(true) },
@@ -225,7 +246,15 @@ export const GomokuGameScreen = ({
     const from = pub.drawOffer.from;
     offers.push(
       from === myColor ? (
-        <OfferChip key="draw" kind="draw" text={t("duel.draw.sent")} onCancel={() => act(GOMOKU_ACTIONS.declineDraw)} />
+        <OfferChip
+          key="draw"
+          kind="draw"
+          text={t("duel.draw.sent")}
+          onCancel={() => {
+            withdrew("draw");
+            act(GOMOKU_ACTIONS.declineDraw);
+          }}
+        />
       ) : (
         <OfferChip
           key="draw"
@@ -245,7 +274,10 @@ export const GomokuGameScreen = ({
           key="takeback"
           kind="takeback"
           text={t("duel.takeback.sent")}
-          onCancel={() => act(GOMOKU_ACTIONS.declineTakeback)}
+          onCancel={() => {
+            withdrew("takeback");
+            act(GOMOKU_ACTIONS.declineTakeback);
+          }}
         />
       ) : (
         <OfferChip
@@ -328,7 +360,6 @@ export const GomokuGameScreen = ({
       dock={dockInStage ? null : dock}
     >
       <div className="du-stage go-stage" data-turn={pub.turn} data-moves={pub.moves.length} data-rule={pub.rule}>
-        {offers.length > 0 ? <Offers>{offers}</Offers> : null}
         <PlayerBar
           place="top"
           color={top}
@@ -367,6 +398,8 @@ export const GomokuGameScreen = ({
         >
           {numberToggle}
         </PlayerBar>
+        {/* under the board: an offer arriving mid-game must not move the points */}
+        {offers.length > 0 ? <Offers>{offers}</Offers> : null}
         {band === "wide" && actions.length > 0 ? (
           <div className="du-actions">
             {actions.map((item) => (

@@ -28,9 +28,14 @@ test("home screen exposes create and join flows", async ({ page }) => {
   await expect(page.locator(".ui-topbar__title")).toHaveText("OneShot");
   await expect(page.getByRole("button", { name: "방 만들기" })).toBeVisible();
   await expect(page.getByRole("button", { name: "참여", exact: true })).toBeVisible();
-  // create stays disabled until a nickname is entered; join until a code is typed
-  await expect(page.getByRole("button", { name: "방 만들기" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "참여", exact: true })).toBeDisabled();
+  // neither button is a dead grey block: pressing one with nothing typed says what is missing
+  await expect(page.getByRole("button", { name: "방 만들기" })).toBeEnabled();
+  await page.getByRole("button", { name: "참여", exact: true }).click();
+  await expect(page.locator(".ui-code .ui-field__error")).toBeVisible();
+  await page.getByRole("button", { name: "방 만들기" }).click();
+  await expect(page.locator(".ui-field__error").first()).toBeVisible();
+  await expect(page.getByLabel("닉네임", { exact: true })).toBeFocused();
+  await expect(page.locator(".scr--home")).toBeVisible();
   // the game preview lists every available game in both themes (functional parity)
   const pop = await page.locator(".scr--home .ui-gamecard").count();
   expect(pop).toBeGreaterThanOrEqual(8);
@@ -40,7 +45,7 @@ test("home screen exposes create and join flows", async ({ page }) => {
 
 test("an invite link to a room that does not exist lands on the room-not-found state", async ({ page }) => {
   await page.goto("/r/ZZZZ");
-  await expect(page.getByRole("heading", { name: "방을 찾을 수 없어요" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("heading", { name: "없는 방" })).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: "홈으로" }).click();
   await expect(page.locator(".scr--home")).toBeVisible();
   expect(new URL(page.url()).pathname).toBe("/");
@@ -61,7 +66,7 @@ test("host creates, guest joins, host reaches kinggame setup", async ({ browser 
 
   // the guest has no start button at all — only a line saying the host starts
   await expect(guest.locator(".lobby-start")).toHaveCount(0);
-  await expect(guest.getByText("방장이 시작해요")).toBeVisible();
+  await expect(guest.getByText("방장 시작 대기")).toBeVisible();
   // host is marked with a flag (the crown is reserved for the king game)
   await expect(host.locator(".ui-seat.is-host .ui-seat__flag")).toHaveCount(1);
   await expect(host.locator(".ui-seat.is-me")).toHaveCount(1);
@@ -111,7 +116,7 @@ test("guests read the game list and detail but cannot pick", async ({ browser })
   await expect(guest.locator(".detail-sheet")).toBeVisible();
   await expect(guest.locator(".detail-howto__list li")).toHaveCount(3);
   await expect(guest.locator(".detail-pick")).toHaveCount(0);
-  await expect(guest.getByText("방장이 고를 수 있어요")).toBeVisible();
+  await expect(guest.getByText("방장만 선택 가능")).toBeVisible();
   // full rules expand in flow
   const toggle = guest.locator(".detail-rules__toggle");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -151,7 +156,7 @@ test("kick requires confirmation and removes the guest", async ({ browser }) => 
   await host.getByRole("button", { name: "게스트 내보내기" }).click();
   await host.getByRole("button", { name: "내보내기", exact: true }).click();
 
-  await expect(guest.getByText("방에서 나왔어요")).toBeVisible({ timeout: 10_000 });
+  await expect(guest.getByText("방에서 내보내짐")).toBeVisible({ timeout: 10_000 });
   await expect(host.locator(".lobby-players .ui-seat")).toHaveCount(1);
 
   await guestContext.close();
@@ -187,7 +192,7 @@ test("results: only the host gets next-action buttons; 'pick next game' opens th
   await expect(host.locator(".results-replay")).toHaveText("한 판 더");
   await expect(host.locator(".results-replay")).toHaveClass(/ui-btn--primary/);
   await expect(host.locator(".results-next")).toHaveText("다른 게임");
-  await expect(host.getByRole("button", { name: "고르지 않고 로비로" })).toBeVisible();
+  await expect(host.getByRole("button", { name: "로비로" })).toBeVisible();
 
   // one tap from results to the picker sheet (host device only)
   await host.locator(".results-next").click();

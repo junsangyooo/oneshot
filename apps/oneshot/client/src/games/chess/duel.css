@@ -6,6 +6,10 @@
    ========================================================= */
 .du-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+.du-title { display: flex; min-width: 0; max-width: 100%; }
+.du-title__name { flex: 0 1 auto; min-width: 1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.du-title__fix { flex: 0 0 auto; white-space: pre; }
+
 /* ---------- stage: offers · their bar · board · my bar · (extras) ---------- */
 .du-stage { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--gf-gap); }
 .du-boardwrap { position: relative; flex: 0 1 auto; width: 100%; aspect-ratio: 1; min-height: 0; min-width: 0; }
@@ -41,6 +45,15 @@
   font-weight: var(--type-body-strong-style); font-size: var(--type-caption-size); line-height: 1.2;
 }
 .du-offer .ui-btn { flex: 0 0 auto; min-height: var(--size-touch); }
+
+/* chess: the move list's slot. Offers lie over it (phone · tablet), so the
+   board keeps its place when one arrives. Beside the board the offers have a
+   cell of their own and the slot dissolves. */
+.du-foot { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.du-foot--panel { flex: 1 1 0; min-height: 96px; }
+.du-foot > .du-offers { position: absolute; z-index: 2; top: 0; left: 0; right: 0; min-height: 100%; align-content: start; background: var(--bg-default); }
+.gf[data-band="landscape"] .du-foot, .du-play[data-band="wide"] .du-foot { display: contents; }
+.gf[data-band="landscape"] .du-foot > .du-offers, .du-play[data-band="wide"] .du-foot > .du-offers { position: static; min-height: 0; background: none; }
 
 /* ---------- wide-screen panel buttons ---------- */
 .du-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-inline); }
@@ -94,7 +107,7 @@
 .du-lobby__seats { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); }
 .du-lobby__seats.is-bad { color: var(--status-warning); }
 .du-lobby__seats .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); flex: 0 0 auto; }
-.du-lobby__members { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: var(--space-tight); }
+.du-lobby__members { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-tight); }
 .du-member {
   display: flex; align-items: center; gap: var(--space-snug); min-width: 0; min-height: var(--size-touch);
   padding: var(--space-hairline) var(--space-inline); border: var(--border-width) solid var(--border-disabled);
@@ -102,6 +115,7 @@
   font: inherit; font-size: var(--type-label-size); text-align: left; cursor: pointer;
 }
 .du-member.is-on { border-color: var(--border-default); background: var(--bg-raised); color: var(--text-primary); font-weight: var(--type-body-strong-style); }
+.du-member.is-static { border-color: transparent; cursor: default; }
 .du-member .ui-avatar { flex: 0 0 auto; width: var(--size-24); height: var(--size-24); }
 .du-member__name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .du-member__role { flex: 0 0 auto; font-size: var(--type-caption-size); }

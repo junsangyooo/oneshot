@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { GameId, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
@@ -42,6 +42,19 @@ export const useNow = (active: boolean, ms = 250): number => {
 export const formatClock = (ms: number): string => {
   const total = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+};
+
+/* A status line with a nickname in it ("{name} 승 · 기권"): a long name is the
+   part that gets shortened, never the reason or "차례". `template` holds {name}. */
+export const NameTitle = ({ template, name, rest = "" }: { template: string; name: string; rest?: string }) => {
+  const [before = "", after = ""] = template.split("{name}");
+  return (
+    <span className="du-title">
+      {before ? <span className="du-title__fix">{before}</span> : null}
+      <span className="du-title__name">{name}</span>
+      <span className="du-title__fix">{`${after}${rest}`}</span>
+    </span>
+  );
 };
 
 /* ---------- spectators ---------- */
@@ -129,6 +142,44 @@ export const ClaimChip = ({
   );
 };
 
+/* My own request vanished without me cancelling it and without being
+   granted: the opponent said no, or simply played on. Say so — otherwise the
+   chip just disappears. `plies` is the move count (a granted takeback lowers
+   it, a move played raises it). */
+export const useOfferAnswers = ({
+  takebackMine,
+  drawMine,
+  plies,
+  ended,
+}: {
+  takebackMine: boolean;
+  drawMine: boolean;
+  plies: number;
+  ended: boolean;
+}): ((kind: "takeback" | "draw") => void) => {
+  const t = useT();
+  const prev = useRef({ takebackMine, drawMine, plies });
+  const withdrawn = useRef<{ takeback: boolean; draw: boolean }>({ takeback: false, draw: false });
+  useEffect(() => {
+    const before = prev.current;
+    prev.current = { takebackMine, drawMine, plies };
+    for (const kind of ["takeback", "draw"] as const) {
+      const was = kind === "takeback" ? before.takebackMine : before.drawMine;
+      const is = kind === "takeback" ? takebackMine : drawMine;
+      if (!was || is) continue;
+      const mine = withdrawn.current[kind];
+      withdrawn.current[kind] = false;
+      if (mine || ended || plies < before.plies) continue;
+      useRoomStore.setState({
+        toast: `${t(`duel.answer.${kind}`)} · ${t(plies > before.plies ? "duel.answer.moved" : "duel.answer.declined")}`,
+      });
+    }
+  }, [takebackMine, drawMine, plies, ended, t]);
+  return useCallback((kind) => {
+    withdrawn.current[kind] = true;
+  }, []);
+};
+
 export const ResignConfirm = ({
   open,
   onClose,
@@ -184,11 +235,63 @@ export const SetupGroup = ({ label, children }: { label: string; children: React
   </section>
 );
 
-/** who the server will seat: members not sitting out, in seat order */
+/** Who the server will seat (same rule as the server's `tableFor`): members
+ * not sitting out in seat order; with more than two, the host and then seat
+ * order take the two seats and everyone else watches. */
 export const useSeated = (): { members: PublicPlayerState[]; seated: PublicPlayerState[] } => {
   const roomPlayers = useRoomStore((s) => s.roomState?.players);
   const members = Object.values(roomPlayers ?? {}).sort((a, b) => a.seatIndex - b.seatIndex);
-  return { members, seated: members.filter((p) => !p.sittingOut) };
+  const willing = members.filter((p) => !p.sittingOut);
+  if (willing.length <= 2) return { members, seated: willing };
+  const chosen = [...willing].sort((a, b) => Number(b.isHost) - Number(a.isHost)).slice(0, 2);
+  return { members, seated: willing.filter((p) => chosen.includes(p)) };
+};
+
+/* The options of the selected game live in the room state (the server keeps
+   what the host last sent with room:selectGame), so every lobby — the host's
+   after a reload, a new host's, a guest's read-only card — shows the same
+   thing. `draft` is the host's edit until the server echoes it. */
+export const useLobbyOptions = <T,>(
+  gameId: GameId,
+  parse: (raw: Record<string, unknown>) => T | null,
+  fallback: () => T,
+): [T, (next: T) => void] => {
+  const raw = useRoomStore((s) =>
+    s.roomState?.selectedGameId === gameId ? (s.roomState.selectedGameOptions ?? null) : null,
+  );
+  const fromRoom = raw && Object.keys(raw).length > 0 ? parse(raw) : null;
+  const [draft, setDraft] = useState<T | null>(null);
+  const roomKey = fromRoom ? JSON.stringify(fromRoom) : "";
+  const draftKey = draft ? JSON.stringify(draft) : "";
+  useEffect(() => {
+    if (!draftKey) return;
+    if (draftKey === roomKey) {
+      setDraft(null);
+      return;
+    }
+    // an edit the server never took must not hide the room's real options
+    const timer = window.setTimeout(() => setDraft(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [draftKey, roomKey]);
+  return [draft ?? fromRoom ?? fallback(), setDraft];
+};
+
+/** Host: keep the room's stored options equal to `options`. Sent only when
+ * the room holds something else — a card that mounts on the way through the
+ * lobby ("한 판 더") must not send a selectGame that lands after the game has
+ * started. */
+export const useLobbySync = (gameId: GameId, options: object, readOnly: boolean): void => {
+  const send = useRoomStore((s) => s.send);
+  const wire = JSON.stringify(options);
+  const roomWire = useRoomStore((s) =>
+    s.roomState?.phase === "lobby" && s.roomState.selectedGameId === gameId
+      ? JSON.stringify(s.roomState.selectedGameOptions ?? null)
+      : null,
+  );
+  useEffect(() => {
+    if (readOnly || roomWire === null || roomWire === wire) return;
+    send({ type: "room:selectGame", gameId, options: JSON.parse(wire) as Record<string, unknown> });
+  }, [wire, roomWire, gameId, send, readOnly]);
 };
 
 export const LobbySetupCard = ({
@@ -196,36 +299,54 @@ export const LobbySetupCard = ({
   options,
   chips,
   sheetTitle,
+  readOnly = false,
   children,
 }: {
   gameId: GameId;
-  /** sent to the server whenever it changes (and once on mount: picking a game resets them) */
+  /** what the server should hold; sent whenever the room has something else */
   options: Record<string, unknown>;
   chips: ReactNode;
   sheetTitle: string;
+  /** a guest's card: the host's choices, nothing to press */
+  readOnly?: boolean;
   children: ReactNode;
 }) => {
   const t = useT();
   const send = useRoomStore((s) => s.send);
   const { members, seated } = useSeated();
   const [open, setOpen] = useState(false);
-  const wire = JSON.stringify(options);
-  useEffect(() => {
-    send({ type: "room:selectGame", gameId, options: JSON.parse(wire) as Record<string, unknown> });
-  }, [wire, gameId, send]);
+  useLobbySync(gameId, options, readOnly);
 
-  // two play, the rest watch: with more than two in the room the host says who plays
+  // two play, the rest watch: with more than two in the room the host may say who plays
   const choosePlayers = members.length > 2 || seated.length !== members.length;
+  const playing = new Set(seated.map((p) => p.id));
+  /* Make exactly `ids` the table: everyone else sits out, so nobody slides
+     into a seat the host just emptied. */
+  const setTable = (ids: string[]) => {
+    for (const p of members) {
+      const sitOut = !ids.includes(p.id);
+      if (!!p.sittingOut !== sitOut) send({ type: "room:sitOut", playerId: p.id, sitOut });
+    }
+  };
+  const toggle = (p: PublicPlayerState) => {
+    const table = seated.map((x) => x.id);
+    if (playing.has(p.id)) setTable(table.filter((id) => id !== p.id));
+    else if (table.length < 2) setTable([...table, p.id]);
+    // both seats taken: the newcomer takes the second one
+    else setTable([table[0]!, p.id]);
+  };
   return (
-    <section className="du-lobby" data-game={gameId}>
+    <section className="du-lobby" data-game={gameId} data-readonly={readOnly ? "1" : undefined}>
       <div className="du-lobby__head">
         <h2 className="du-lobby__title">
           <Icon name="gear" />
           <span>{t("frame.setup.title")}</span>
         </h2>
-        <Button size="sm" className="du-lobby__edit" onClick={() => setOpen(true)}>
-          {t("duel.setup.edit")}
-        </Button>
+        {readOnly ? null : (
+          <Button size="sm" className="du-lobby__edit" onClick={() => setOpen(true)}>
+            {t("duel.setup.edit")}
+          </Button>
+        )}
       </div>
       <div className="du-lobby__chips">{chips}</div>
       {choosePlayers ? (
@@ -233,40 +354,56 @@ export const LobbySetupCard = ({
           <p className={cx("du-lobby__seats", seated.length !== 2 && "is-bad")}>
             <Icon name="eye" />
             <span>
-              {seated.length === 2 ? t("duel.setup.watch") : fmt(t("duel.setup.pick2"), { n: seated.length })}
+              {seated.length === 2
+                ? fmt(t("duel.setup.watchN"), { n: members.length - 2 })
+                : fmt(t("duel.setup.pick2"), { n: seated.length })}
             </span>
           </p>
           <div className="du-lobby__members">
-            {members.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={cx("du-member", !p.sittingOut && "is-on")}
-                data-member={p.nickname}
-                aria-pressed={!p.sittingOut}
-                onClick={() => send({ type: "room:sitOut", playerId: p.id, sitOut: !p.sittingOut })}
-              >
-                <Avatar avatarKey={p.avatarKey} size="sm" />
-                <span className="du-member__name">{p.nickname}</span>
-                <span className="du-member__role">{p.sittingOut ? t("duel.setup.watching") : t("duel.setup.playing")}</span>
-              </button>
-            ))}
+            {members.map((p) => {
+              const on = playing.has(p.id);
+              const body = (
+                <>
+                  <Avatar avatarKey={p.avatarKey} size="sm" />
+                  <span className="du-member__name">{p.nickname}</span>
+                  <span className="du-member__role">{on ? t("duel.setup.playing") : t("duel.setup.watching")}</span>
+                </>
+              );
+              return readOnly ? (
+                <div key={p.id} className={cx("du-member is-static", on && "is-on")} data-member={p.nickname}>
+                  {body}
+                </div>
+              ) : (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={cx("du-member", on && "is-on")}
+                  data-member={p.nickname}
+                  aria-pressed={on}
+                  onClick={() => toggle(p)}
+                >
+                  {body}
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : null}
-      <Sheet
-        open={open}
-        onClose={() => setOpen(false)}
-        title={sheetTitle}
-        className="du-setup"
-        foot={
-          <Button kind="primary" size="lg" block onClick={() => setOpen(false)}>
-            {t("action.close")}
-          </Button>
-        }
-      >
-        <div className="du-setup__body">{children}</div>
-      </Sheet>
+      {readOnly ? null : (
+        <Sheet
+          open={open}
+          onClose={() => setOpen(false)}
+          title={sheetTitle}
+          className="du-setup"
+          foot={
+            <Button kind="primary" size="lg" block onClick={() => setOpen(false)}>
+              {t("action.close")}
+            </Button>
+          }
+        >
+          <div className="du-setup__body">{children}</div>
+        </Sheet>
+      )}
     </section>
   );
 };
@@ -287,8 +424,11 @@ export const DuelResult = ({
   headline,
   detail,
   cards,
+  rematchOptions = null,
   onShowBoard,
 }: {
+  /** "한 판 더" with these options instead of the same ones (picked sides swap) */
+  rematchOptions?: Record<string, unknown> | null;
   gameId: GameId;
   roomState: PartyRoomState;
   currentPlayerId: string | null;
@@ -367,6 +507,7 @@ export const DuelResult = ({
                 disabled={!canReplay}
                 onClick={() => {
                   send({ type: "room:returnToLobby" });
+                  if (rematchOptions) send({ type: "room:selectGame", gameId, options: rematchOptions });
                   send({ type: "room:startGame" });
                 }}
               >
