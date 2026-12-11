@@ -1,125 +1,198 @@
+import { useState } from "react";
 import type { PartyRoomState } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
-import { useT, useLangStore, gameTitle } from "../i18n";
-import { Backdrop, AvatarImg } from "../ui/terminal";
-import { resolveAvatar, avatarSrc } from "../design/avatars";
-import { isThemeId } from "../theme";
+import { fmt, gameTitle, useLangStore, useT } from "../i18n";
+import { ResultRow } from "../games/frame/phase";
+import { GAME_RESULT_VIEWS } from "../games/registry";
+import { Avatar, Button, ConfirmDialog, Icon, IconButton, TopBar } from "../ui/kit";
+import { allMembers, memberOf } from "./members";
+import { RoomMenu, leaveBodyFor } from "./RoomMenu";
+import { SettingsModal } from "../ui/SettingsSheet";
 
 type ResultsScreenProps = {
   roomState: PartyRoomState;
   currentPlayerId: string | null;
 };
 
+/* SCR-RESULTS: the game's final ranking with "me" marked, and the next
+   action. Only the host gets next-action buttons; everyone else reads one
+   line saying what the host is doing. */
 export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const send = useRoomStore((state) => state.send);
-  const currentPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = currentPlayer?.isHost ?? false;
+  const setPickerRequested = useRoomStore((state) => state.setPickerRequested);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const leaveRoom = useRoomStore((state) => state.leaveRoom);
+
+  const me = memberOf(roomState, currentPlayerId);
+  const isHost = me?.isHost ?? false;
   const result = roomState.activeGame?.result;
   const gameId = roomState.activeGame?.gameId ?? roomState.selectedGameId;
+  const game = roomState.catalog.find((g) => g.id === gameId);
+  const players = allMembers(roomState);
 
   const ranking = [...(result?.ranking ?? [])].sort((a, b) => a.rank - b.rank);
-  const champ = ranking[0] ? roomState.players[ranking[0].playerId] : null;
-  const champScore = ranking[0]?.scoreDelta ?? 0;
-  const rest = ranking.slice(1);
+  // "last" is called out only when exactly one of three or more players holds the bottom rank
+  const bottomRank = ranking.length > 2 ? ranking[ranking.length - 1]!.rank : null;
+  const lastRank =
+    bottomRank !== null && ranking.filter((row) => row.rank === bottomRank).length === 1 ? bottomRank : null;
+  const winners = (result?.winnerPlayerIds ?? [])
+    .map((id) => roomState.players[id]?.nickname)
+    .filter((name): name is string => !!name);
+  const champion = ranking[0] ? roomState.players[ranking[0].playerId] : null;
+  const headline =
+    winners.length > 0
+      ? fmt(t("results.winner"), { name: winners.join(", ") })
+      : champion
+        ? fmt(t("results.winner"), { name: champion.nickname })
+        : t("results.over");
+
+  // a game may bring its own copy (co-op games have no winner line)
+  const view = gameId ? (GAME_RESULT_VIEWS[gameId]?.(roomState, lang) ?? null) : null;
+
+  // the server knows whether the same game can start again (sit-outs included)
+  const seated = players.filter((p) => !p.sittingOut).length;
+  const canReplay =
+    roomState.startBlock !== undefined
+      ? roomState.startBlock === null
+      : !!game && seated >= game.minPlayers && (game.maxPlayers === null || seated <= game.maxPlayers);
+  const coop = !!view?.hideChampion;
+
+  // Same game again: back to the lobby (selection is kept) and straight into its setup.
+  const replay = () => {
+    send({ type: "room:returnToLobby" });
+    send({ type: "room:startGame" });
+  };
+  const next = () => {
+    setPickerRequested(true);
+    send({ type: "room:returnToLobby" });
+  };
 
   return (
     <main className="scr scr--results">
-      <Backdrop />
+      <TopBar
+        title={
+          <span className="results-game">
+            {fmt(t("results.title"), { game: gameTitle(lang, gameId, game?.title ?? gameId) })}
+          </span>
+        }
+        sub={`#${roomState.roomCode}`}
+        actions={
+          <>
+            <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
+            <IconButton icon="dots" label={t("results.menu")} onClick={() => setMenuOpen(true)} />
+          </>
+        }
+      />
 
-      <header className="topbar">
-        <div className="readout">
-          <div>BR-K/S/61X-081</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>
-            STATUS: <span className="cool">CYCLE_COMPLETE</span>
-          </div>
-        </div>
-        <div className="readout readout--r">
-          <div>SYS.OS_V.4.20.1</div>
-          <div>LOC: SUB-LEVEL 4</div>
-        </div>
-      </header>
+      <div className="results-body">
+        <div className="results-lead">
+          <h1 className="results-headline">{view?.headline ?? headline}</h1>
+          {/* the server's summary line is Korean only: games that have something
+              to add say it through their result view (structured, both languages) */}
+          {view?.summary ? <p className="results-summary">{view.summary}</p> : null}
 
-      <main className="stage">
-        <div className="head">
-          <div className="eyebrow">{t("results.eyebrow")}</div>
-          <h1>{t("results.title")}</h1>
-          <div className="mod">{gameTitle(lang, gameId, gameId)}</div>
+          {/* wide screens repeat the winner as a hero card beside the list */}
+          {champion && !view?.hideChampion ? (
+            <div className="results-champ">
+              <Icon name="trophy" />
+              <Avatar avatarKey={champion.avatarKey} size="lg" />
+              <span className="results-champ__name">{champion.nickname}</span>
+            </div>
+          ) : null}
         </div>
 
-        {champ ? (
-          <div className="champ">
-            <span className="crown">♛</span>
-            <span className="glyph glyph--img" style={{ borderColor: "var(--gold)" }}>
-              <img src={avatarSrc(resolveAvatar(champ.avatarKey).id, isThemeId(champ.themeId) ? champ.themeId : "cyber")} alt="" />
-            </span>
-            <span className="who">
-              <span className="rolelbl">{t("results.champion")}</span>
-              <span className="nm">{champ.nickname}</span>
-            </span>
-            <span className="sc">
-              <b>{champScore.toLocaleString()}</b>
-              <span>{t("results.score")}</span>
-            </span>
-          </div>
+        {ranking.length > 0 ? (
+          <section className="results-list">
+            <h2 className="results-list__title">
+              {fmt(t(coop ? "results.together" : "results.ranking"), { n: ranking.length })}
+            </h2>
+            <ol className="results-rows">
+              {ranking.map((row) => {
+                const p = roomState.players[row.playerId];
+                // co-op: nobody is first or last
+                const first = !coop && row.rank === ranking[0]!.rank;
+                const last = !coop && lastRank !== null && row.rank === lastRank && !first;
+                return (
+                  <ResultRow
+                    key={row.playerId}
+                    row={{
+                      id: row.playerId,
+                      rank: coop ? null : row.rank,
+                      nickname: p?.nickname ?? "—",
+                      avatarKey: p?.avatarKey,
+                      me: row.playerId === currentPlayerId,
+                      first,
+                      last,
+                      offline: p?.connectionStatus === "offline",
+                      value: view
+                        ? view.valueOf(row.playerId)
+                        : row.scoreDelta !== undefined
+                          ? row.scoreDelta.toLocaleString()
+                          : undefined,
+                      sub: view?.subOf?.(row.playerId),
+                    }}
+                  />
+                );
+              })}
+            </ol>
+          </section>
         ) : null}
+      </div>
 
-        <div className="table">
-          {rest.map((row) => {
-            const p = roomState.players[row.playerId];
-            return (
-              <div className={`r ${p?.connectionStatus === "offline" ? "off" : ""}`} key={row.playerId}>
-                <span className="pos">{String(row.rank).padStart(2, "0")}</span>
-                <AvatarImg avatarKey={p?.avatarKey} themeId={p?.themeId} />
-                <span className="nm">
-                  {p?.nickname ?? "—"}
-                  <small>SEAT {p ? String(p.seatIndex + 1).padStart(2, "0") : "--"}</small>
-                </span>
-                <span className="sc">
-                  {(row.scoreDelta ?? 0).toLocaleString()} <span>{t("results.points")}</span>
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="actions">
-          <button
-            className="btn btn--primary"
-            type="button"
-            disabled={!isHost}
-            onClick={() => send({ type: "room:returnToLobby" })}
-          >
-            <span>↩ {t("results.return")}</span>
-          </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={!isHost}
-            onClick={() => send({ type: "room:returnToLobby" })}
-          >
-            <span>{t("results.next")} →</span>
-          </button>
-	          <button
-	            className="btn btn--danger"
-	            type="button"
-	            disabled={!isHost}
-	            onClick={() => send({ type: "room:close" })}
-	          >
-	            <span>⏻ {t("results.close")}</span>
-	          </button>
-        </div>
-      </main>
-
-      <footer className="botbar">
-        <div className="readout">{result?.summary ?? "RESULTS_VERIFIED_BY_SECTOR"}</div>
-        <div className="readout readout--r">[ ARCHIVING_TRANSCRIPT ]</div>
+      <footer className="results-dock">
+        {isHost ? (
+          <>
+            <div className="results-dock__row">
+              <Button size="lg" className="results-next" onClick={next}>
+                {t("results.other")}
+              </Button>
+              <Button kind="primary" icon="replay" size="lg" className="results-replay" disabled={!canReplay} onClick={replay}>
+                {t("results.replay")}
+              </Button>
+            </div>
+            <Button
+              kind="ghost"
+              size="sm"
+              className="results-to-lobby"
+              onClick={() => send({ type: "room:returnToLobby" })}
+            >
+              {t("results.toLobby")}
+            </Button>
+          </>
+        ) : (
+          <>
+            <p className="lobby-guest-note">
+              <Icon name="flag" />
+              <span>{t("results.hostPicking")}</span>
+            </p>
+            <Button kind="ghost" icon="leave" className="results-leave" onClick={() => setLeaveOpen(true)}>
+              {t("frame.menu.leave")}
+            </Button>
+          </>
+        )}
       </footer>
+
+      <RoomMenu
+        roomState={roomState}
+        currentPlayerId={currentPlayerId}
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onSettings={() => setSettingsOpen(true)}
+      />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <ConfirmDialog
+        open={leaveOpen}
+        onClose={() => setLeaveOpen(false)}
+        onConfirm={leaveRoom}
+        title={t("frame.leave.title")}
+        body={leaveBodyFor(t, roomState, currentPlayerId)}
+        confirmLabel={t("frame.leave.confirm")}
+        cancelLabel={t("kick.cancel")}
+      />
     </main>
   );
 };

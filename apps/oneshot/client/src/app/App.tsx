@@ -3,8 +3,10 @@ import { HomeScreen } from "../lobby/HomeScreen";
 import { JoinScreen } from "../lobby/JoinScreen";
 import { RoomScreen } from "../room/RoomScreen";
 import { ResultsScreen } from "../room/ResultsScreen";
-import { GAME_SCREENS } from "../games/registry";
-import { Toast } from "../ui-kit";
+import { GAME_RESULT_SCREENS, GAME_SCREENS, preloadGameScreens, useGameScreen } from "../games/registry";
+import { FrameGallery } from "../games/frame/FrameGallery";
+import { Toast } from "../ui/kit";
+import { useWakeLock } from "../ui/useWakeLock";
 import { StateScreen, StatesGallery, kindForCode } from "../ui/states";
 import { useRoomStore } from "./useRoomStore";
 
@@ -12,7 +14,7 @@ export const App = () => {
   const roomState = useRoomStore((state) => state.roomState);
   const joinResult = useRoomStore((state) => state.joinResult);
   const privateGameState = useRoomStore((state) => state.privateGameState);
-  const connectionState = useRoomStore((state) => state.connectionState);
+  const reconnecting = useRoomStore((state) => state.reconnecting);
   const reconnect = useRoomStore((state) => state.reconnect);
   const toast = useRoomStore((state) => state.toast);
   const screenError = useRoomStore((state) => state.screenError);
@@ -33,12 +35,31 @@ export const App = () => {
     if (window.location.pathname !== want) window.history.replaceState(null, "", want);
   }, [currentRoomCode]);
 
+  // Game screens are separate chunks. Fetch them all as soon as this device is
+  // in a room (or shortly after the home screen settles), so starting a game
+  // never waits on the network and a deploy mid-party cannot strand a tab.
+  const inRoom = currentRoomCode !== null;
+  useEffect(() => {
+    const timer = setTimeout(preloadGameScreens, inRoom ? 0 : 2000);
+    return () => clearTimeout(timer);
+  }, [inRoom]);
+  const activeGameId = roomState?.activeGame?.gameId;
+  const GameScreen = useGameScreen(activeGameId ? GAME_SCREENS[activeGameId] : undefined);
+  const ownResultLoader = activeGameId ? GAME_RESULT_SCREENS[activeGameId] : undefined;
+  const OwnResult = useGameScreen(ownResultLoader);
+  // shown for the moment a screen's chunk is still on its way
+  const loadingScreen = <main className="scr" aria-busy="true" />;
+
+  // keep the screen awake while a game is on (preference in settings)
+  useWakeLock(roomState?.phase === "game");
+
   const path = window.location.pathname;
   const routeRoomCode = useMemo(() => {
     const match = path.match(/^\/r\/([A-Za-z0-9]{4,6})\/?$/);
     return match?.[1]?.toUpperCase() ?? "";
   }, [path]);
   const isStatesRoute = path === "/_states";
+  const isFrameRoute = path === "/_frame";
   const isKnownRoute = path === "/" || routeRoomCode.length > 0;
 
   const goHome = () => {
@@ -47,9 +68,11 @@ export const App = () => {
   };
 
   // Invite links / QR scans land on a focused join page, not the full home.
-  let screen = routeRoomCode ? <JoinScreen roomCode={routeRoomCode} /> : <HomeScreen initialRoomCode="" />;
+  let screen = routeRoomCode ? <JoinScreen roomCode={routeRoomCode} /> : <HomeScreen />;
   if (isStatesRoute) {
     screen = <StatesGallery />;
+  } else if (isFrameRoute) {
+    screen = <FrameGallery />;
   } else if (!roomState && screenError) {
     const kind = kindForCode(screenError.code);
     screen = (
@@ -60,14 +83,14 @@ export const App = () => {
         onRetry={() => clearScreenError()}
       />
     );
-  } else if (!roomState && connectionState === "connecting") {
-    screen = <StateScreen kind="connecting" onHome={goHome} onRetry={() => clearScreenError()} />;
+  } else if (!roomState && reconnecting) {
+    // boot-time token reconnect: back into the room this device was sitting in
+    screen = <StateScreen kind="reconnecting" onHome={goHome} onRetry={() => clearScreenError()} />;
   } else if (!roomState && !isKnownRoute) {
     screen = <StateScreen kind="notFound" onHome={goHome} onRetry={goHome} />;
   } else if (roomState?.phase === "lobby") {
     screen = <RoomScreen roomState={roomState} currentPlayerId={joinResult?.playerId ?? null} />;
   } else if (roomState?.phase === "game" && roomState.activeGame) {
-    const GameScreen = GAME_SCREENS[roomState.activeGame.gameId];
     if (GameScreen) {
       screen = (
         <GameScreen
@@ -76,9 +99,18 @@ export const App = () => {
           currentPlayerId={joinResult?.playerId ?? null}
         />
       );
+    } else if (GAME_SCREENS[roomState.activeGame.gameId]) {
+      screen = loadingScreen;
     }
   } else if (roomState?.phase === "results") {
-    screen = <ResultsScreen roomState={roomState} currentPlayerId={joinResult?.playerId ?? null} />;
+    // a game may draw its own results phase (chess, gomoku: final board, then the cards)
+    screen = OwnResult ? (
+      <OwnResult roomState={roomState} privateState={privateGameState} currentPlayerId={joinResult?.playerId ?? null} />
+    ) : ownResultLoader ? (
+      loadingScreen
+    ) : (
+      <ResultsScreen roomState={roomState} currentPlayerId={joinResult?.playerId ?? null} />
+    );
   }
 
   return (

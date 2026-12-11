@@ -1,338 +1,384 @@
 import { useEffect, useState } from "react";
-import QRCode from "qrcode";
-import type { GameId, PartyRoomState } from "@oneshot/shared";
-import { clientConfig } from "../config/env";
+import type { GameCatalogItem, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
-import { useT, useLangStore, gameTitle, gameTagline } from "../i18n";
-import { useTheme } from "../theme";
-import { Backdrop, AvatarImg, SettingsModal, ConfirmModal, GameIcon } from "../ui/terminal";
+import { GameLobbySetup } from "../games/registry";
+import { fmt, topicParticle, useLangStore, useT } from "../i18n";
+import { Button, ConfirmDialog, GameThumb, Icon, IconButton, PlayerSeat, Sheet, TopBar } from "../ui/kit";
+import { allMembers, memberOf } from "./members";
+import { RoomMenu } from "./RoomMenu";
+import type { SeatLayout } from "../ui/kit";
+import { SettingsModal } from "../ui/SettingsSheet";
+import { GameDetailSheet } from "./GameDetailSheet";
+import { GamePicker } from "./GamePicker";
+import { InviteCard, InviteRow, InviteSheet } from "./Invite";
+import { gameMetaLine, titleOf } from "./gameInfo";
 
 type RoomScreenProps = {
   roomState: PartyRoomState;
   currentPlayerId: string | null;
 };
 
-const QrBox = ({ value }: { value: string }) => {
-  const theme = useTheme((s) => s.theme);
-  const [url, setUrl] = useState("");
-  const dark = theme === "cozy" ? "#595959" : "#e7e3ee";
+/* The player list changes shape with head count so it never becomes a wall:
+   up to 8 → cards, 9–16 → avatar tiles, 17+ → compact rows with "+n show all". */
+const seatLayoutFor = (count: number): SeatLayout => (count <= 8 ? "card" : count <= 16 ? "tile" : "compact");
+const COMPACT_VISIBLE = 15;
+
+/* true from the width where the picker sits inline next to the lobby */
+const WIDE_QUERY = "(min-width: 1180px)";
+const useWide = (): boolean => {
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE_QUERY).matches);
   useEffect(() => {
-    let cancelled = false;
-    void QRCode.toDataURL(value, { margin: 1, width: 240, color: { dark, light: "#00000000" } })
-      .then((d) => !cancelled && setUrl(d))
-      .catch(() => !cancelled && setUrl(""));
-    return () => {
-      cancelled = true;
-    };
-  }, [value, dark]);
-  return <div className="qr-box hud-box hud-box--bracket">{url ? <img src={url} alt="QR" /> : null}</div>;
+    const mq = window.matchMedia(WIDE_QUERY);
+    const onChange = () => setWide(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return wide;
 };
 
+/* SCR-LOBBY: who is here, how to invite, which game is picked, and either the
+   start button or the reason it is locked. */
 export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const send = useRoomStore((state) => state.send);
+  const pickerRequested = useRoomStore((state) => state.pickerRequested);
+  const setPickerRequested = useRoomStore((state) => state.setPickerRequested);
+  const wide = useWide();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [ejectOpen, setEjectOpen] = useState(false);
-  const [kickTarget, setKickTarget] = useState<{ id: string; nickname: string } | null>(null);
-  // which copy button just fired, for the brief ✓ feedback
-  const [copied, setCopied] = useState<"code" | "link" | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [allOpen, setAllOpen] = useState(false);
+  const [detail, setDetail] = useState<GameCatalogItem | null>(null);
+  const [kickTarget, setKickTarget] = useState<PublicPlayerState | null>(null);
 
-  const players = Object.values(roomState.players).sort((a, b) => a.seatIndex - b.seatIndex);
-  const currentPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = currentPlayer?.isHost ?? false;
-  const selectedGame = roomState.catalog.find((g) => g.id === roomState.selectedGameId);
-  const enoughPlayers = selectedGame ? players.length >= selectedGame.minPlayers : false;
-  const joinUrl = `${clientConfig.publicOrigin}/r/${roomState.roomCode}`;
-  const onlineCount = players.filter((p) => p.connectionStatus !== "offline").length;
-  const selectedIndex = Math.max(0, roomState.catalog.findIndex((g) => g.id === roomState.selectedGameId));
+  const players = allMembers(roomState);
+  const me = memberOf(roomState, currentPlayerId);
+  const isHost = me?.isHost ?? false;
+  const host = roomState.players[roomState.hostPlayerId] ?? players.find((p) => p.isHost) ?? players[0];
+  const selectedGame = roomState.catalog.find((g) => g.id === roomState.selectedGameId) ?? null;
+  const offlineCount = players.filter((p) => p.connectionStatus !== "online").length;
+  const alone = players.length <= 1;
+  const layout = seatLayoutFor(players.length);
 
-  const statusText: Record<string, string> = {
-    online: t("status.online"),
-    reconnecting: t("status.reconnecting"),
-    offline: t("status.offline"),
+  // results → "pick next game" lands here with the picker already open (host only)
+  useEffect(() => {
+    if (!pickerRequested) return;
+    setPickerRequested(false);
+    if (isHost) setPickerOpen(true);
+  }, [pickerRequested, isHost, setPickerRequested]);
+
+  /* Why the start button is locked right now (null = can start). The server
+     says so in `startBlock`; the local count only covers older servers. */
+  const sittingOut = players.filter((p) => p.sittingOut).length;
+  const seated = roomState.startBlock?.seated ?? players.length - sittingOut;
+  const block: "min" | "max" | null = !selectedGame
+    ? null
+    : roomState.startBlock !== undefined
+      ? roomState.startBlock === null
+        ? null
+        : roomState.startBlock.reason === "TOO_MANY_PLAYERS"
+          ? "max"
+          : "min"
+      : seated < selectedGame.minPlayers
+        ? "min"
+        : selectedGame.maxPlayers !== null && seated > selectedGame.maxPlayers
+          ? "max"
+          : null;
+  // how many must watch before the game fits (only while over the cap)
+  const mustWatch = selectedGame?.maxPlayers != null ? Math.max(0, players.length - selectedGame.maxPlayers) : 0;
+  const lockReason = (() => {
+    if (!selectedGame || !block) return null;
+    const game = titleOf(lang, selectedGame);
+    const josa = lang === "ko" ? topicParticle(game) : "";
+    if (block === "min") {
+      return fmt(t("lobby.lock.min"), {
+        game,
+        josa,
+        min: selectedGame.minPlayers,
+        need: selectedGame.minPlayers - seated,
+      });
+    }
+    return fmt(t("lobby.lock.max"), { game, josa, max: selectedGame.maxPlayers ?? 0, n: seated });
+  })();
+  const lockSub =
+    block === "max" && selectedGame?.maxPlayers != null
+      ? fmt(t("lobby.lock.max.sub"), { need: seated - selectedGame.maxPlayers })
+      : null;
+  // "sit this one out": offered while the table is over the cap, and kept
+  // visible for anyone already sitting out so they can come back
+  const showSitOut = !!me && (block === "max" || !!me.sittingOut);
+  const sitOutButton = showSitOut ? (
+    <Button
+      icon="eye"
+      size="lg"
+      className="lobby-sitout"
+      aria-pressed={!!me?.sittingOut}
+      onClick={() => send({ type: "room:sitOut", sitOut: !me?.sittingOut })}
+    >
+      {t(me?.sittingOut ? "lobby.sitOut.on" : "lobby.sitOut")}
+    </Button>
+  ) : null;
+  const sitCountNode =
+    mustWatch > 0 ? (
+      <p className="lobby-sitcount">{fmt(t("lobby.sitOut.count"), { n: sittingOut, need: mustWatch })}</p>
+    ) : null;
+  const lockNode = lockReason ? (
+    <p className="lobby-lock">
+      <Icon name="warning" />
+      <span className="lobby-lock__text">
+        <span>{lockReason}</span>
+        {lockSub ? <small>{lockSub}</small> : null}
+      </span>
+    </p>
+  ) : null;
+
+  const seat = (p: PublicPlayerState, seatLayout: SeatLayout) => {
+    const kickable = isHost && p.id !== currentPlayerId;
+    return (
+      <PlayerSeat
+        key={p.id}
+        layout={seatLayout}
+        nickname={p.nickname}
+        avatarKey={p.avatarKey}
+        me={p.id === currentPlayerId}
+        host={p.id === roomState.hostPlayerId}
+        tempHost={roomState.temporaryHostPlayerId === p.id}
+        offline={p.connectionStatus !== "online"}
+        watching={!!p.sittingOut}
+        status={
+          p.id === roomState.temporaryHostPlayerId && p.id !== roomState.hostPlayerId
+            ? t("role.temp")
+            : p.isHost || p.id === roomState.hostPlayerId
+              ? t("role.host")
+              : p.sittingOut
+                ? t("lobby.sitOut.status")
+                : t(`status.${p.connectionStatus}`)
+        }
+        onPress={kickable ? () => setKickTarget(p) : undefined}
+        pressLabel={kickable ? fmt(t("kick.label"), { name: p.nickname }) : undefined}
+      />
+    );
   };
-  const statusDot: Record<string, string> = { online: "dot--ok", reconnecting: "dot--warn", offline: "dot--off" };
-  const playerRange = (min: number, max: number | null) =>
-    max === null ? `${min}${t("lobby.players_or_more_suffix")}` : `${min}-${max}${t("lobby.players_count")}`;
 
-  const selectGame = (gameId: GameId) => send({ type: "room:selectGame", gameId });
-  // The button next to the room CODE copies the code; the link box copies the URL.
-  const copy = (what: "code" | "link") =>
-    void navigator.clipboard.writeText(what === "code" ? roomState.roomCode : joinUrl).then(() => {
-      setCopied(what);
-      setTimeout(() => setCopied((prev) => (prev === what ? null : prev)), 1500);
-    });
-  const closeRoom = () => {
-    setEjectOpen(false);
-    send({ type: "room:close" });
+  const visiblePlayers = layout === "compact" ? players.slice(0, COMPACT_VISIBLE) : players;
+  const hiddenCount = players.length - visiblePlayers.length;
+
+  const openDetail = (game: GameCatalogItem) => setDetail(game);
+  const pick = (game: GameCatalogItem) => {
+    send({ type: "room:selectGame", gameId: game.id });
+    setDetail(null);
+    setPickerOpen(false);
   };
+
+  const startButton = (
+    <Button
+      kind="primary"
+      size="lg"
+      block
+      className="lobby-start"
+      disabled={lockReason !== null}
+      onClick={() => send({ type: "room:startGame" })}
+    >
+      {t("lobby.start")}
+    </Button>
+  );
+
+  const picker = (
+    <GamePicker
+      catalog={roomState.catalog}
+      playerCount={players.length}
+      selectedId={roomState.selectedGameId}
+      onOpen={openDetail}
+    />
+  );
 
   return (
-    <main className="scr scr--lobby">
-      <Backdrop />
+    <main className={`scr scr--lobby ${wide ? "is-wide" : ""}`}>
+      <TopBar
+        title={fmt(t("lobby.title"), { name: host?.nickname ?? "" })}
+        sub={<span className="lobby-code">#{roomState.roomCode}</span>}
+        actions={
+          <>
+            <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
+            <IconButton icon="dots" label={t("lobby.menu")} onClick={() => setMenuOpen(true)} />
+          </>
+        }
+      />
 
-      <header className="topbar">
-        <div className="readout">
-          <div>BR-K/S/61X-081</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>
-            <span className="dot" />
-            STATUS: LOBBY_ACTIVE
-          </div>
-        </div>
-        <div className="sector">
-          <div className="lbl">{t("lobby.sectorCode")}</div>
-          <div className="code">
-            <span>#{roomState.roomCode}</span>
-            <button
-              className={`copy${copied === "code" ? " is-copied" : ""}`}
-              type="button"
-              title={t("lobby.copyCode")}
-              aria-label={t("lobby.copyCode")}
-              onClick={() => copy("code")}
-            >
-              {copied === "code" ? "✓" : "❐"}
-            </button>
-          </div>
-        </div>
-        <div className="readout readout--r">
-          <div>SYS.OS_V.4.20.1</div>
-          <div>LOC: SUB-LEVEL 4</div>
-          <div>SECTOR: #{roomState.roomCode}</div>
-        </div>
-      </header>
+      <div className="lobby-body">
+        <div className="lobby-side">
+          {wide || alone ? (
+            <InviteCard roomCode={roomState.roomCode} hero={!wide && alone} />
+          ) : (
+            <InviteRow roomCode={roomState.roomCode} onOpenSheet={() => setInviteOpen(true)} />
+          )}
 
-      <div className="cols">
-        {/* LEFT — access / share */}
-        <section className="col">
-          <div>
-            <div className="panel-label">{t("lobby.authLink")}</div>
-            <div className="link-box">
-              <div className="link-url">{joinUrl}</div>
-              <button className="btn btn--sm" type="button" onClick={() => copy("link")}>
-                <span>{copied === "link" ? t("lobby.copied") : t("lobby.copyLink")}</span>
-                <span>{copied === "link" ? "✓" : "❐"}</span>
-              </button>
+          <section className="lobby-players">
+            <h2 className="lobby-heading">
+              <Icon name="users" />
+              <span>{fmt(t("lobby.players"), { n: players.length })}</span>
+              {offlineCount > 0 ? <small>{fmt(t("lobby.offlineCount"), { n: offlineCount })}</small> : null}
+              {sittingOut > 0 ? (
+                <small className="lobby-watching">{fmt(t("lobby.watching"), { n: sittingOut })}</small>
+              ) : null}
+            </h2>
+            <div className={`seat-grid seat-grid--${layout}`} data-count={players.length}>
+              {visiblePlayers.map((p) => seat(p, layout))}
             </div>
-          </div>
-          <div className="qr-wrap">
-            <div className="panel-label">{t("lobby.scan")}</div>
-            <QrBox value={joinUrl} />
-            <div className="sub-note">{t("lobby.sync")}</div>
-          </div>
-          <div className="enc">
-            <div className="enc-row">
-              <span>{t("lobby.encryption")}</span>
-              <span className="s-online">{t("lobby.enabled")}</span>
-            </div>
-            <div className="enc-bar">
-              <i />
-            </div>
-          </div>
-        </section>
+            {hiddenCount > 0 ? (
+              <Button kind="ghost" className="lobby-show-all" onClick={() => setAllOpen(true)}>
+                {fmt(t("lobby.showAll"), { n: hiddenCount })}
+              </Button>
+            ) : null}
+          </section>
+        </div>
 
-        {/* CENTER — game selection */}
-        <section className="col col--center">
-          <div className="head-row">
-            <h2>{t("lobby.selectModule")}</h2>
-            <span className="count-chip">
-              {String(selectedIndex + 1).padStart(2, "0")}/{String(roomState.catalog.length).padStart(2, "0")}
-            </span>
-            <span className="priority">{t("lobby.priority")}</span>
-          </div>
-
+        <div className="lobby-main">
           {selectedGame ? (
-            <div className="hero">
-              <div className="hero-thumb">
-                <GameIcon id={selectedGame.id} />
+            <section className="selected-game">
+              <GameThumb id={selectedGame.id} className="selected-game__thumb" />
+              <div className="selected-game__text">
+                <span className="selected-game__label">{t("lobby.selected")}</span>
+                <span className="selected-game__name">{titleOf(lang, selectedGame)}</span>
+                <span className="selected-game__meta">
+                  <Icon name="users" />
+                  <span>{gameMetaLine(lang, selectedGame)}</span>
+                </span>
+                {wide ? lockNode : null}
+                {wide ? sitCountNode : null}
               </div>
-              <div className="sel">{t("lobby.currentlySelected")}</div>
-              <div className="title">{gameTitle(lang, selectedGame.id, selectedGame.title)}</div>
-              <div className="desc">{gameTagline(lang, selectedGame.id)}</div>
-	              <div className="meta">
-	                <span>⧉ {playerRange(selectedGame.minPlayers, selectedGame.maxPlayers)}</span>
-	                <span>◷ LV.{selectedGame.complexity}</span>
-	              </div>
-            </div>
+              <div className="selected-game__actions">
+                <Button kind="ghost" icon="help" className="selected-game__rules" onClick={() => openDetail(selectedGame)}>
+                  {t("lobby.rulesMore")}
+                </Button>
+                {isHost && !wide ? (
+                  <Button kind="ghost" className="selected-game__change" onClick={() => setPickerOpen(true)}>
+                    {t("lobby.change")}
+                  </Button>
+                ) : null}
+                {wide ? (
+                  isHost ? (
+                    <div className="selected-game__start">
+                      {sitOutButton}
+                      {startButton}
+                    </div>
+                  ) : (
+                    <div className="selected-game__start">
+                      {sitOutButton}
+                      <span className="lobby-guest-note">
+                        <Icon name="flag" />
+                        <span>{t("lobby.hostStarts")}</span>
+                      </span>
+                    </div>
+                  )
+                ) : null}
+              </div>
+            </section>
           ) : null}
+          {isHost && selectedGame ? <GameLobbySetup gameId={selectedGame.id} /> : null}
 
-          <div className="avail">
-            <div className="panel-label">{t("lobby.available")}</div>
-            <div className="mod-grid">
-              {roomState.catalog
-                .filter((game) => game.status === "available")
-                .map((game) => {
-                const available = game.status === "available";
-                const selected = game.id === roomState.selectedGameId;
-                return (
-                  <button
-                    key={game.id}
-                    type="button"
-                    className={`mod ${selected ? "is-selected" : ""}`}
-                    disabled={!isHost || !available}
-                    onClick={() => selectGame(game.id)}
-                  >
-                    <div className="mod-top">
-                      <GameIcon id={game.id} />
-                      <span className={`st ${selected ? "loaded" : "standby"}`}>
-                        {selected ? t("lobby.loaded") : t("lobby.standby")}
-                      </span>
-                    </div>
-                    <div>
-                      <div className="nm">{gameTitle(lang, game.id, game.title)}</div>
-                      <div className="dsc">{gameTagline(lang, game.id)}</div>
-                    </div>
-	                    <div className="mt">
-	                      <span>{playerRange(game.minPlayers, game.maxPlayers)}</span>
-	                      <span>LV.{game.complexity}</span>
-	                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="cmd">
-            <div className="access">
-              {isHost ? t("lobby.commanderOnly") : t("lobby.waitingHost")}
-            </div>
-            <button
-              className="btn btn--primary btn--init"
-              type="button"
-              disabled={!isHost || !enoughPlayers}
-              onClick={() => send({ type: "room:startGame" })}
-            >
-              <span>{t("lobby.initialize")}</span>
-              <span>{enoughPlayers ? "→" : `· ${t("lobby.needPlayers")}`}</span>
-            </button>
-            <div className="cmd-row">
-              <button className="btn btn--sm" type="button" onClick={() => setSettingsOpen(true)}>
-                <span>⚙ {t("lobby.settings")}</span>
-              </button>
-	              <button
-	                className="btn btn--sm btn--danger"
-	                type="button"
-	                disabled={!isHost}
-	                onClick={() => setEjectOpen(true)}
-	              >
-	                <span>⏻ {t("lobby.closeRoom")}</span>
-	              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* RIGHT — operators */}
-        <section className="col">
-          <div>
-            <div className="head-row" style={{ marginBottom: 14 }}>
-              <div className="panel-label" style={{ margin: 0 }}>
-                {t("lobby.operators")}
-              </div>
-              <span className="count-chip">
-                {String(onlineCount).padStart(2, "0")}/{String(players.length).padStart(2, "0")}
-              </span>
-            </div>
-            <div>
-              {players.map((p) => {
-                const isTemp = roomState.temporaryHostPlayerId === p.id;
-                return (
-                  <div
-                    className={`op ${p.connectionStatus === "offline" ? "is-off" : ""} ${p.isHost ? "is-host" : ""}`}
-                    key={p.id}
-                  >
-                    <AvatarImg avatarKey={p.avatarKey} themeId={p.themeId} />
-                    <span>
-                      <div className="nm">
-                        {p.nickname}
-                        {p.isHost ? <span className="role role--cmd">♛ {t("role.commander")}</span> : null}
-                        {isTemp && !p.isHost ? <span className="role role--temp">⛨ {t("role.temp")}</span> : null}
-                      </div>
-                      <div className="ip">SEAT {String(p.seatIndex + 1).padStart(2, "0")}</div>
-                    </span>
-                    <span className="st">
-                      <span className={p.connectionStatus === "online" ? "s-online" : p.connectionStatus === "reconnecting" ? "s-warn" : "s-off"}>
-                        <span className={`dot ${statusDot[p.connectionStatus]}`} style={{ marginRight: 5 }} />
-                        {statusText[p.connectionStatus]}
-                      </span>
-                      {isHost && p.id !== currentPlayerId ? (
-                        <button
-                          className="kick"
-                          type="button"
-                          title={t("kick.title")}
-                          aria-label={t("kick.title")}
-                          onClick={() => setKickTarget({ id: p.id, nickname: p.nickname })}
-                        >
-                          ✕
-                        </button>
-                      ) : null}
-                    </span>
-                  </div>
-                );
-              })}
-              {Array.from({
-	                length: Math.max((selectedGame?.minPlayers ?? 2) - players.length, players.length < 2 ? 3 : 1),
-	              }).map((_, i) => (
-                <div className="op is-empty" key={`empty-${i}`}>
-                  <span className="glyph glyph--empty">+</span>
-                  <span className="nm">{t("lobby.waitingFriend")}</span>
-                  <span />
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
+          {/* wide: the game list sits inline — the host picks from it, guests read it */}
+          {wide ? (
+            <section className="lobby-picker">
+              <h2 className="lobby-heading">
+                <Icon name="cards" />
+                <span>{t("picker.inline")}</span>
+              </h2>
+              {picker}
+            </section>
+          ) : null}
+        </div>
       </div>
 
-      <footer className="botbar">
-        <div className="readout">CONNECTION_TYPE: AES-256_ENCRYPTED_TUNNEL // PROTOCOL_STABLE</div>
-        <div className="mid">A SYSTEM OF CELLS INTERLINKED</div>
-        <div className="readout readout--r">
-          <div>OPERATORS: {players.length}</div>
-          <div>[ SCAN_FOR_PROTOCOL ]</div>
-        </div>
-      </footer>
+      {/* phone / tablet: the one primary action is docked at the bottom */}
+      {!wide ? (
+        <footer className="lobby-dock">
+          {lockNode}
+          {sitCountNode}
+          <div className={`lobby-dock__row ${sitOutButton && isHost ? "has-two" : ""}`}>
+            {sitOutButton}
+            {isHost ? (
+              startButton
+            ) : sitOutButton ? null : (
+              <p className="lobby-guest-note">
+                <Icon name="flag" />
+                <span>{t("lobby.hostStarts")}</span>
+              </p>
+            )}
+          </div>
+          {!isHost && sitOutButton ? (
+            <p className="lobby-guest-note">
+              <Icon name="flag" />
+              <span>{t("lobby.hostStarts")}</span>
+            </p>
+          ) : null}
+        </footer>
+      ) : null}
+
+      <Sheet
+        open={pickerOpen && !wide}
+        onClose={() => setPickerOpen(false)}
+        title={fmt(t("picker.title"), { n: players.length })}
+        className="picker-sheet"
+      >
+        {picker}
+      </Sheet>
+
+      <GameDetailSheet
+        game={detail}
+        onClose={() => setDetail(null)}
+        playerCount={players.length}
+        foot={
+          isHost ? (
+            detail && detail.id !== roomState.selectedGameId ? (
+              <Button kind="primary" size="lg" block className="detail-pick" onClick={() => pick(detail)}>
+                {t("detail.pick")}
+              </Button>
+            ) : undefined
+          ) : (
+            <p className="lobby-guest-note">
+              <Icon name="flag" />
+              <span>{t("detail.hostPicks")}</span>
+            </p>
+          )
+        }
+      />
+
+      <InviteSheet open={inviteOpen} onClose={() => setInviteOpen(false)} roomCode={roomState.roomCode} />
+
+      <Sheet
+        open={allOpen}
+        onClose={() => setAllOpen(false)}
+        title={fmt(t("lobby.players"), { n: players.length })}
+        className="players-sheet"
+      >
+        <div className="seat-grid seat-grid--card">{players.map((p) => seat(p, "card"))}</div>
+      </Sheet>
+
+      <RoomMenu
+        roomState={roomState}
+        currentPlayerId={currentPlayerId}
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onSettings={() => setSettingsOpen(true)}
+      />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
-      <ConfirmModal
+      <ConfirmDialog
         open={kickTarget != null}
         onClose={() => setKickTarget(null)}
         onConfirm={() => {
           if (kickTarget) send({ type: "room:kickPlayer", playerId: kickTarget.id });
         }}
-        title={t("kick.title")}
-        body={t("kick.body").replace("{name}", kickTarget?.nickname ?? "")}
+        title={fmt(t("kick.title"), { name: kickTarget?.nickname ?? "" })}
+        body={t("kick.body")}
         confirmLabel={t("kick.confirm")}
         cancelLabel={t("kick.cancel")}
       />
 
-      {ejectOpen ? (
-        <div className="modal-backdrop open" role="presentation" onMouseDown={() => setEjectOpen(false)}>
-          <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>⚠ {t("eject.title")}</h3>
-              <button className="x" type="button" onClick={() => setEjectOpen(false)}>
-                ✕
-              </button>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0, fontSize: 12, lineHeight: 1.8, color: "var(--ink-dim)" }}>{t("eject.body")}</p>
-            </div>
-            <div className="modal-foot">
-              <button className="btn btn--sm" type="button" onClick={() => setEjectOpen(false)}>
-                <span>{t("eject.abort")}</span>
-              </button>
-	              <button className="btn btn--sm btn--danger" type="button" onClick={closeRoom}>
-	                <span>● {t("eject.confirm")}</span>
-	              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </main>
   );
 };

@@ -1,0 +1,161 @@
+# 게임 틀 (GameFrame)
+
+모든 게임 화면이 같이 쓰는 껍데기다. 게임은 **무대(Stage)와 내 비밀 칸(PrivateZone)만 직접 그리고**, 나머지는 데이터로 넘긴다.
+계약 원본은 `product/frame-contract.md`(마지막 절 "인원별 플레이어 표시"가 우선), 선례는 `games/dice`, `games/roulette`.
+
+미리보기: `/_frame?n=8&turn=1&vote=1&host=1&select=1&watch=1&display=<variant>&wait=idle|off&offer=1&side=1` (가짜 플레이어로 틀만 띄운다.
+`wait`은 `host=1`과 같이 써야 방장의 재촉·건너뛰기가 보인다).
+
+## 1. 가장 짧은 예
+
+```tsx
+import { ActionDock, GameFrame, seatsFromRoom } from "../frame";
+import type { GameScreenProps } from "../registry";
+
+export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) => {
+  const pub = roomState.activeGame?.publicState as FooPublicState | undefined;
+  const frame = { gameId: "foo" as const, roomState, currentPlayerId, className: "scr--foo" };
+  if (!pub) return <GameFrame {...frame} status={{ title: "" }} loading />;
+
+  return (
+    <GameFrame
+      {...frame}
+      round={{ current: pub.round, total: pub.totalRounds }}          // 상단바 R2/5
+      status={{ title: "민수 차례", detail: lockReason, timerUntil: pub.deadline }}
+      players={{
+        turnBased: true,
+        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({
+          state: p.id === pub.turnId ? "turn" : pub.passed.includes(p.id) ? "pass" : null,
+          count: `${pub.handSizes[p.id]}장`,
+        })),
+      }}
+      privateZone={<FooHand />}
+      dock={
+        <ActionDock>
+          <Button size="lg">패스</Button>
+          <Button kind="primary" size="lg" disabled={!canPlay}>내기</Button>
+        </ActionDock>
+      }
+    >
+      <FooTable />                                                    {/* 무대 */}
+    </GameFrame>
+  );
+};
+```
+
+게임 CSS는 `games/foo/foo.css`에 `.scr--foo …`로 스코프하고 `main.tsx`의 `frame.css` 아래에 import 한 줄을 추가한다
+(`design/design.test.ts`의 `GAME_CSS`에도 넣으면 색 리터럴·없는 토큰을 잡아 준다).
+
+## 2. `GameFrame` props
+
+| prop | 뜻 |
+|---|---|
+| `gameId` `roomState` `currentPlayerId` | 필수. 게임 이름·방 코드·19+ 칩·룰 시트 내용을 여기서 꺼낸다 |
+| `className` | 게임 스코프 클래스(`scr--foo`) |
+| `subtitle` | 상단바 게임 이름 뒤에 붙는 말("설정") |
+| `round` | `{ current, total?, unit?: "round" \| "game" \| "turn" }` → `R1/3` · `판 2/5` · `턴 14`. 라운드가 없으면 `null` |
+| `status` | `{ title, detail?, timerUntil?, progress?, end? }`. 첫 줄은 누구 차례/내 할 일, 둘째 줄은 **잠긴 이유일 때만**. `timerUntil`(epoch ms)은 타이머 칩, `progress`("굴림 2/6")는 진행 칩 |
+| `players` | 아래 3절 |
+| `children` | 무대. `stageBare`면 테두리 패널 없이 |
+| `loading` | 게임 상태 도착 전: 무대 자리 표시 + 상태 줄 "불러오는 중" |
+| `privateZone` | 손패·비밀 카드. 없으면 생략 |
+| `dock` | `<ActionDock>` 안에 버튼. **내 행동이 없으면 `null`**(도크가 접히고 이유는 `status`가 말한다). 1차 버튼은 `kind="primary"`로 마지막에 |
+| `endVote` | `{ agree, connected, needed, voted, onVote }` → 상단바 밴드 칩 "끝낼까요? 찬성 n / 접속 N · 과반 m". 분모는 **접속 인원**. 모달이 아니라 보드가 계속 눌린다 |
+| `menu` | ⋯ 메뉴에 넣을 게임 항목 `{ id, label, sub?, icon?, disabled?, onSelect }`. 잠긴 항목은 `disabled` + `sub`에 이유("2라운드부터") |
+| `rules` | 룰 시트 내용을 덮어쓸 때만. 기본은 i18n `howto.<id>.1~3` + `gamehint.<id>` + `<id>.rules.pN` |
+| `adult` | 19+ 칩 강제 |
+| `spectator` | "관전 중" 칩만 강제(1:1 게임의 결과 단계에서 두지 않은 사람 등) — 도크·비밀 칸은 게임이 넘긴 그대로다. **방 수준 관전자(늦게 온 사람·구경)는 틀이 `roomState.spectators`에서 스스로 알고**, 그때만 비밀 칸·도크를 뗀다 |
+| `privateCover` | 비밀 칸 **위에 덮는** 가림막(`useHandCover` + `HandCover`). 손패를 언마운트하면 안 되는 게임용(타일) |
+| `offer` | 플레이어끼리의 제안 칩(무승부·무르기)을 상단바 아래 밴드에. 투표처럼 보드를 막지 않는다 |
+| `side` | 보조 패널(기보·메모). 태블릿·넓은 화면은 무대 옆 열, 폰은 무대 아래 띠 |
+| `hostWait` | `false`면 틀이 `turnWait`의 재촉·건너뛰기를 달지 않는다(게임이 자기 건너뛰기를 가질 때 — 타일) |
+| `onSkipSeat` `skippable` | 건너뛰기를 방의 `room:skipTurn` 대신 게임 액션으로 할 때만 |
+| `leaveNote` | 방 나가기 확인 창 본문(잃는 게 있을 때: "지금 놓은 패는 사라져요") |
+
+틀이 알아서 하는 것(게임이 만들지 않는다): 상단바 `?` `⚙` `⋯`, 룰 시트, 설정 시트, 방 나가기 확인(⋯ 메뉴와 **브라우저 뒤로가기**),
+재연결 배너(상단바를 덮고 도크·비밀 칸을 흐리게 잠금, "기다리지 않고 홈으로"), 방장 좌석 메뉴(재촉·건너뛰기·내보내기), '+n' 전체 목록 시트, 토스트(App의 공용 `Toast`).
+
+방 수준 동작도 틀이 한다(규칙은 `AGENTS.md` §9):
+
+| 무엇 | 틀이 하는 일 |
+|---|---|
+| **관전자** | `currentPlayerId`가 `roomState.players`에 없으면 관전이다. "관전 중" 칩, 비밀 칸·도크 제거(관전 중인 **방장**의 도크는 남긴다 — 설정·다음 라운드), 루트에 `data-watching="1"`. 나 표시는 자연히 0개 |
+| **방 나가기** | ⋯ 메뉴·뒤로가기 → 확인 → `room:leave`(자리를 버림). 방장이면 "진행은 ○○에게 넘어가요"를 덧붙인다. 재연결 배너의 [기다리지 않고 홈으로]는 자리를 남긴다 |
+| **다른 게임** | 공개 상태의 `phase`가 `"setup"`이면 방장에게 ⋯ 메뉴 항목과 `SetupStage`의 버튼으로 `room:returnToLobby` |
+| **재촉·건너뛰기** | `roomState.turnWait`(차례 시간이 없는 대기)를 읽어 방장에게만: 상태 줄에 "○○ 끊김" + `끊김 0:07` → [건너뛰기] / [재촉하기]. 좌석 메뉴에는 잠긴 버튼 + 남은 시간 |
+| **임시 방장** | 깃발 + 아바타 위 '임시'. 좁은 좌석에서도 손패 수를 밀어내지 않는다 |
+
+무대 안에서 틀 정보를 쓰려면 `useFrame()` → `{ band, openRules, openPlayers, locked, openSeatMenu }`.
+`openSeatMenu`는 방장에게만 있다. **무대에 좌석을 직접 그리면 `Seat` 대신 `StageSeat`를 써서** 좌석 메뉴가 사라지지 않게 한다.
+
+## 3. 플레이어 표시 (`players`)
+
+```ts
+players={{
+  display: "auto",        // 기본. 크기 구간 × 인원으로 틀이 고른다
+        // "stage": 무대에 합침(게임이 격자·원판·둘레로 직접 그림) → 틀은 플레이어 줄을 안 그린다
+        // "none": 표시 없음.  변형 이름을 직접 주면 강제
+  seats,                  // 생략하면 seatsFromRoom(roomState, currentPlayerId)
+  turnBased: true,        // 한 명씩 차례인 게임: 폰 13명 이상에서 '차례 창'
+  order,                  // 진행 방향의 차례 순서(패스·다 낸 사람은 게임이 빼서 준다)
+  select: { candidates, onPick, reasonFor },   // 좌석을 입력으로 쓰는 단계
+}}
+```
+
+| 인원 | 세로 폰(<600) | 가로 폰(높이<500) | 태블릿(600~1199) | 넓은 화면(≥1200) |
+|---|---|---|---|---|
+| 1 | 없음 | 없음 | 없음 | 없음 |
+| 2 | `duo` 마주 보기 | `rail` | `duo` | `duo` |
+| 3~6 | `strip` 가로 줄 | `rail` 64폭 | `grid` 72px | `rail` 220폭 |
+| 7~8 | `rows2` 2줄 전체 | `rail2` 2열 | `grid` | `rail` |
+| 9~12 | `rows2` | `railCompact` +n | `grid` | `rail2` 2열 |
+| 13~24 | `window`(차례 게임) / `compact` +n | `railCompact` | `grid`(30명까지) | `rail2` |
+| 25+ | 위와 같음 | `railCompact` | 31명부터 `compact` | `railCompact` |
+
+판정 함수는 `playerVariantFor(band, count, turnBased)`(순수 함수, `layout.test.ts`).
+
+### 좌석 상태 어휘 (`FrameSeat`)
+
+| 필드 | 화면 |
+|---|---|
+| `state: "turn"` | 차례 칸 색 + ▶. **한 명만.** 둘 이상 주면 첫 번째만 남는다. 동시 진행 단계에서는 0명 |
+| `state: "must"` | 해야 함(이 사람을 기다림): 점선 테두리 + 시계 |
+| `state: "done"` / `"pass"` / `"out"` | 냈음 ✓ / 패스 / 흐림 |
+| `count` | "7장" 같은 수. **끊겨도 그대로 보인다** |
+| `note` | "1등" 같은 짧은 말 |
+| `king` | 왕관. 왕게임의 왕 전용 |
+| `me` `host` `tempHost` `offline` | `seatsFromRoom`이 방 상태에서 채운다(나 칩·깃발·'임시'·'끊김') |
+
+좁은 좌석(2줄·레일 2열·축약)은 표시를 2개까지만 남긴다: 끊김 > 차례·해야 함 > 손패 수 > 패스·냈음·n등 > 방장.
+
+## 4. 단계 공용 부품 (`phase.tsx`)
+
+- **설정 단계**: `<GameFrame subtitle={t("frame.setup.sub")} …><SetupStage gameId isHost summary={[…]}> <SetupRow label hint><Stepper/></SetupRow> … </SetupStage></GameFrame>`
+  방장은 옵션 줄(키트 `Stepper`·`Segmented`·`Toggle`, 카드형은 `ChoiceGroup` + `ChoiceCard`)을, 참가자는 요약 칩 + 룰 3줄을 본다. 시작 버튼은 `dock`에.
+  폰·가로 폰의 방장에게는 룰 3줄을 접고 반직관 규칙 칩 + [룰 전체 보기] [다른 게임]만 남긴다(옵션이 무대를 다 쓴다).
+  가로 폰에서 옵션이 많으면 설정 무대만 세로로 스크롤한다 — 플레이 화면에는 없는 예외다.
+- **손패 가림**: `const [covered, uncover] = useHandCover()` — 앱 화면으로 돌아오면 `true`. `privateZone`을 `<HandCover label onOpen={uncover} art={…} />`로
+  바꾸거나(업스테이지·올아웃), 손패를 그대로 두고 `privateCover`로 덮는다(타일). 연결만 잠깐 끊긴 경우는 가리지 않는다.
+- **라운드 결과**: 무대에 `<RoundResult rows note />`. `rows`는 `ResultRowData[]`(`rank` `nickname` `value` `sub` `tag` `first` `last` `me`), `markEnds()`가 1등·단독 꼴찌를 표시한다. 모달이 아니다.
+- **최종 결과**: `room/ResultsScreen`이 같은 `ResultRow`를 쓴다.
+
+## 5. 스크롤 없이 맞추기
+
+- 무대는 `overflow: hidden`이다. 내용이 넘칠 수 있으면 `<FitBox fitKey={…}>`로 감싼다 — 필요한 만큼만 줄이고, 하한 아래에서만 `is-scroll`.
+  `fitKey`는 내용의 자연 크기가 바뀔 때마다 달라져야 한다(인원·단계·밀도).
+- 공개 연출 동안 결과 숨기기는 `useRevealHold(until)`. `until`은 렌더 중에 세운다(effect에서 세우면 한 프레임 샌다 — 주사위 참고).
+- 크기별 배치는 미디어쿼리 대신 `.gf[data-band="…"]`로 건다(JS의 변형 판정과 항상 같은 구간).
+
+## 6. e2e 셀렉터 계약
+
+`.gf`(루트, `data-band` `data-players` `data-count` `data-watching`) · `.gf-spectating` · `.gf-status__title` · `.gf-progress` · `.gf-dock` · `.gf-stage` ·
+`.gf-players .gf-seat`(`is-turn` `is-me` `is-must` `is-off`, `data-seat`) · `.gf-more` · `.gf-vote`(`__tally` `__yes` `__no` `__voted`) ·
+⋯ 메뉴 `role="menu"` / `role="menuitem"`(`data-item`) · `.gf-reconnect` · `.gf-result .result-row`(`is-first` `is-last` `is-me`). · `.gf-wait`(끊김 시계) `.gf-nudge` `.gf-skip`(상태 줄) ·
+`.gf-seatmenu__nudge` `.gf-seatmenu__skip` `.gf-seatmenu__kick` · `.gf-leave__go` `.gf-leave__stay` · `.gf-setup__other` · `.gf-private__cover`.
+
+## 7. 아직 틀 밖에 있는 것
+
+- **둘러앉기**(태블릿·넓은 화면의 왕게임·라이어): 올아웃만 무대에 직접 그린다(`aroundSeats`). 틀의 변형으로는 아직 없다.
+- **`offer` / `side` 슬롯**: 틀에 있고 `/_frame?offer=1&side=1`로 확인했지만, 체스·오목·스도쿠는 아직 자기 무대 안에서 같은 것을 그린다
+  (`du-offer`, `MovePanel`). 옮길 때 각 게임의 보드 fit을 다시 재야 한다.
+

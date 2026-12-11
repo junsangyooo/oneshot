@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
-
-Sitemap: https://jsyoo.dev/sitemap.xml
+Disallow: /r/
+Disallow: /_states
+Disallow: /_frame

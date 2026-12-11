@@ -1,30 +1,36 @@
+import { isActingHost } from "../../room/members";
 import { useEffect, useRef, useState } from "react";
-import type { DicePlayerPublic, DicePublicState, DiceRoll, PartyRoomState } from "@oneshot/shared";
+import type { DicePlayerPublic, DicePublicState, DiceRoll } from "@oneshot/shared";
 import { DICE_ACTIONS, DICE_ROUNDS_DEFAULT, DICE_ROUNDS_MAX, DICE_ROUNDS_MIN } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
-import { Backdrop, AvatarImg, SettingsModal, RulesModal } from "../../ui/terminal";
+import { fmt, useT } from "../../i18n";
+import { Avatar, Button, Chip, Icon, Stepper } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
-
-type Props = {
-  roomState: PartyRoomState;
-  privateState: unknown;
-  currentPlayerId: string | null;
-};
-
-type TFn = (key: string) => string;
-
-const fill = (s: string, vars: Record<string, string | number>): string =>
-  Object.entries(vars).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), s);
+import {
+  ActionDock,
+  FitBox,
+  GameFrame,
+  RoundResult,
+  SetupRow,
+  SetupStage,
+  markEnds,
+  useFrame,
+  useRevealHold,
+} from "../frame";
+import type { FrameMenuItem, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import type { GameScreenProps } from "../registry";
 
 const REDUCED_MOTION =
   typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
 
-/* dice choreography (ms): die A lands, die B lands, sum + burst, ranks appear */
+/* dice choreography (ms): die A lands, die B lands, the sum appears, and the
+   reveal hold ends (ranks / round result may show) */
 const DIE_A_MS = 900;
 const DIE_B_MS = 1400;
 const LAND_MS = 2100;
 const SETTLE_MS = 2450;
+/* a round result anyone can advance stays up at least this long */
+const RESULT_MIN_MS = 3000;
 
 /* pip layout per face value on a 3×3 grid (cells 1..9, row-major) */
 const PIP_CELLS: Record<number, number[]> = {
@@ -36,97 +42,38 @@ const PIP_CELLS: Record<number, number[]> = {
   6: [1, 3, 4, 6, 7, 9],
 };
 
-/* final cube orientation per value, with extra full turns so the settle
-   transition reads as one last decelerating tumble into place */
-const FACE_TURNS: Record<number, string> = {
-  1: "rotateX(720deg) rotateY(720deg)",
-  2: "rotateX(720deg) rotateY(630deg)",
-  3: "rotateX(630deg) rotateY(720deg)",
-  4: "rotateX(810deg) rotateY(720deg)",
-  5: "rotateX(720deg) rotateY(810deg)",
-  6: "rotateX(720deg) rotateY(900deg)",
-};
-
-/* one 3D die. value=null renders the idle (not yet thrown) cube; while a value
-   exists but shown=false the cube tumbles; shown=true settles onto the face. */
-const Die = ({ value, variant, shown }: { value: number | null; variant: "a" | "b"; shown: boolean }) => {
-  const rolling = value != null && !shown;
-  const cls = [
-    "die",
-    `die--${variant}`,
-    rolling ? "is-rolling" : "",
-    value == null ? "is-idle" : "",
-    shown && value != null ? "is-set" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+/* One flat die. value=null → the empty "?" face; rolling → tumbling through
+   random faces until the real value is shown. */
+const Die = ({ value, rolling = false }: { value: number | null; rolling?: boolean }) => {
+  const [face, setFace] = useState(1);
+  useEffect(() => {
+    if (!rolling || REDUCED_MOTION) return;
+    const timer = setInterval(() => setFace(1 + Math.floor(Math.random() * 6)), 110);
+    return () => clearInterval(timer);
+  }, [rolling]);
+  const shown = rolling ? face : value;
   return (
-    <span className={cls} aria-hidden="true">
-      <span className="die__cube" style={shown && value != null ? { transform: FACE_TURNS[value] } : undefined}>
-        {[1, 2, 3, 4, 5, 6].map((face) => (
-          <span key={face} className={`die__face die__face--${face}`}>
-            {PIP_CELLS[face]!.map((cell) => (
-              <span
-                key={cell}
-                className="pip"
-                style={{ gridArea: `${Math.ceil(cell / 3)} / ${((cell - 1) % 3) + 1}` }}
-              />
-            ))}
-          </span>
-        ))}
-      </span>
+    <span className={`dc-die${rolling ? " is-rolling" : ""}${shown == null ? " is-empty" : ""}`} aria-hidden="true">
+      {shown == null ? (
+        <span className="dc-die__q">?</span>
+      ) : (
+        PIP_CELLS[shown]!.map((cell) => (
+          <span
+            key={cell}
+            className="dc-die__pip"
+            style={{ gridArea: `${Math.ceil(cell / 3)} / ${((cell - 1) % 3) + 1}` }}
+          />
+        ))
+      )}
     </span>
   );
 };
 
-/* quick count-up for the revealed sum */
-const SumCounter = ({ value }: { value: number }) => {
-  const [n, setN] = useState(REDUCED_MOTION ? value : 0);
-  useEffect(() => {
-    if (REDUCED_MOTION) {
-      setN(value);
-      return;
-    }
-    let raf = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      const k = Math.min(1, (now - start) / 450);
-      setN(Math.round(value * k));
-      if (k < 1) raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [value]);
-  return <b className="dice-pod__sum-v">{n}</b>;
-};
-
-/* one player's dice pod. Runs the local reveal choreography whenever this
-   player's roll first appears; mounting with a roll (reconnect / late join)
-   skips straight to the settled state so nothing replays. */
-const PlayerPod = ({
-  player,
-  roll,
-  isMe,
-  isWaiting,
-  showRank,
-  name,
-  avatarKey,
-  themeId,
-  t,
-}: {
-  player: DicePlayerPublic;
-  roll: DiceRoll | null;
-  isMe: boolean;
-  isWaiting: boolean;
-  showRank: boolean;
-  name: string;
-  avatarKey: string | undefined;
-  themeId: string | undefined;
-  t: TFn;
-}) => {
-  // stage: 0 idle/tumbling · 1 die A landed · 2 die B landed · 3 sum + burst
-  const [stage, setStage] = useState(roll ? 3 : 0);
-  const hasRoll = roll != null;
+/* reveal stage of one player's throw: 0 nothing landed · 1 die A · 2 die B ·
+   3 sum shown. A roll that is already there on mount (reconnect, late join)
+   starts settled so nothing replays. */
+const useRollStage = (hasRoll: boolean): number => {
+  const [stage, setStage] = useState(hasRoll ? 3 : 0);
   const hadRoll = useRef(hasRoll);
   useEffect(() => {
     if (!hasRoll) {
@@ -149,64 +96,193 @@ const PlayerPod = ({
       clearTimeout(t3);
     };
   }, [hasRoll]);
+  return stage;
+};
 
-  const rankVisible = showRank && player.roundRank != null;
-  const cls = [
-    "dice-pod",
+type CellSize = "big" | "regular" | "mini" | "micro";
+
+/* One player's cell in the result grid. */
+const DiceCell = ({
+  roll,
+  size,
+  isMe,
+  name,
+  avatarKey,
+  offline,
+}: {
+  roll: DiceRoll | null;
+  size: CellSize;
+  isMe: boolean;
+  name: string;
+  avatarKey: string | undefined;
+  offline: boolean;
+}) => {
+  const t = useT();
+  const stage = useRollStage(roll != null);
+  const rolling = roll != null && stage < 3;
+  const done = roll != null && stage >= 3;
+  const waiting = roll == null;
+  const className = [
+    "dc-cell",
+    `dc-cell--${size}`,
     isMe ? "is-me" : "",
-    stage >= 3 ? "is-landed" : "",
-    rankVisible && player.roundRank === 1 ? "is-first" : "",
-    isWaiting ? "is-waiting" : "",
+    waiting ? "is-must" : "",
+    rolling ? "is-rolling" : "",
+    done ? "is-done" : "",
+    offline ? "is-off" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
+  const mark = done ? (
+    <span className="dc-cell__mark dc-cell__mark--done">
+      <Icon name="check" />
+    </span>
+  ) : offline ? (
+    <span className="dc-cell__mark dc-cell__mark--off" title={t("frame.seat.offline")}>
+      <Icon name="offline" />
+    </span>
+  ) : rolling ? null : isMe && size === "big" ? (
+    <Chip kind="warning" icon="clock" className="dc-cell__must">
+      {t("dice.cell.must")}
+    </Chip>
+  ) : (
+    <span className="dc-cell__mark dc-cell__mark--must" title={t("frame.seat.must")}>
+      <Icon name="clock" />
+    </span>
+  );
+
+  const head = (
+    <div className="dc-cell__head">
+      <Avatar avatarKey={avatarKey} size="sm" />
+      {isMe ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+      <span className="dc-cell__name">{name}</span>
+    </div>
+  );
+
+  if (size === "mini" || size === "micro") {
+    return (
+      <div className={className}>
+        {head}
+        <div className="dc-cell__line">
+          {done ? (
+            <>
+              <b className="dc-cell__sum">{roll.sum}</b>
+              {size === "mini" ? (
+                <span className="dc-cell__parts">
+                  {roll.d1}+{roll.d2}
+                </span>
+              ) : null}
+            </>
+          ) : rolling ? (
+            <Die value={null} rolling />
+          ) : size === "mini" ? (
+            <span className="dc-cell__todo">{t("frame.seat.must")}</span>
+          ) : null}
+        </div>
+        {mark}
+        {roll?.auto && done ? <span className="dc-auto dc-cell__auto">{t("dice.cell.autoTag")}</span> : null}
+      </div>
+    );
+  }
+
   return (
-    <div className={cls}>
-      {rankVisible ? (
-        <span className={`dice-pod__rank${player.roundRank === 1 ? " is-gold" : ""}`}>
-          {player.roundRank === 1 ? "♛ " : ""}
-          {fill(t("dice.rankBadge"), { n: player.roundRank! })}
+    <div className={className}>
+      <div className="dc-cell__top">
+        {head}
+        {rolling ? <span className="dc-cell__rolling">{t("dice.cell.rolling")}</span> : mark}
+      </div>
+      <div className="dc-cell__dice">
+        <Die value={stage >= 1 ? (roll?.d1 ?? null) : null} rolling={roll != null && stage < 1} />
+        <Die value={stage >= 2 ? (roll?.d2 ?? null) : null} rolling={roll != null && stage < 2} />
+        <span className="dc-cell__eq">
+          {isMe || size === "big" ? <span className="dc-cell__eqsign">=</span> : null}
+          <b className="dc-cell__sum">{done ? roll.sum : rolling ? "?" : "–"}</b>
         </span>
+      </div>
+      {roll?.auto && done ? (
+        <span className="dc-auto dc-cell__note">{t("dice.cell.auto")}</span>
+      ) : offline && waiting ? (
+        <span className="dc-cell__note">{t("dice.cell.autoPending")}</span>
       ) : null}
-      <div className="dice-pod__head">
-        <AvatarImg avatarKey={avatarKey} themeId={themeId} />
-        <span className="dice-pod__name">{name}</span>
-      </div>
-      <div className="dice-pod__dice">
-        <Die value={roll?.d1 ?? null} variant="a" shown={stage >= 1} />
-        <Die value={roll?.d2 ?? null} variant="b" shown={stage >= 2} />
-      </div>
-      <div className="dice-pod__foot">
-        {stage >= 3 && roll ? (
-          <span className="dice-pod__sum">
-            <span className="lbl">{t("dice.sum")}</span> <SumCounter value={roll.sum} />
-            {roll.auto ? <span className="dice-pod__auto">{t("dice.status.auto")}</span> : null}
-          </span>
-        ) : hasRoll ? (
-          <span className="dice-pod__status">{t("dice.status.rolling")}</span>
-        ) : (
-          <span className="dice-pod__status">{t("dice.status.waiting")}</span>
-        )}
-      </div>
     </div>
   );
 };
 
-export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Props) => {
+/* grid density: how big the other players' cells are, and how many columns */
+const gridShape = (band: SizeBand, count: number): { size: CellSize; cols: number; meOnTop: boolean } => {
+  if (count <= 1) return { size: "big", cols: 1, meOnTop: true };
+  if (band === "phone") {
+    if (count <= 6) return { size: "regular", cols: 2, meOnTop: true };
+    if (count <= 16) return { size: "mini", cols: 3, meOnTop: true };
+    return { size: "micro", cols: 5, meOnTop: true };
+  }
+  if (band === "landscape") {
+    if (count <= 6) return { size: "regular", cols: 3, meOnTop: false };
+    if (count <= 16) return { size: "mini", cols: 4, meOnTop: false };
+    return { size: "micro", cols: 8, meOnTop: false };
+  }
+  if (count <= 6) return { size: "big", cols: Math.min(3, Math.max(1, count)), meOnTop: false };
+  if (count <= 30) return { size: "regular", cols: band === "wide" ? 6 : 4, meOnTop: false };
+  return { size: "mini", cols: band === "wide" ? 8 : 5, meOnTop: false };
+};
+
+const DiceGrid = ({
+  pub,
+  currentPlayerId,
+  players,
+  nameOf,
+}: {
+  pub: DicePublicState;
+  currentPlayerId: string | null;
+  players: GameScreenProps["roomState"]["players"];
+  nameOf: (id: string) => string;
+}) => {
+  const { band } = useFrame();
+  const count = pub.players.length;
+  const shape = gridShape(band, count);
+  // my cell is always first
+  const ordered = [...pub.players].sort(
+    (a, b) => Number(b.playerId === currentPlayerId) - Number(a.playerId === currentPlayerId),
+  );
+  const mine = shape.meOnTop ? ordered.find((p) => p.playerId === currentPlayerId) : undefined;
+  const rest = mine ? ordered.filter((p) => p !== mine) : ordered;
+  const cell = (p: DicePlayerPublic, size: CellSize) => (
+    <DiceCell
+      key={p.playerId}
+      roll={p.roll}
+      size={size}
+      isMe={p.playerId === currentPlayerId}
+      name={nameOf(p.playerId)}
+      avatarKey={players[p.playerId]?.avatarKey}
+      offline={players[p.playerId]?.connectionStatus !== "online"}
+    />
+  );
+  return (
+    <FitBox fitKey={`${band}-${count}-${shape.size}`} className={`dc-fit${count === 1 ? " dc-fit--solo" : ""}`}>
+      <div className="dc-board" data-size={shape.size} data-count={count}>
+        {mine ? <div className="dc-mine">{cell(mine, "big")}</div> : null}
+        {rest.length > 0 ? (
+          <div className="dc-grid" style={{ gridTemplateColumns: `repeat(${shape.cols}, minmax(0, 1fr))` }}>
+            {rest.map((p) => cell(p, shape.size))}
+          </div>
+        ) : null}
+      </div>
+    </FitBox>
+  );
+};
+
+export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   void privateState; // dice has no secrets
   const t = useT();
   const send = useRoomStore((s) => s.send);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
 
   // setup controls (host)
   const [rounds, setRounds] = useState<number>(DICE_ROUNDS_DEFAULT);
   const [rollPending, setRollPending] = useState(false);
 
   const pub = roomState.activeGame?.publicState as DicePublicState | undefined;
-  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = myPlayer?.isHost ?? false;
+  const isHost = isActingHost(roomState, currentPlayerId);
   const me = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
   const iRolled = me?.roll != null;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
@@ -214,37 +290,42 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Pro
   const sendAction = (type: string, payload?: unknown) =>
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
 
-  /* settle gate: round ranks/results only appear once every die that started
-     tumbling on this screen has landed — the last throw keeps its drama.
-     Armed DURING render (not in an effect): the broadcast that carries the
-     final roll also flips the phase to roundEnd, so an effect-armed gate
-     would let the results paint for one frame before hiding them again. */
+  /* Reveal hold: ranks / the round result only appear once every die that
+     started tumbling on this screen has landed. Armed DURING render (not in an
+     effect): the broadcast that carries the final roll also flips the phase to
+     roundEnd, so an effect-armed gate would let the result paint for one frame
+     first. Rolls already present at mount (reconnect / late join) do not arm it. */
   const [settleAt, setSettleAt] = useState(0);
-  const [, forceTick] = useState(0);
-  // null until the first snapshot: rolls that are already present when the
-  // screen mounts (reconnect / late join) must not re-arm the gate.
+  const [mySettleAt, setMySettleAt] = useState(0);
   const prevHad = useRef<Record<string, boolean> | null>(null);
   if (pub) {
     const first = prevHad.current == null;
     const seen = (prevHad.current ??= {});
     let latest = 0;
+    let mine = 0;
     for (const p of pub.players) {
       const had = seen[p.playerId] ?? false;
       const has = p.roll != null;
-      if (has && !had && !first && !REDUCED_MOTION) latest = Date.now() + SETTLE_MS;
+      if (has && !had && !first && !REDUCED_MOTION) {
+        latest = Date.now() + SETTLE_MS;
+        if (p.playerId === currentPlayerId) mine = Date.now() + LAND_MS;
+      }
       seen[p.playerId] = has;
     }
-    // render-phase state adjustment (guarded, so it cannot loop): React
-    // re-renders before painting, keeping the gate frame-accurate.
+    // render-phase state adjustment (guarded, so it cannot loop)
     if (latest > settleAt) setSettleAt(latest);
+    if (mine > mySettleAt) setMySettleAt(mine);
   }
-  useEffect(() => {
-    const wait = settleAt - Date.now();
-    if (wait <= 0) return;
-    const timer = setTimeout(() => forceTick((n) => n + 1), wait + 60);
-    return () => clearTimeout(timer);
-  }, [settleAt]);
-  const boardSettled = Date.now() >= settleAt;
+  const boardSettled = useRevealHold(settleAt);
+  const mySettled = useRevealHold(mySettleAt);
+
+  const showResult = pub?.phase === "roundEnd" && boardSettled;
+  // a result anyone can advance stays readable for a moment before "next" unlocks
+  const [resultAt, setResultAt] = useState<{ round: number; at: number } | null>(null);
+  if (showResult && pub && resultAt?.round !== pub.roundNumber) {
+    setResultAt({ round: pub.roundNumber, at: Date.now() + (settleAt > 0 ? RESULT_MIN_MS : 0) });
+  }
+  const nextReady = useRevealHold(showResult ? (resultAt?.at ?? 0) : 0);
 
   // Also release on a server rejection: an error leaves phase/round/iRolled
   // untouched, and without this the roll button would stay dead all round.
@@ -253,18 +334,58 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Pro
     setRollPending(false);
   }, [pub?.phase, pub?.roundNumber, iRolled, errorSeq]);
 
+  const frame = { gameId: "dice" as const, roomState, currentPlayerId, className: "scr--dice" };
+
   if (!pub) {
+    return <GameFrame {...frame} status={{ title: t("frame.loading") }} players={{ display: "stage" }} loading />;
+  }
+
+  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+
+  /* ---------- setup ---------- */
+  if (pub.phase === "setup") {
     return (
-      <main className="scr scr--dice">
-        <Backdrop />
-        <div className="dice-loading">{t("dice.loading")}</div>
-      </main>
+      <GameFrame
+        {...frame}
+        subtitle={t("frame.setup.sub")}
+        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
+        dock={
+          isHost ? (
+            <ActionDock>
+              <Button
+                kind="primary"
+                size="lg"
+                className="dc-start"
+                onClick={() => sendAction(DICE_ACTIONS.configure, { totalRounds: rounds })}
+              >
+                {t("frame.setup.start")}
+              </Button>
+            </ActionDock>
+          ) : null
+        }
+      >
+        <SetupStage
+          gameId="dice"
+          isHost={isHost}
+          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        >
+          <SetupRow label={t("dice.setup.rounds")} hint={`${DICE_ROUNDS_MIN}~${DICE_ROUNDS_MAX}`}>
+            <Stepper
+              label={t("dice.setup.rounds")}
+              value={rounds}
+              min={DICE_ROUNDS_MIN}
+              max={DICE_ROUNDS_MAX}
+              onChange={setRounds}
+              decreaseLabel={t("stepper.decrease")}
+              increaseLabel={t("stepper.increase")}
+            />
+          </SetupRow>
+        </SetupStage>
+      </GameFrame>
     );
   }
 
-  const nameOf = (id: string): string =>
-    id === currentPlayerId ? t("dice.you") : (roomState.players[id]?.nickname ?? "—");
-
+  /* ---------- play ---------- */
   const voteOpen = pub.endVote != null;
   const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
   // mirror the server's quorum: only CONNECTED seats count, both sides of the tally
@@ -272,240 +393,167 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Pro
     .map((p) => p.playerId)
     .filter((id) => roomState.players[id]?.connectionStatus === "online");
   const isFinal = pub.roundNumber >= pub.totalRounds;
-  const showRanks = pub.phase === "roundEnd" && boardSettled;
   const inRound = pub.phase === "rolling" || pub.phase === "roundEnd";
+  const total = pub.players.length;
+  const rolledCount = pub.players.filter((p) => p.roll != null).length;
+  const left = pub.waitingOn.filter((id) => id !== currentPlayerId).length;
+  const myRolling = iRolled && !mySettled;
 
-  // Standings mirror the server's final ordering: rank-sum asc, then cumulative
-  // pip total desc (the tiebreaker), so mid-game standings match the end result.
-  const standings = [...pub.players].sort(
-    (a, b) => a.cumulativeScore - b.cumulativeScore || b.pipTotal - a.pipTotal,
-  );
-  const standingRank = (p: DicePlayerPublic): number =>
-    1 +
-    pub.players.filter(
-      (x) =>
-        x.cumulativeScore < p.cumulativeScore ||
-        (x.cumulativeScore === p.cumulativeScore && x.pipTotal > p.pipTotal),
-    ).length;
+  const status: FrameStatus = showResult
+    ? { title: fmt(t("dice.roundEnd.title"), { n: pub.roundNumber }), detail: t("dice.roundEnd.sub") }
+    : pub.phase === "ended"
+      ? { title: t("dice.ended") }
+      : {
+          title: myRolling
+            ? t("dice.status.rollingMine")
+            : me && !iRolled && pub.phase === "rolling"
+              ? t("dice.status.toRoll")
+              : pub.phase === "roundEnd" || (rolledCount >= total && left === 0)
+                ? t("dice.status.rolledAll")
+                : me?.roll
+                  ? fmt(t("dice.status.rolled"), { sum: me.roll.sum, n: left })
+                  : fmt(t("dice.status.watch"), { n: left }),
+          progress: fmt(t("dice.progress"), { n: rolledCount, N: total }),
+        };
+
+  const menu: FrameMenuItem[] =
+    me && inRound && !voteOpen
+      ? [
+          {
+            id: "endVote",
+            label: t("frame.menu.endVote"),
+            icon: "flag",
+            disabled: pub.roundNumber < 2 || voteCooldown > 0,
+            sub:
+              pub.roundNumber < 2
+                ? t("dice.vote.lockedRound")
+                : voteCooldown > 0
+                  ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
+                  : undefined,
+            onSelect: () => sendAction(DICE_ACTIONS.proposeEnd),
+          },
+        ]
+      : [];
+
+  const dock = showResult ? (
+    me ? (
+      <ActionDock>
+        <Button
+          kind="primary"
+          size="lg"
+          className="dc-next"
+          disabled={!nextReady}
+          onClick={() => sendAction(DICE_ACTIONS.nextRound)}
+        >
+          {isFinal ? t("dice.roundEnd.finish") : t("dice.roundEnd.next")}
+        </Button>
+      </ActionDock>
+    ) : null
+  ) : pub.phase === "rolling" && me && (!iRolled || myRolling) ? (
+    <ActionDock>
+      <Button
+        kind="primary"
+        size="lg"
+        className="dc-roll"
+        loading={rollPending || myRolling}
+        onClick={() => {
+          setRollPending(true);
+          sendAction(DICE_ACTIONS.roll);
+        }}
+      >
+        {myRolling ? t("dice.cell.rolling") : t("dice.roll.cta")}
+      </Button>
+    </ActionDock>
+  ) : null;
 
   return (
-    <main className="scr scr--dice">
-      <Backdrop />
-
-      <header className="topbar">
-        <div className="readout">
-          <div>DICE/2D6/RNG-077</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>MODE: PURE_LUCK</div>
-        </div>
-        <div className="dice-round">
-          <span className="lbl">{t("dice.round")}</span>
-          <span className="val">
-            {pub.phase === "setup"
-              ? "--/--"
-              : `${String(pub.roundNumber).padStart(2, "0")}/${String(pub.totalRounds).padStart(2, "0")}`}
-          </span>
-        </div>
-        <div className="dice-toolbar">
-          <button className="btn btn--sm" type="button" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-            <span>?</span>
-          </button>
-          <button
-            className="btn btn--sm"
-            type="button"
-            aria-label={t("settings.title")}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <span>⚙</span>
-          </button>
-          {me && inRound && pub.roundNumber >= 2 && !voteOpen ? (
-            <button
-              className="btn btn--sm btn--danger"
-              type="button"
-              disabled={voteCooldown > 0}
-              onClick={() => sendAction(DICE_ACTIONS.proposeEnd)}
-            >
-              <span>
-                ⏻ {voteCooldown > 0 ? fill(t("vote.cooldown"), { s: voteCooldown }) : t("dice.proposeEnd")}
-              </span>
-            </button>
-          ) : null}
-        </div>
-      </header>
-
-      <section className="dice-stage">
-        {pub.phase === "setup" ? (
-          isHost ? (
-            <div className="dice-panel dice-setup">
-              <h2 className="dice-h">{t("dice.setup.title")}</h2>
-              <p className="dice-hint">{t("dice.setup.desc")}</p>
-              <div className="dice-field">
-                <span className="dice-field__label">{t("dice.setup.rounds")}</span>
-                <div className="dice-stepper">
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => setRounds((n) => Math.max(DICE_ROUNDS_MIN, n - 1))}
-                  >
-                    −
-                  </button>
-                  <span className="dice-stepper__v">{rounds}</span>
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => setRounds((n) => Math.min(DICE_ROUNDS_MAX, n + 1))}
-                  >
-                    ＋
-                  </button>
-                </div>
-              </div>
-              <p className="dice-hint dice-hint--dim">{t("dice.setup.multiHint")}</p>
-              <button
-                type="button"
-                className="btn btn--primary dice-cta"
-                onClick={() => sendAction(DICE_ACTIONS.configure, { totalRounds: rounds })}
-              >
-                {t("dice.setup.start")}
-              </button>
-            </div>
-          ) : (
-            <div className="dice-panel dice-setup">
-              <h2 className="dice-h">{t("dice.setup.title")}</h2>
-              <div className="dice-wait__pulse">⚄</div>
-              <p className="dice-wait">{t("dice.setup.waitingHost")}</p>
-            </div>
-          )
-        ) : inRound ? (
-          <>
-            <div className="dice-grid">
-              {pub.players.map((p) => (
-                <PlayerPod
-                  key={p.playerId}
-                  player={p}
-                  roll={p.roll}
-                  isMe={p.playerId === currentPlayerId}
-                  isWaiting={pub.phase === "rolling" && pub.waitingOn.includes(p.playerId)}
-                  showRank={showRanks}
-                  name={nameOf(p.playerId)}
-                  avatarKey={roomState.players[p.playerId]?.avatarKey}
-                  themeId={roomState.players[p.playerId]?.themeId}
-                  t={t}
-                />
-              ))}
-            </div>
-
-            {pub.phase === "rolling" ? (
-              <div className="dice-actions">
-                {me && !iRolled ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn--primary dice-cta is-hot"
-                      disabled={rollPending}
-                      onClick={() => {
-                        setRollPending(true);
-                        sendAction(DICE_ACTIONS.roll);
-                      }}
-                    >
-                      {t("dice.roll.cta")}
-                    </button>
-                    <p className="dice-hint dice-hint--dim">{t("dice.roll.hint")}</p>
-                  </>
-                ) : (
-                  <p className="dice-wait">{fill(t("dice.roll.waitingOthers"), { n: pub.waitingOn.length })}</p>
-                )}
-              </div>
-            ) : null}
-
-            {showRanks ? (
-              <div className="dice-panel dice-after">
-                <h2 className="dice-h">{fill(t("dice.roundEnd.title"), { n: pub.roundNumber })}</h2>
-                <div className="dice-table dice-table--pips">
-                  <div className="dice-table__head">
-                    <span>{t("dice.table.rankCol")}</span>
-                    <span />
-                    <span>{t("dice.table.pipsCol")}</span>
-                    <span>{t("dice.table.scoreCol")}</span>
-                  </div>
-                  {standings.map((p) => (
-                    <div className="dice-table__row" key={p.playerId}>
-                      <span className="dice-table__rank">{standingRank(p)}</span>
-                      <span className="dice-table__name">{nameOf(p.playerId)}</span>
-                      <span className="dice-table__pips">{p.pipTotal}</span>
-                      <span className="dice-table__score">{p.cumulativeScore}</span>
-                    </div>
-                  ))}
-                </div>
-                <p className="dice-hint dice-hint--dim">{t("dice.tiebreakHint")}</p>
-                <button
-                  type="button"
-                  className="btn btn--primary dice-cta"
-                  onClick={() => sendAction(DICE_ACTIONS.nextRound)}
-                >
-                  {isFinal ? t("dice.roundEnd.finish") : t("dice.roundEnd.next")}
-                </button>
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <div className="dice-panel">
-            <p className="dice-wait">{t("dice.ended")}</p>
-          </div>
-        )}
-      </section>
-
-      {voteOpen ? (
-        <div className="modal-backdrop open" role="presentation">
-          <div className="modal dice-vote" role="dialog" aria-modal="true">
-            <div className="modal-head">
-              <h3>{t("dice.vote.title")}</h3>
-            </div>
-            <div className="modal-body">
-              <p className="dice-hint">{t("dice.vote.desc")}</p>
-              <p className="dice-vote__tally">
-                {fill(t("dice.vote.tally"), {
-                  agree: connectedIds.filter((id) => pub.endVote!.votes[id] === true).length,
-                  total: connectedIds.length,
-                })}
-              </p>
-              {iVoted ? (
-                <p className="dice-wait">{t("dice.vote.waiting")}</p>
-              ) : (
-                <div className="dice-row">
-                  <button
-                    type="button"
-                    className="btn btn--primary"
-                    onClick={() => sendAction(DICE_ACTIONS.voteEnd, { agree: true })}
-                  >
-                    {t("dice.vote.agree")}
-                  </button>
-                  <button type="button" className="btn" onClick={() => sendAction(DICE_ACTIONS.voteEnd, { agree: false })}>
-                    {t("dice.vote.reject")}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+    <GameFrame
+      {...frame}
+      round={inRound ? { current: pub.roundNumber, total: pub.totalRounds } : null}
+      status={status}
+      players={{ display: "stage" }}
+      dock={dock}
+      menu={menu}
+      endVote={
+        voteOpen
+          ? {
+              agree: connectedIds.filter((id) => pub.endVote!.votes[id] === true).length,
+              connected: connectedIds.length,
+              needed: Math.floor(connectedIds.length / 2) + 1,
+              voted: iVoted,
+              onVote: me ? (agree) => sendAction(DICE_ACTIONS.voteEnd, { agree }) : undefined,
+            }
+          : null
+      }
+    >
+      {showResult ? (
+        <DiceRoundResult pub={pub} currentPlayerId={currentPlayerId} roomState={roomState} nameOf={nameOf} />
+      ) : inRound ? (
+        <DiceGrid pub={pub} currentPlayerId={currentPlayerId} players={roomState.players} nameOf={nameOf} />
       ) : null}
+    </GameFrame>
+  );
+};
 
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <RulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        title={t("dice.rules.title")}
-        paragraphs={[
-          t("dice.rules.p1"),
-          t("dice.rules.p2"),
-          t("dice.rules.p3"),
-          t("dice.rules.p4"),
-          t("dice.rules.p5"),
-          t("dice.rules.p6"),
-        ]}
-      />
-    </main>
+/* Round result: this round's ranking by sum (ties share a rank), the running
+   total when the game has several rounds, and why tied players are tied. */
+const DiceRoundResult = ({
+  pub,
+  currentPlayerId,
+  roomState,
+  nameOf,
+}: {
+  pub: DicePublicState;
+  currentPlayerId: string | null;
+  roomState: GameScreenProps["roomState"];
+  nameOf: (id: string) => string;
+}) => {
+  const t = useT();
+  const { band } = useFrame();
+  const roomy = band === "tablet" || band === "wide";
+  const ranked = markEnds(
+    pub.players.map((p, seat) => ({ player: p, rank: p.roundRank ?? pub.players.length, seat })),
+  ).sort((a, b) => a.rank - b.rank || a.seat - b.seat);
+  const rows: ResultRowData[] = ranked.map(({ player: p, rank, first, last }) => ({
+    id: p.playerId,
+    rank,
+    nickname: nameOf(p.playerId),
+    avatarKey: roomState.players[p.playerId]?.avatarKey,
+    me: p.playerId === currentPlayerId,
+    first,
+    last,
+    offline: roomState.players[p.playerId]?.connectionStatus !== "online",
+    tag: p.roll?.auto ? t("dice.cell.autoTag") : null,
+    value: p.roll ? (roomy ? `${p.roll.d1}+${p.roll.d2} = ${p.roll.sum}` : p.roll.sum) : "–",
+    sub: pub.totalRounds > 1 ? fmt(t("dice.roundEnd.total"), { n: p.cumulativeScore }) : null,
+  }));
+
+  // the first group that shares a rank: show the dice behind the tie
+  const tie = ranked.find((row) => ranked.filter((other) => other.rank === row.rank).length > 1);
+  const tied = tie ? ranked.filter((row) => row.rank === tie.rank) : [];
+  const note =
+    tie && tie.player.roll ? (
+      <div className="dc-tie">
+        <span className="dc-tie__title">{fmt(t("dice.tie"), { n: tie.rank, sum: tie.player.roll.sum })}</span>
+        {tied.length <= 3 && rows.length <= 8
+          ? tied.map(({ player: p }) =>
+              p.roll ? (
+                <span key={p.playerId} className="dc-tie__row">
+                  <Avatar avatarKey={roomState.players[p.playerId]?.avatarKey} size="sm" />
+                  <span className="dc-tie__name">{nameOf(p.playerId)}</span>
+                  <Die value={p.roll.d1} />
+                  <span>+</span>
+                  <Die value={p.roll.d2} />
+                  <b>= {p.roll.sum}</b>
+                </span>
+              ) : null,
+            )
+          : null}
+      </div>
+    ) : null;
+  return (
+    <FitBox fitKey={`${band}-${rows.length}-${note ? 1 : 0}`} className="dc-fit">
+      <RoundResult rows={rows} note={note} />
+    </FitBox>
   );
 };

@@ -1,13 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import { isActingHost } from "../../room/members";
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type {
   KingCustomEntry,
   KingGameMode,
   KingGamePrivateState,
   KingGamePublicState,
-  KingMission,
-  PartyRoomState,
-  PublicPlayerState,
+  MissionTemplatePart,
 } from "@oneshot/shared";
 import {
   KING_ACTIONS,
@@ -18,710 +17,839 @@ import {
   missionById,
   missionsBySpice,
   parseMissionTemplate,
-  renderMission,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT, useLangStore } from "../../i18n";
+import { fmt, useLangStore, useT } from "../../i18n";
 import type { Lang } from "../../i18n";
-import { Backdrop, AvatarImg, SettingsModal, RulesModal, ConfirmModal } from "../../ui/terminal";
+import { canShare, useInviteActions } from "../../room/Invite";
+import { Avatar, Button, Chip, ConfirmDialog, IconButton, Segmented, Sheet, TextField } from "../../ui/kit";
+import {
+  ActionDock,
+  ChoiceCard,
+  ChoiceGroup,
+  FitBox,
+  GameFrame,
+  SetupStage,
+  seatsFromRoom,
+  useFrame,
+  useRevealHold,
+} from "../frame";
+import type { FrameMenuItem, FrameStatus } from "../frame";
+import type { GameScreenProps } from "../registry";
+import { OpenCard, SecretCard, subjectParticle } from "../secret/SecretCard";
 
-type KingGameScreenProps = {
-  roomState: PartyRoomState;
-  privateState: unknown;
-  currentPlayerId: string | null;
-};
+const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
 const MODES: KingGameMode[] = ["free", "mild", "spicy", "custom"];
+/* from this many players the number cards become a keypad grid */
+const KEYPAD_FROM_PLAYERS = 17;
+const SNAP_BACK_MS = 160;
+/* on a landscape phone, from this many number cards they open in a keypad sheet */
+const PAD_SHEET_FROM_NUMBERS = 11;
 
 const numLabel = (n: number, lang: Lang): string => (lang === "ko" ? `${n}번` : `#${n}`);
 
-const emptySlots = (count: number): (number | null)[] =>
-  Array.from({ length: count }, () => null);
+/* ---------- mission text ----------
+   A preset is a per-language template with {A} / {B}. A host-typed mission is
+   one raw string; when it names its targets as [A] / [B] the blanks sit in the
+   sentence, otherwise they follow it. */
+type MissionView = { parts: MissionTemplatePart[]; trailing: boolean; adult: boolean };
 
-const missionTemplate = (
+const missionView = (
   lang: Lang,
-  missionId: string | undefined,
-  missionRaw: string | undefined,
-): string => {
-  if (missionRaw != null) return missionRaw;
-  const preset = missionId != null ? missionById(missionId) : undefined;
-  return preset ? preset[lang] : "";
+  mission: { missionId?: string; missionRaw?: string; slots: number },
+): MissionView => {
+  if (mission.missionRaw == null) {
+    const preset = mission.missionId != null ? missionById(mission.missionId) : undefined;
+    return { parts: parseMissionTemplate(preset ? preset[lang] : ""), trailing: false, adult: preset?.spice === "spicy" };
+  }
+  const raw = mission.missionRaw;
+  const parts = parseMissionTemplate(raw.split("[A]").join("{A}").split("[B]").join("{B}"));
+  const named = new Set(parts.flatMap((part) => (part.type === "slot" ? [part.index] : [])));
+  const complete =
+    Array.from({ length: mission.slots }, (_, i) => named.has(i)).every(Boolean) &&
+    [...named].every((index) => index < mission.slots);
+  return complete
+    ? { parts, trailing: false, adult: false }
+    : { parts: [{ type: "text", value: raw }], trailing: true, adult: false };
 };
 
-export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: KingGameScreenProps) => {
+const MissionText = ({
+  view,
+  slots,
+  fill,
+  className,
+}: {
+  view: MissionView;
+  slots: number;
+  fill: (index: number) => ReactNode;
+  className?: string;
+}) => (
+  <p className={cx("kg-mission", className)}>
+    {view.parts.map((part, i) =>
+      part.type === "text" ? <span key={`t${i}`}>{part.value}</span> : <span key={`s${i}`}>{fill(part.index)}</span>,
+    )}
+    {view.trailing ? (
+      <span className="kg-mission__tail">
+        {Array.from({ length: slots }, (_, i) => (
+          <span key={i}>{fill(i)}</span>
+        ))}
+      </span>
+    ) : null}
+  </p>
+);
+
+/* ---------- the king's blanks ---------- */
+type Composer = {
+  assigned: (number | null)[];
+  activeSlot: number | null;
+  filled: number;
+  assign: (slot: number, number: number) => void;
+  assignNext: (number: number) => void;
+  pressSlot: (slot: number) => void;
+};
+
+const useComposer = (slots: number, numbers: number[], dealKey: string): Composer => {
+  const [state, setState] = useState<{ key: string; values: (number | null)[]; active: number | null }>({
+    key: dealKey,
+    values: [],
+    active: null,
+  });
+  // a new deal starts empty (decided during render so an old pick never flashes)
+  const current = state.key === dealKey ? state : { key: dealKey, values: [], active: null };
+  // numbers can disappear mid-turn (a kicked subject): drop them from the blanks
+  const assigned = Array.from({ length: slots }, (_, i) => {
+    const value = current.values[i] ?? null;
+    return value != null && numbers.includes(value) ? value : null;
+  });
+  const activeSlot = current.active != null && current.active < slots ? current.active : null;
+  const write = (values: (number | null)[], active: number | null) => setState({ key: dealKey, values, active });
+  const assign = (slot: number, number: number) =>
+    write(
+      assigned.map((value, i) => (i === slot ? number : value === number ? null : value)),
+      null,
+    );
+  return {
+    assigned,
+    activeSlot,
+    filled: assigned.filter((value) => value != null).length,
+    assign,
+    assignNext: (number) => {
+      const empty = assigned.findIndex((value) => value == null);
+      assign(activeSlot ?? (empty === -1 ? 0 : empty), number);
+    },
+    pressSlot: (slot) => {
+      if (assigned[slot] != null) write(assigned.map((value, i) => (i === slot ? null : value)), activeSlot);
+      else write(assigned, activeSlot === slot ? null : slot);
+    },
+  };
+};
+
+type Drag = { number: number; x: number; y: number; back: boolean };
+
+/* Mission sentence with blanks + the number cards. Drag a card onto a blank,
+   or tap a card (it goes to the armed blank, else the first empty one), or use
+   the keyboard: every card and blank is a real button (AGENTS §7). */
+const KingComposer = ({
+  view,
+  slots,
+  numbers,
+  chip,
+  composer,
+  keypad,
+}: {
+  view: MissionView;
+  slots: number;
+  numbers: number[];
+  chip: ReactNode;
+  composer: Composer;
+  keypad: boolean;
+}) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
-  const send = useRoomStore((state) => state.send);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [endOpen, setEndOpen] = useState(false);
-
-  const pub = roomState.activeGame?.publicState as KingGamePublicState | undefined;
-  const me = privateState as KingGamePrivateState | null;
-  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = myPlayer?.isHost ?? false;
-  const isKing = me?.role === "king";
-
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
-
-  if (!pub) {
-    return (
-      <main className="scr scr--king">
-        <Backdrop />
-        <div className="king-loading">{t("king.loading")}</div>
-      </main>
-    );
-  }
-
-  const king = pub.kingPlayerId ? (roomState.players[pub.kingPlayerId] ?? null) : null;
-
-  return (
-    <main className="scr scr--king">
-      <Backdrop />
-
-      <header className="topbar">
-        <div className="readout">
-          <div>BR-K/S/61X-081</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>MODE: {(pub.mode ?? "—").toUpperCase()}</div>
-        </div>
-        <div className="king-round">
-          <span className="lbl">{t("king.round")}</span>
-          <span className="val">{String(pub.round).padStart(2, "0")}</span>
-        </div>
-        <div className="king-toolbar">
-          <button className="btn btn--sm" type="button" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-            <span>?</span>
-          </button>
-          <button className="btn btn--sm" type="button" aria-label={t("settings.title")} onClick={() => setSettingsOpen(true)}>
-            <span>⚙</span>
-          </button>
-          {isHost && pub.phase !== "setup" ? (
-            <button
-              className="btn btn--sm btn--danger"
-              type="button"
-              onClick={() => setEndOpen(true)}
-            >
-              <span>⏻ {t("king.endGame")}</span>
-            </button>
-          ) : null}
-        </div>
-      </header>
-
-      <section className="king-stage">
-        {pub.phase === "setup" ? (
-          <SetupView isHost={isHost} lang={lang} onConfigure={(p) => sendAction(KING_ACTIONS.configure, p)} />
-        ) : pub.phase === "command" ? (
-          <CommandView
-            pub={pub}
-            me={me}
-            king={king}
-            isKing={isKing}
-            lang={lang}
-            onReveal={(targetNumbers) => sendAction(KING_ACTIONS.reveal, { targetNumbers })}
-            onNextTurn={() => sendAction(KING_ACTIONS.nextTurn)}
-          />
-        ) : (
-          <RevealView
-            pub={pub}
-            me={me}
-            roomState={roomState}
-            isKing={isKing}
-            lang={lang}
-            onNextTurn={() => sendAction(KING_ACTIONS.nextTurn)}
-          />
-        )}
-      </section>
-
-      <footer className="botbar">
-        <div className="readout">PROTOCOL_KINGGAME // ROUND {String(pub.round).padStart(2, "0")}</div>
-        <div className="mid">THE KING&apos;S WORD IS LAW</div>
-        <div className="readout readout--r">{(pub.mode ?? "STANDBY").toString().toUpperCase()}</div>
-      </footer>
-
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <RulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        title={t("king.rules.title")}
-        paragraphs={[t("king.rules.p1"), t("king.rules.p2"), t("king.rules.p3"), t("king.rules.p4"), t("king.rules.p5")]}
-      />
-      <ConfirmModal
-        open={endOpen}
-        onClose={() => setEndOpen(false)}
-        onConfirm={() => sendAction(KING_ACTIONS.endGame)}
-        title={t("endgame.title")}
-        body={t("endgame.body")}
-        confirmLabel={t("endgame.confirm")}
-        cancelLabel={t("endgame.cancel")}
-      />
-    </main>
-  );
-};
-
-/* ============================ SETUP ============================ */
-
-const SetupView = ({
-  isHost,
-  lang,
-  onConfigure,
-}: {
-  isHost: boolean;
-  lang: Lang;
-  onConfigure: (payload: { mode: KingGameMode; customMissions?: KingCustomEntry[] }) => void;
-}) => {
-  const t = useT();
-  const [mode, setMode] = useState<KingGameMode | null>(null);
-  const [pool, setPool] = useState<KingCustomEntry[]>([]);
-
-  if (!isHost) {
-    return (
-      <div className="king-wait">
-        <div className="king-wait__pulse">♚</div>
-        <p>{t("king.setup.waitingHost")}</p>
-      </div>
-    );
-  }
-
-  const canStart = mode != null && (mode !== "custom" || pool.length > 0);
-  const start = () => {
-    if (mode == null) return;
-    if (mode === "custom") onConfigure({ mode, customMissions: pool });
-    else onConfigure({ mode });
-  };
-
-  return (
-    <div className="king-setup">
-      <div className="king-setup__head">
-        <h2>{t("king.setup.title")}</h2>
-        <span className="panel-label">{t("king.setup.chooseMode")}</span>
-      </div>
-
-      <div className="king-mode-grid">
-        {MODES.map((m) => (
-          <button
-            key={m}
-            type="button"
-            className={`king-mode ${mode === m ? "is-selected" : ""} ${m === "spicy" ? "is-spicy" : ""}`}
-            onClick={() => setMode(m)}
-          >
-            <span className="king-mode__name">{t(`king.mode.${m}`)}</span>
-            <span className="king-mode__desc">{t(`king.mode.${m}.desc`)}</span>
-          </button>
-        ))}
-      </div>
-
-      {mode === "custom" ? <CustomBuilder lang={lang} pool={pool} onChange={setPool} /> : null}
-
-      <button className="btn btn--primary btn--init" type="button" disabled={!canStart} onClick={start}>
-        <span>{t("king.setup.start")}</span>
-        <span>→</span>
-      </button>
-    </div>
-  );
-};
-
-const CustomBuilder = ({
-  lang,
-  pool,
-  onChange,
-}: {
-  lang: Lang;
-  pool: KingCustomEntry[];
-  onChange: (next: KingCustomEntry[]) => void;
-}) => {
-  const t = useT();
-  const [text, setText] = useState("");
-  const [slots, setSlots] = useState<1 | 2>(1);
-
-  const mild = useMemo(() => missionsBySpice("mild"), []);
-  const spicy = useMemo(() => missionsBySpice("spicy"), []);
-
-  const presetIds = new Set(
-    pool.filter((e) => e.kind === "preset").map((e) => (e as { missionId: string }).missionId),
-  );
-  const atMax = pool.length >= KING_CUSTOM_POOL_MAX;
-
-  const togglePreset = (mission: KingMission) => {
-    if (presetIds.has(mission.id)) {
-      onChange(pool.filter((e) => !(e.kind === "preset" && e.missionId === mission.id)));
-    } else if (!atMax) {
-      onChange([...pool, { kind: "preset", missionId: mission.id }]);
-    }
-  };
-
-  const addOwn = () => {
-    const trimmed = text.trim();
-    if (trimmed.length < KING_CUSTOM_TEXT_MIN || trimmed.length > KING_CUSTOM_TEXT_MAX || atMax) return;
-    onChange([...pool, { kind: "custom", text: trimmed, slots }]);
-    setText("");
-  };
-
-  const removeAt = (index: number) => onChange(pool.filter((_, i) => i !== index));
-
-  const presetChip = (mission: KingMission) => (
-    <button
-      key={mission.id}
-      type="button"
-      className={`king-chip ${presetIds.has(mission.id) ? "is-on" : ""}`}
-      onClick={() => togglePreset(mission)}
-    >
-      <span className="king-chip__slots">{mission.slots === 2 ? "②" : "①"}</span>
-      <span>{mission[lang]}</span>
-    </button>
-  );
-
-  return (
-    <div className="king-custom">
-      <div className="king-custom__col">
-        <span className="panel-label">{t("king.custom.presetsMild")}</span>
-        <div className="king-chips">{mild.map(presetChip)}</div>
-        <span className="panel-label">{t("king.custom.presetsSpicy")}</span>
-        <div className="king-chips">{spicy.map(presetChip)}</div>
-      </div>
-
-      <div className="king-custom__col">
-        <span className="panel-label">{t("king.custom.addOwn")}</span>
-        <div className="king-custom__add">
-          <input
-            type="text"
-            maxLength={KING_CUSTOM_TEXT_MAX}
-            value={text}
-            placeholder={t("king.custom.placeholder")}
-            onChange={(e) => setText(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") addOwn();
-            }}
-          />
-          <div className="king-custom__row">
-            <div className="king-seg">
-              <button
-                type="button"
-                className={slots === 1 ? "on" : ""}
-                onClick={() => setSlots(1)}
-              >
-                {t("king.custom.target1")}
-              </button>
-              <button
-                type="button"
-                className={slots === 2 ? "on" : ""}
-                onClick={() => setSlots(2)}
-              >
-                {t("king.custom.target2")}
-              </button>
-            </div>
-            <button className="btn btn--sm btn--primary" type="button" onClick={addOwn}>
-              <span>+ {t("king.custom.add")}</span>
-            </button>
-          </div>
-        </div>
-
-        <span className="panel-label">
-          {t("king.custom.pool")} ({pool.length})
-        </span>
-        <div className="king-pool">
-          {pool.length === 0 ? (
-            <p className="king-pool__empty">{t("king.custom.empty")}</p>
-          ) : (
-            pool.map((entry, index) => {
-              const label =
-                entry.kind === "preset"
-                  ? (missionById(entry.missionId)?.[lang] ?? entry.missionId)
-                  : entry.text;
-              const slotMark =
-                entry.kind === "preset"
-                  ? (missionById(entry.missionId)?.slots ?? 1) === 2
-                    ? "②"
-                    : "①"
-                  : entry.slots === 2
-                    ? "②"
-                    : "①";
-              return (
-                <div className="king-pool__item" key={`${entry.kind}-${index}`}>
-                  <span className="king-chip__slots">{slotMark}</span>
-                  <span className="king-pool__text">{label}</span>
-                  <button
-                    type="button"
-                    className="king-pool__x"
-                    title={t("king.custom.remove")}
-                    onClick={() => removeAt(index)}
-                  >
-                    ✕
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/* ============================ COMMAND ============================ */
-
-const CommandView = ({
-  pub,
-  me,
-  king,
-  isKing,
-  lang,
-  onReveal,
-  onNextTurn,
-}: {
-  pub: KingGamePublicState;
-  me: KingGamePrivateState | null;
-  king: PublicPlayerState | null;
-  isKing: boolean;
-  lang: Lang;
-  onReveal: (targetNumbers: number[]) => void;
-  onNextTurn: () => void;
-}) => {
-  const t = useT();
-  const isFree = pub.mode === "free";
-
-  // King's view
-  if (isKing) {
-    if (isFree) {
-      return (
-        <div className="king-command king-command--free">
-          <KingCard />
-          <p className="king-hint">{t("king.command.freeKing")}</p>
-          <button className="btn btn--primary btn--init" type="button" onClick={onNextTurn}>
-            <span>{t("king.command.nextTurn")}</span>
-            <span>↻</span>
-          </button>
-        </div>
-      );
-    }
-    return (
-      <KingComposer pub={pub} me={me} lang={lang} onReveal={onReveal} />
-    );
-  }
-
-  // Subject's view: their own number card + waiting
-  return (
-    <div className="king-command king-command--subject">
-      <NumberCard number={me?.number ?? null} />
-      <p className="king-hint">
-        {isFree ? null : t("king.command.waitingKing")}
-        {isFree && king ? `${king.nickname}${t("king.command.kingSuffix")}` : null}
-      </p>
-    </div>
-  );
-};
-
-const KingComposer = ({
-  pub,
-  me,
-  lang,
-  onReveal,
-}: {
-  pub: KingGamePublicState;
-  me: KingGamePrivateState | null;
-  lang: Lang;
-  onReveal: (targetNumbers: number[]) => void;
-}) => {
-  const t = useT();
-  const pending = me?.pendingMission ?? null;
-  const slots = pending?.slots ?? 1;
-  const numbers = pub.availableNumbers;
-
-  const [assigned, setAssigned] = useState<(number | null)[]>(() => emptySlots(slots));
-  const [activeSlot, setActiveSlot] = useState<number | null>(null);
-  const [drag, setDrag] = useState<{ number: number; x: number; y: number } | null>(null);
+  const { band } = useFrame();
+  const [drag, setDrag] = useState<Drag | null>(null);
   const [hoverSlot, setHoverSlot] = useState<number | null>(null);
-  const startRef = useRef<{ x: number; y: number; moved: boolean }>({ x: 0, y: 0, moved: false });
+  const press = useRef({ x: 0, y: 0, moved: false });
+  const backTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // reset whenever the rolled mission / slot count changes (new turn)
-  useEffect(() => {
-    setAssigned(emptySlots(slots));
-    setActiveSlot(null);
-  }, [pending?.missionId, pending?.missionRaw, slots]);
-
-  // If the browser steals the gesture (pointercancel) or the player hits
-  // Escape, the drag ghost must not stay stranded on screen (§7-1).
-  useEffect(() => {
-    const cancel = () => {
-      setDrag(null);
-      setHoverSlot(null);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cancel();
-    };
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, []);
-
-  if (!pending) {
-    return <div className="king-wait"><p>{t("king.loading")}</p></div>;
-  }
-
-  const usedNumbers = new Set(assigned.filter((n): n is number => n != null));
-  const firstEmpty = () => {
-    const idx = assigned.findIndex((a) => a == null);
-    return idx === -1 ? 0 : idx;
-  };
-  const assignToSlot = (slot: number, number: number) => {
-    setAssigned((prev) => prev.map((a, i) => (i === slot ? number : a === number ? null : a)));
-    setActiveSlot(null);
-  };
-  const clearSlot = (slot: number) =>
-    setAssigned((prev) => prev.map((a, i) => (i === slot ? null : a)));
-
-  const onSlotClick = (i: number) => {
-    if (assigned[i] != null) clearSlot(i);
-    else setActiveSlot((cur) => (cur === i ? null : i));
-  };
-
-  const onCardDown = (e: ReactPointerEvent, number: number) => {
-    if (usedNumbers.has(number)) return;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    startRef.current = { x: e.clientX, y: e.clientY, moved: false };
-    setDrag({ number, x: e.clientX, y: e.clientY });
-  };
-  const onCardMove = (e: ReactPointerEvent) => {
-    if (!drag) return;
-    if (Math.hypot(e.clientX - startRef.current.x, e.clientY - startRef.current.y) > 6) {
-      startRef.current.moved = true;
-    }
-    setDrag((d) => (d ? { ...d, x: e.clientX, y: e.clientY } : d));
-    const slotEl = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-slot]");
-    setHoverSlot(slotEl ? Number(slotEl.getAttribute("data-slot")) : null);
-  };
-  const onCardUp = (e: ReactPointerEvent, number: number) => {
-    if (!drag) return;
-    const slotEl = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-slot]");
-    if (slotEl) assignToSlot(Number(slotEl.getAttribute("data-slot")), number);
-    else if (!startRef.current.moved) assignToSlot(activeSlot ?? firstEmpty(), number);
+  const endDrag = () => {
+    if (backTimer.current) clearTimeout(backTimer.current);
+    backTimer.current = null;
     setDrag(null);
     setHoverSlot(null);
   };
+  // the browser taking the gesture (pointercancel) and Escape cancel the same way
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") endDrag();
+    };
+    window.addEventListener("pointercancel", endDrag);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointercancel", endDrag);
+      window.removeEventListener("keydown", onKey);
+      if (backTimer.current) clearTimeout(backTimer.current);
+    };
+  }, []);
 
-  const canReveal = assigned.length === slots && assigned.every((a) => a != null);
-  const reveal = () => {
-    if (canReveal) onReveal(assigned.filter((a): a is number => a != null));
+  const used = new Set(composer.assigned.filter((n): n is number => n != null));
+  const sayUsed = () => useRoomStore.setState({ toast: t("king.used") });
+  const slotAt = (x: number, y: number): number | null => {
+    const el = document.elementFromPoint(x, y)?.closest("[data-slot]");
+    return el ? Number(el.getAttribute("data-slot")) : null;
   };
 
-  const template = missionTemplate(lang, pending.missionId, pending.missionRaw);
-  const isPreset = pending.missionRaw == null;
+  const onCardDown = (e: ReactPointerEvent<HTMLButtonElement>, number: number) => {
+    if (e.button > 0) return;
+    if (used.has(number)) {
+      sayUsed();
+      return;
+    }
+    if (backTimer.current) clearTimeout(backTimer.current);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    press.current = { x: e.clientX, y: e.clientY, moved: false };
+    setDrag({ number, x: e.clientX, y: e.clientY, back: false });
+  };
+  const onCardMove = (e: ReactPointerEvent) => {
+    if (!drag || drag.back) return;
+    if (Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 6) press.current.moved = true;
+    setDrag({ ...drag, x: e.clientX, y: e.clientY });
+    setHoverSlot(slotAt(e.clientX, e.clientY));
+  };
+  const onCardUp = (e: ReactPointerEvent, number: number) => {
+    if (!drag || drag.back) return;
+    const slot = slotAt(e.clientX, e.clientY);
+    setHoverSlot(null);
+    if (slot != null) {
+      composer.assign(slot, number);
+      setDrag(null);
+    } else if (!press.current.moved) {
+      composer.assignNext(number);
+      setDrag(null);
+    } else {
+      // dropped outside every blank: the card flies back to where it came from
+      setDrag({ ...drag, x: press.current.x, y: press.current.y, back: true });
+      backTimer.current = setTimeout(() => setDrag(null), SNAP_BACK_MS);
+    }
+  };
 
-  const slotNode = (slotIndex: number) => {
-    const value = assigned[slotIndex] ?? null;
+  const slotNode = (index: number) => {
+    const value = composer.assigned[index] ?? null;
     return (
-      <span
-        key={`slot-${slotIndex}`}
-        data-slot={slotIndex}
-        className={`king-slot ${value != null ? "is-filled" : ""} ${activeSlot === slotIndex ? "is-active" : ""} ${hoverSlot === slotIndex ? "is-hover" : ""}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => onSlotClick(slotIndex)}
-        // a span[role=button] gets no synthetic click from Enter/Space — wire it
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onSlotClick(slotIndex);
-          }
+      <button
+        type="button"
+        data-slot={index}
+        className={cx(
+          "king-slot",
+          value != null && "is-filled",
+          composer.activeSlot === index && "is-active",
+          hoverSlot === index && "is-hover",
+          drag && !drag.back && value == null && "is-open",
+        )}
+        aria-label={value != null ? numLabel(value, lang) : fmt(t("king.slot.empty"), { n: index + 1 })}
+        aria-pressed={composer.activeSlot === index}
+        onClick={() => {
+          composer.pressSlot(index);
+          if (padSheet && value == null) setPadOpen(true);
         }}
       >
-        {value != null ? numLabel(value, lang) : "____"}
-      </span>
+        {value ?? "?"}
+      </button>
     );
   };
 
+  /* Landscape phone with 12+ players: eleven or more cards cannot stay 44px
+     beside the sentence, so they move into a keypad sheet (tap only) instead
+     of shrinking. */
+  const padSheet = band === "landscape" && numbers.length >= PAD_SHEET_FROM_NUMBERS;
+  const [padOpen, setPadOpen] = useState(false);
+  const filled = composer.assigned.slice(0, slots).filter((n) => n != null).length;
+  useEffect(() => {
+    if (padOpen && filled >= slots) setPadOpen(false);
+  }, [padOpen, filled, slots]);
+  useEffect(() => {
+    if (!padSheet) setPadOpen(false);
+  }, [padSheet]);
+
+  // a landscape phone puts the cards beside the sentence, three to a row
+  const cols = keypad
+    ? band === "phone" ? 4 : band === "landscape" ? 8 : 6
+    : Math.min(band === "landscape" ? 3 : 6, Math.max(1, numbers.length));
   return (
-    <div className="king-composer">
-      <div className="king-composer__head">
-        <span className="glyph glyph--gold">♛</span>
-        <span className="panel-label">{t("king.card.kingTitle")}</span>
+    <div className={cx("king-composer", keypad && "is-keypad")}>
+      <div className="kg-card" data-state="compose">
+        <div className="kg-card__chips">{chip}</div>
+        <MissionText view={view} slots={slots} fill={slotNode} className="kg-mission--compose" />
       </div>
-
-      <div className="king-mission">
-        {isPreset ? (
-          parseMissionTemplate(template).map((part, i) =>
-            part.type === "text" ? (
-              <span key={`txt-${i}`}>{part.value}</span>
-            ) : (
-              slotNode(part.index)
-            ),
-          )
-        ) : (
-          <>
-            <span className="king-mission__raw">{template}</span>
-            <span className="king-mission__targets">
-              {Array.from({ length: slots }, (_, i) => slotNode(i))}
-            </span>
-          </>
-        )}
-      </div>
-
-      <p className="king-hint">{t("king.command.assign")}</p>
-      <p className="king-hint king-hint--dim">{t("king.command.tapHint")}</p>
-
-      <span className="panel-label">{t("king.command.numbers")}</span>
-      <div className="king-numbers">
+      {padSheet ? (
+        <>
+          <Button size="lg" icon="cards" className="king-pad-open" onClick={() => setPadOpen(true)}>
+            {fmt(t("king.pad.open"), { n: filled, N: slots })}
+          </Button>
+          <Sheet
+            open={padOpen}
+            onClose={() => setPadOpen(false)}
+            title={fmt(t("king.pad.title"), { n: filled, N: slots })}
+            className="king-pad"
+          >
+            <div className="king-numbers king-numbers--pad" data-cols={8}>
+              {numbers.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={cx("king-num", used.has(n) && "is-used")}
+                  aria-label={numLabel(n, lang)}
+                  aria-disabled={used.has(n) || undefined}
+                  onClick={() => {
+                    if (used.has(n)) sayUsed();
+                    else composer.assignNext(n);
+                  }}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+          </Sheet>
+        </>
+      ) : (
+      <div
+        className="king-numbers"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, ${keypad ? "1fr" : band === "landscape" ? "48px" : "64px"}))` }}
+        data-cols={cols}
+      >
         {numbers.map((n) => (
           <button
             key={n}
             type="button"
-            className={`king-num ${usedNumbers.has(n) ? "is-used" : ""} ${drag?.number === n ? "is-dragging" : ""}`}
+            className={cx("king-num", used.has(n) && "is-used", drag?.number === n && "is-dragging")}
+            aria-label={numLabel(n, lang)}
+            aria-disabled={used.has(n) || undefined}
             onPointerDown={(e) => onCardDown(e, n)}
             onPointerMove={onCardMove}
             onPointerUp={(e) => onCardUp(e, n)}
-            // keyboard path: Enter/Space arrives as a detail-0 click with no
-            // pointer events, so mirror the tap-assign here (mouse taps are
-            // already handled by pointerup and must not double-assign)
+            // keyboard: Enter / Space arrive as a detail-0 click with no pointer
+            // events (a pointer tap was already handled on pointerup)
             onClick={(e) => {
-              if (e.detail === 0 && !usedNumbers.has(n)) assignToSlot(activeSlot ?? firstEmpty(), n);
+              if (e.detail !== 0) return;
+              if (used.has(n)) sayUsed();
+              else composer.assignNext(n);
             }}
           >
-            {numLabel(n, lang)}
+            {n}
           </button>
         ))}
       </div>
-
-      <button className="btn btn--primary btn--init" type="button" disabled={!canReveal} onClick={reveal}>
-        <span>{t("king.command.confirm")}</span>
-        <span>↥</span>
-      </button>
-
+      )}
       {drag ? (
-        <span className="king-drag-ghost" style={{ left: drag.x, top: drag.y }}>
-          {numLabel(drag.number, lang)}
+        <span className={cx("king-drag-ghost", drag.back && "is-back")} style={{ left: drag.x, top: drag.y }}>
+          {drag.number}
         </span>
       ) : null}
     </div>
   );
 };
 
-const KingCard = () => {
-  const t = useT();
-  return (
-    <div className="king-card king-card--king">
-      <span className="king-card__crown">♛</span>
-      <span className="king-card__title">{t("king.card.kingTitle")}</span>
-      <span className="king-card__hint">{t("king.card.kingHint")}</span>
-    </div>
-  );
+/* ---------- setup: custom mission pool ---------- */
+const entryInfo = (entry: KingCustomEntry, lang: Lang): { text: string; slots: number; adult: boolean } => {
+  if (entry.kind === "custom") return { text: entry.text, slots: entry.slots, adult: false };
+  const preset = missionById(entry.missionId);
+  return {
+    text: (preset?.[lang] ?? entry.missionId).split("{A}").join("[A]").split("{B}").join("[B]"),
+    slots: preset?.slots ?? 1,
+    adult: preset?.spice === "spicy",
+  };
 };
 
-const NumberCard = ({ number }: { number: number | null }) => {
+const CustomBuilder = ({ pool, onChange }: { pool: KingCustomEntry[]; onChange: (next: KingCustomEntry[]) => void }) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
+  const [text, setText] = useState("");
+  const [slots, setSlots] = useState<"1" | "2">("1");
+  const full = pool.length >= KING_CUSTOM_POOL_MAX;
+  const trimmed = text.trim();
+  const canAdd = !full && trimmed.length >= KING_CUSTOM_TEXT_MIN && trimmed.length <= KING_CUSTOM_TEXT_MAX;
+
+  const addPresets = (spice: "mild" | "spicy") => {
+    const have = new Set(pool.flatMap((entry) => (entry.kind === "preset" ? [entry.missionId] : [])));
+    const fresh = missionsBySpice(spice)
+      .filter((mission) => !have.has(mission.id))
+      .map((mission): KingCustomEntry => ({ kind: "preset", missionId: mission.id }));
+    onChange([...pool, ...fresh].slice(0, KING_CUSTOM_POOL_MAX));
+  };
+  const addOwn = () => {
+    if (!canAdd) return;
+    onChange([...pool, { kind: "custom", text: trimmed, slots: slots === "2" ? 2 : 1 }]);
+    setText("");
+  };
+
   return (
-    <div className="king-card king-card--number">
-      <span className="king-card__eyebrow">{t("king.card.numberTitle")}</span>
-      <span className="king-card__num">{number != null ? numLabel(number, lang) : "—"}</span>
-      <span className="king-card__hint">{t("king.card.numberHint")}</span>
+    <div className="kg-pool">
+      <div className="kg-pool__head">
+        <b className="kg-pool__count">{fmt(t("king.custom.count"), { n: pool.length })}</b>
+        <Button size="sm" icon="plus" className="kg-pool__mild" disabled={full} onClick={() => addPresets("mild")}>
+          {t("king.custom.addMild")}
+        </Button>
+        <Button size="sm" icon="plus" className="kg-pool__spicy" disabled={full} onClick={() => addPresets("spicy")}>
+          {t("king.custom.addSpicy")}
+        </Button>
+      </div>
+      {pool.length === 0 ? (
+        <div className="kg-pool__empty">
+          <b>{t("king.custom.empty")}</b>
+          <span>{t("king.custom.emptySub")}</span>
+        </div>
+      ) : (
+        <ul className="kg-pool__list">
+          {pool.map((entry, index) => {
+            const info = entryInfo(entry, lang);
+            return (
+              <li className="kg-pool__item" key={entry.kind === "preset" ? entry.missionId : `own-${index}`}>
+                <span className="kg-pool__text">{info.text}</span>
+                {info.adult ? <Chip kind="adult">19+</Chip> : null}
+                <span className="kg-pool__slots">{fmt(t("king.custom.targets"), { n: info.slots })}</span>
+                <IconButton
+                  icon="close"
+                  label={t("king.custom.remove")}
+                  className="kg-pool__x"
+                  onClick={() => onChange(pool.filter((_, i) => i !== index))}
+                />
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <form
+        className="kg-pool__new"
+        onSubmit={(e) => {
+          e.preventDefault();
+          addOwn();
+        }}
+      >
+        <TextField
+          label={fmt(t("king.custom.new"), { min: KING_CUSTOM_TEXT_MIN, max: KING_CUSTOM_TEXT_MAX })}
+          value={text}
+          onChange={setText}
+          maxLength={KING_CUSTOM_TEXT_MAX}
+          placeholder={t("king.custom.placeholder")}
+          hint={full ? fmt(t("king.custom.full"), { max: KING_CUSTOM_POOL_MAX }) : `${text.length}/${KING_CUSTOM_TEXT_MAX}`}
+        />
+        <div className="kg-pool__row">
+          <Segmented
+            label={t("king.custom.targetsLabel")}
+            options={[
+              { value: "1", label: t("king.custom.target1") },
+              { value: "2", label: t("king.custom.target2") },
+            ]}
+            value={slots}
+            onChange={setSlots}
+          />
+          <Button kind="primary" size="sm" icon="plus" type="submit" className="kg-pool__add" disabled={!canAdd}>
+            {t("king.custom.add")}
+          </Button>
+        </div>
+      </form>
     </div>
   );
 };
 
-/* ============================ REVEAL ============================ */
-
-const RevealView = ({
-  pub,
-  me,
-  roomState,
-  isKing,
-  lang,
-  onNextTurn,
-}: {
-  pub: KingGamePublicState;
-  me: KingGamePrivateState | null;
-  roomState: PartyRoomState;
-  isKing: boolean;
-  lang: Lang;
-  onNextTurn: () => void;
-}) => {
+/* ---------- stage pieces ---------- */
+const ModeChip = ({ mode, adult }: { mode: KingGameMode | null; adult?: boolean }) => {
   const t = useT();
-  const command = pub.command;
-  const revealAt = command?.revealAt ?? 0;
+  return mode === "spicy" ? (
+    <Chip kind="adult">{t("king.chip.spicy")}</Chip>
+  ) : (
+    <>
+      <Chip icon={mode === "free" ? "users" : undefined}>{t(`king.chip.${mode ?? "mild"}`)}</Chip>
+      {adult ? <Chip kind="adult">19+</Chip> : null}
+    </>
+  );
+};
 
-  // Anchor the 3s window to the client's own clock (skew-proof), keyed on revealAt.
-  const [anchor, setAnchor] = useState<number | null>(null);
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (revealAt) setAnchor(Date.now());
-    else setAnchor(null);
-  }, [revealAt]);
-  useEffect(() => {
-    const id = setInterval(() => setTick((x) => x + 1), 150);
-    return () => clearInterval(id);
-  }, [revealAt]);
+const KingStage = ({ fitKey, children }: { fitKey: string; children: ReactNode }) => (
+  <FitBox fitKey={fitKey} className="kg-fit">
+    <div className="kg-stage">{children}</div>
+  </FitBox>
+);
 
-  if (!command) {
-    return <div className="king-wait"><p>{t("king.loading")}</p></div>;
+/* =========================================================
+   왕게임
+   ========================================================= */
+export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
+  const t = useT();
+  const lang = useLangStore((s) => s.lang);
+  const send = useRoomStore((s) => s.send);
+  const errorSeq = useRoomStore((s) => s.errorSeq);
+  const invite = useInviteActions(roomState.roomCode);
+
+  const [mode, setMode] = useState<KingGameMode | null>(null);
+  const [pool, setPool] = useState<KingCustomEntry[]>([]);
+  const [endOpen, setEndOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const pub = roomState.activeGame?.publicState as KingGamePublicState | undefined;
+  const me = privateState as KingGamePrivateState | null;
+  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
+  const isHost = isActingHost(roomState, currentPlayerId);
+  const isKing = pub?.kingPlayerId != null && pub.kingPlayerId === currentPlayerId;
+  const pending = isKing ? (me?.pendingMission ?? null) : null;
+
+  const composer = useComposer(
+    pending?.slots ?? 0,
+    pub?.availableNumbers ?? [],
+    `${pub?.round ?? 0}|${pending?.missionId ?? ""}|${pending?.missionRaw ?? ""}|${pending?.slots ?? 0}`,
+  );
+
+  /* Reveal hold: for 3 s after the king reveals, everyone sees the mission and
+     the numbers but not WHO — no names, seat badges or highlight. Armed during
+     render so the names never paint for a frame; a reveal that is already there
+     on mount (refresh, late join) is not replayed. */
+  const revealAt = pub?.command?.revealAt ?? 0;
+  const [seenReveal, setSeenReveal] = useState<{ at: number; until: number } | null>(null);
+  if (pub && (seenReveal === null || seenReveal.at !== revealAt)) {
+    setSeenReveal({ at: revealAt, until: seenReveal === null || !revealAt ? 0 : Date.now() + KING_REVEAL_DELAY_MS });
   }
+  const holdUntil = seenReveal?.at === revealAt ? seenReveal.until : 0;
+  const holdOver = useRevealHold(holdUntil);
 
-  // Before the anchor effect runs (first paint), treat the window as full so the
-  // prelude shows immediately — never flash the mission for a frame.
-  const remaining =
-    anchor != null ? Math.max(0, KING_REVEAL_DELAY_MS - (Date.now() - anchor)) : KING_REVEAL_DELAY_MS;
-  const missionShown = remaining <= 0;
+  // a rejected action changes no state: release the in-flight lock on any server error too
+  useEffect(() => {
+    setBusy(false);
+  }, [pub?.phase, pub?.round, errorSeq]);
 
-  const myNumber = me?.number ?? null;
-  const targetNumbers = command.targets.map((target) => target.number);
-  const amTarget = myNumber != null && targetNumbers.includes(myNumber);
+  const sendAction = (type: string, payload?: unknown) =>
+    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const act = (type: string, payload?: unknown) => {
+    setBusy(true);
+    sendAction(type, payload);
+  };
 
-  if (!missionShown) {
+  const frame = { gameId: "kinggame" as const, roomState, currentPlayerId, className: "scr--king" };
+  if (!pub) return <GameFrame {...frame} adult={false} status={{ title: t("frame.loading") }} loading />;
+
+  const endConfirm = (
+    <ConfirmDialog
+      open={endOpen}
+      onClose={() => setEndOpen(false)}
+      onConfirm={() => sendAction(KING_ACTIONS.endGame)}
+      title={t("secret.end.title")}
+      body={t("secret.end.body")}
+      confirmLabel={t("secret.end.confirm")}
+      cancelLabel={t("secret.end.cancel")}
+    />
+  );
+  const endItem: FrameMenuItem[] = isHost
+    ? [{ id: "endGame", label: t("secret.end"), icon: "flag", danger: true, onSelect: () => setEndOpen(true) }]
+    : [];
+  const playerCount = Object.keys(roomState.players).length;
+
+  /* ---------- setup ---------- */
+  if (pub.phase === "setup") {
+    const poolAdult = pool.some((entry) => entryInfo(entry, lang).adult);
+    // a room of two has one number: it needs a mission with a single target
+    const needsSolo = playerCount <= 2 && !pool.some((entry) => entryInfo(entry, lang).slots === 1);
+    const customReady = pool.length > 0 && !needsSolo;
+    const canStart = mode != null && (mode !== "custom" || customReady);
+    const status: FrameStatus = !isHost
+      ? { title: t("frame.setup.hostSetting") }
+      : mode == null
+        ? { title: t("king.setup.pick"), detail: t("king.setup.pickDetail") }
+        : mode !== "custom"
+          ? { title: t("frame.setup.title") }
+          : pool.length === 0
+            ? { title: t("king.custom.needOne"), detail: t("king.custom.needOneDetail") }
+            : {
+                title: fmt(t("king.custom.title"), { n: pool.length }),
+                detail: needsSolo
+                  ? fmt(t("king.custom.needSolo"), { n: playerCount })
+                  : poolAdult
+                    ? t("king.custom.hasAdult")
+                    : null,
+              };
+    const start = () => {
+      if (!canStart || mode == null) return;
+      act(KING_ACTIONS.configure, mode === "custom" ? { mode, customMissions: pool } : { mode });
+    };
     return (
-      <div className={`king-prelude ${amTarget ? "is-target" : ""}`}>
-        {amTarget ? (
-          <>
-            <span className="king-prelude__badge">{t("king.reveal.targeted")}</span>
-            <span className="king-prelude__num">{myNumber != null ? numLabel(myNumber, lang) : ""}</span>
-            <p className="king-prelude__prompt">{t("king.reveal.prompt")}</p>
-          </>
-        ) : (
-          <>
-            <span className="king-prelude__dots">···</span>
-            <p className="king-prelude__prompt king-prelude__prompt--dim">{t("king.reveal.waiting")}</p>
-          </>
-        )}
-      </div>
+      <>
+        <GameFrame
+          {...frame}
+          subtitle={t("frame.setup.sub")}
+          adult={isHost && (mode === "spicy" || (mode === "custom" && poolAdult))}
+          status={status}
+          menu={endItem}
+          dock={
+            isHost ? (
+              <ActionDock>
+                <Button kind="primary" size="lg" className="kg-start" disabled={!canStart} loading={busy} onClick={start}>
+                  {t("frame.setup.start")}
+                </Button>
+              </ActionDock>
+            ) : null
+          }
+        >
+          <SetupStage
+            gameId="kinggame"
+            isHost={isHost}
+            summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: playerCount }) }]}
+          >
+            {mode === "custom" ? (
+              <>
+                <Segmented
+                  label={t("king.setup.mode")}
+                  options={MODES.map((m) => ({ value: m, label: t(`king.mode.${m}`) }))}
+                  value={mode}
+                  onChange={setMode}
+                />
+                <CustomBuilder pool={pool} onChange={setPool} />
+              </>
+            ) : (
+              <>
+                <h3 className="kg-label">{t("king.setup.mode")}</h3>
+                <ChoiceGroup label={t("king.setup.mode")}>
+                  {MODES.map((m) => (
+                    <ChoiceCard
+                      key={m}
+                      title={t(`king.mode.${m}`)}
+                      sub={t(`king.mode.${m}.desc`)}
+                      adult={m === "spicy"}
+                      selected={mode === m}
+                      onSelect={() => setMode(m)}
+                    />
+                  ))}
+                </ChoiceGroup>
+              </>
+            )}
+          </SetupStage>
+        </GameFrame>
+        {endConfirm}
+      </>
     );
   }
 
-  const fills = command.targets.map((target) => numLabel(target.number, lang));
-  const template = missionTemplate(lang, command.missionId, command.missionRaw);
-  const isPreset = command.missionRaw == null;
+  /* ---------- play ---------- */
+  const players = roomState.players;
+  const king = pub.kingPlayerId ? (players[pub.kingPlayerId] ?? null) : null;
+  const random = pub.mode !== "free";
+  const numbers = pub.availableNumbers;
+  const command = pub.phase === "revealed" ? pub.command : null;
+  const holding = command != null && !holdOver;
+  const shown = command != null && holdOver;
+  const myNumber = me?.role === "subject" ? (me.number ?? null) : null;
+  const amTarget = command != null && myNumber != null && command.targets.some((target) => target.number === myNumber);
+  const alone = playerCount <= 1;
+  const kingGone = !alone && king == null;
+  const kingOffline = pub.phase === "command" && king != null && !isKing && king.connectionStatus !== "online";
+  const slots = pending?.slots ?? 0;
+  const nextTurn = () => act(KING_ACTIONS.nextTurn);
+  const nextButton = (
+    <Button kind="primary" size="lg" className="kg-next" loading={busy} onClick={nextTurn}>
+      {t("king.command.nextTurn")}
+    </Button>
+  );
+
+  let status: FrameStatus;
+  let dock: ReactNode = null;
+  let stage: ReactNode;
+  let stageKey: string;
+
+  const waitingCard = (
+    <div className="kg-card" data-state={kingGone ? "gone" : "choosing"}>
+      <div className="kg-card__chips">
+        <ModeChip mode={pub.mode} />
+      </div>
+      {kingGone ? null : <p className="kg-mission">{t("king.stage.choosing")}</p>}
+    </div>
+  );
+  const freeStage = (
+    <div className="kg-free" data-state="free">
+      <Chip icon="users">{t("king.chip.free")}</Chip>
+      <span className="kg-free__label">{t("king.stage.range")}</span>
+      <b className="kg-free__range">
+        {numbers.length > 1 ? `${numbers[0]} ~ ${numbers[numbers.length - 1]}` : (numbers[0] ?? "–")}
+      </b>
+    </div>
+  );
+
+  if (alone) {
+    status = { title: t("king.status.alone"), detail: t("king.status.aloneDetail") };
+    stageKey = "alone";
+    stage = (
+      <div className="kg-alone" data-state="alone">
+        <Avatar avatarKey={myPlayer?.avatarKey} size="lg" />
+        <b className="kg-alone__me">{`${t("seat.me")} · ${myPlayer?.nickname ?? ""}`}</b>
+        <span className="kg-alone__label">{t("king.alone.code")}</span>
+        <b className="kg-alone__code">#{roomState.roomCode}</b>
+      </div>
+    );
+    dock = (
+      <ActionDock>
+        {isHost ? (
+          <Button size="lg" className="kg-end" onClick={() => setEndOpen(true)}>
+            {t("secret.end.confirm")}
+          </Button>
+        ) : null}
+        <Button
+          kind="primary"
+          size="lg"
+          icon="share"
+          className="kg-invite"
+          onClick={canShare() ? invite.share : invite.copyLink}
+        >
+          {t("king.alone.invite")}
+        </Button>
+      </ActionDock>
+    );
+  } else if (command != null) {
+    const view = missionView(lang, command);
+    const nums = command.targets.map((target) => numLabel(target.number, lang));
+    const names = command.targets.map((target) => players[target.playerId]?.nickname ?? "—");
+    stageKey = `${holding ? "hold" : "shown"}-${command.revealAt}`;
+    stage = (
+      <div className="kg-card" data-state={holding ? "hold" : "revealed"}>
+        <div className="kg-card__chips">
+          <Chip>{t("king.chip.revealed")}</Chip>
+          {view.adult ? <Chip kind="adult">19+</Chip> : null}
+        </div>
+        {shown ? (
+          <p className="kg-who">
+            {command.targets.map((target, i) => (
+              <span className="kg-who__item" key={target.number}>
+                <b className="kg-who__name">{names[i]}</b>
+                <span className="kg-who__num">({nums[i]})</span>
+              </span>
+            ))}
+          </p>
+        ) : null}
+        <MissionText view={view} slots={command.slots} fill={(index) => <b className="kg-mission__num">{nums[index]}</b>} />
+      </div>
+    );
+    const canNext = isKing || isHost;
+    status = holding
+      ? { title: fmt(t("king.status.who"), { nums: nums.join("·") }), timerUntil: holdUntil }
+      : {
+          title: amTarget
+            ? t("king.status.mine")
+            : fmt(t("king.status.doing"), {
+                names: names.join("·"),
+                p: lang === "ko" ? subjectParticle(names[names.length - 1] ?? "") : "",
+              }),
+          detail: canNext ? null : t("king.status.kingNext"),
+        };
+    dock = shown && canNext ? <ActionDock>{nextButton}</ActionDock> : null;
+  } else if (kingGone) {
+    status = {
+      title: t("king.status.kingGone"),
+      detail: isHost ? t("king.status.hostNextMe") : t("king.status.hostNext"),
+    };
+    stageKey = "gone";
+    stage = waitingCard;
+    dock = isHost ? <ActionDock>{nextButton}</ActionDock> : null;
+  } else if (isKing && !random) {
+    status = { title: t("king.status.kingFree") };
+    stageKey = `free-${numbers.length}`;
+    stage = freeStage;
+    dock = <ActionDock>{nextButton}</ActionDock>;
+  } else if (isKing && pending) {
+    const left = slots - composer.filled;
+    status = {
+      title: t("king.status.kingFill"),
+      detail: left > 0 ? fmt(t("king.status.blanksLeft"), { n: left, a: composer.filled, b: slots }) : null,
+      progress: `${composer.filled}/${slots}`,
+    };
+    const view = missionView(lang, pending);
+    const keypad = playerCount >= KEYPAD_FROM_PLAYERS;
+    stageKey = `compose-${pub.round}-${numbers.length}-${keypad ? 1 : 0}-${slots}`;
+    stage = (
+      <KingComposer
+        view={view}
+        slots={slots}
+        numbers={numbers}
+        chip={<ModeChip mode={pub.mode} adult={view.adult} />}
+        composer={composer}
+        keypad={keypad}
+      />
+    );
+    dock = (
+      <ActionDock>
+        <Button
+          kind="primary"
+          size="lg"
+          className="kg-reveal"
+          disabled={left > 0}
+          loading={busy}
+          onClick={() => act(KING_ACTIONS.reveal, { targetNumbers: composer.assigned.filter((n): n is number => n != null) })}
+        >
+          {t("king.command.confirm")}
+        </Button>
+      </ActionDock>
+    );
+  } else if (isKing) {
+    // no mission fits this head count: only the host can move the turn on
+    status = { title: t("king.status.noMission"), detail: isHost ? null : t("king.status.hostNext") };
+    stageKey = "none";
+    stage = waitingCard;
+    dock = isHost ? <ActionDock>{nextButton}</ActionDock> : null;
+  } else {
+    const kingName = king?.nickname ?? "";
+    status = kingOffline
+      ? {
+          title: fmt(t("king.status.kingOff"), { name: kingName }),
+          detail: t("king.status.hostSkip"),
+          end: isHost ? (
+            <Button size="sm" className="kg-skip" loading={busy} onClick={nextTurn}>
+              {t("king.skip")}
+            </Button>
+          ) : undefined,
+        }
+      : {
+          title: fmt(t("king.status.kingIs"), {
+            name: kingName,
+            p: lang === "ko" ? subjectParticle(kingName) || "가" : "",
+          }),
+        };
+    stageKey = random ? "choosing" : `free-${numbers.length}`;
+    stage = random ? waitingCard : freeStage;
+  }
+
+  // the host can always move a stuck turn on (the king walked away mid-pick)
+  const menu: FrameMenuItem[] = [
+    ...(isHost && !isKing && pub.phase === "command" && !alone && !kingGone
+      ? [{ id: "skipTurn", label: t("king.menu.skip"), icon: "chevron" as const, onSelect: nextTurn }]
+      : []),
+    ...endItem,
+  ];
+
+  const seats = seatsFromRoom(roomState, currentPlayerId, (p) => {
+    const target = shown ? command?.targets.find((entry) => entry.playerId === p.id) : undefined;
+    return {
+      king: p.id === pub.kingPlayerId,
+      state: p.id === pub.kingPlayerId && pub.phase === "command" ? "turn" : null,
+      count: target ? numLabel(target.number, lang) : null,
+    };
+  });
+
+  const privateZone = alone ? undefined : isKing ? (
+    <OpenCard>{t("king.me")}</OpenCard>
+  ) : myNumber != null ? (
+    <SecretCard value={numLabel(myNumber, lang)} resetKey={pub.round} pinned={shown && amTarget} />
+  ) : undefined;
 
   return (
-    <div className="king-reveal">
-      <span className="panel-label">{t("king.reveal.title")}</span>
-
-      <div className="king-reveal__targets">
-        {command.targets.map((target) => {
-          const player = roomState.players[target.playerId] ?? null;
-          return (
-            <div className="king-reveal__target" key={target.number}>
-              <AvatarImg avatarKey={player?.avatarKey} themeId={player?.themeId} />
-              <span className="king-reveal__num">{numLabel(target.number, lang)}</span>
-              <span className="king-reveal__name">{player?.nickname ?? "—"}</span>
-            </div>
-          );
-        })}
-      </div>
-
-      <p className="king-reveal__mission">
-        {isPreset ? renderMission(template, fills) : template}
-      </p>
-
-      {isKing ? (
-        <button className="btn btn--primary btn--init" type="button" onClick={onNextTurn}>
-          <span>{t("king.reveal.nextTurn")}</span>
-          <span>↻</span>
-        </button>
-      ) : null}
-    </div>
+    <>
+      <GameFrame
+        {...frame}
+        adult={pub.mode === "spicy"}
+        round={{ current: pub.round, unit: "turn" }}
+        status={status}
+        players={{ seats }}
+        menu={menu}
+        privateZone={privateZone}
+        dock={dock}
+      >
+        <KingStage fitKey={stageKey}>{stage}</KingStage>
+      </GameFrame>
+      {endConfirm}
+    </>
   );
 };

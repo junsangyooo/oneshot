@@ -1,26 +1,25 @@
 import type { GameId } from "@oneshot/shared";
 import type { ThemeId } from "../theme";
 
-/* display-only meta for each game: terminal glyph icon + accent + a
-   player-range fallback used on the home preview (the lobby uses the
-   real catalog ranges from the server). */
+/* display-only meta for each game: the fallback glyph character drawn when a
+   game has neither a thumbnail PNG nor a generated glyph icon. */
 export type GameMeta = {
   glyph: string;
-  accent: "red" | "cyan" | "gold" | "gray";
-  min: number;
-  max: number | null;
 };
 
 export const GAME_META: Record<GameId, GameMeta> = {
-  kinggame: { glyph: "♔", accent: "gold", min: 2, max: null },
-  upstage: { glyph: "⛁", accent: "cyan", min: 3, max: null },
-  liar: { glyph: "◎", accent: "red", min: 3, max: null },
-  "fool-liar": { glyph: "✕", accent: "gray", min: 3, max: null },
-  arithmetic: { glyph: "⌗", accent: "cyan", min: 2, max: null },
-  allout: { glyph: "◆", accent: "red", min: 2, max: 16 },
-  dice: { glyph: "⚄", accent: "cyan", min: 1, max: null },
-  roulette: { glyph: "◉", accent: "gold", min: 1, max: 24 },
-  rummikub: { glyph: "▤", accent: "gold", min: 2, max: 8 },
+  kinggame: { glyph: "♔" },
+  upstage: { glyph: "⛁" },
+  liar: { glyph: "◎" },
+  "fool-liar": { glyph: "✕" },
+  arithmetic: { glyph: "⌗" },
+  allout: { glyph: "◆" },
+  dice: { glyph: "⚄" },
+  roulette: { glyph: "◉" },
+  rummikub: { glyph: "▤" },
+  sudoku: { glyph: "▦" },
+  chess: { glyph: "♞" },
+  gomoku: { glyph: "●" },
 };
 
 export const GAME_ORDER: GameId[] = [
@@ -28,6 +27,9 @@ export const GAME_ORDER: GameId[] = [
   "upstage",
   "allout",
   "rummikub",
+  "sudoku",
+  "chess",
+  "gomoku",
   "dice",
   "roulette",
   "liar",
@@ -36,8 +38,30 @@ export const GAME_ORDER: GameId[] = [
 ];
 
 export const gameMeta = (id: GameId): GameMeta =>
-  GAME_META[id] ?? { glyph: "▣", accent: "gray", min: 2, max: null };
+  GAME_META[id] ?? { glyph: "▣" };
 
-/* themed game thumbnail path (per theme). Render this when the active
-   theme declares hasGameThumbs; otherwise fall back to the glyph icon. */
+/* Games rated 19+ by default content (the chip on their card). */
+export const ADULT_GAMES: ReadonlySet<GameId> = new Set<GameId>(["kinggame"]);
+
+/* themed game thumbnail (512px PNG, used at 48px and up). Small spots use the
+   inline glyph from ui/icons.generated.ts; games without art fall back to the
+   `glyph` character above. */
 export const gameThumb = (id: GameId, theme: ThemeId): string => `/themes/${theme}/games/${id}.png`;
+
+/* Games whose thumbnail PNGs exist in BOTH themes
+   (public/themes/{pop,arcade}/games/<id>.png). Only these request an image, so
+   a game without art never produces a 404.
+   To add art for sudoku / chess / gomoku: drop the two 512×512 PNGs at
+   public/themes/pop/games/<id>.png and public/themes/arcade/games/<id>.png,
+   then add the id here. `design.test.ts` fails if this list and the files on
+   disk disagree in either direction. */
+export const GAME_THUMB_IDS: ReadonlySet<GameId> = new Set<GameId>([
+  "kinggame",
+  "upstage",
+  "liar",
+  "fool-liar",
+  "allout",
+  "dice",
+  "roulette",
+  "rummikub",
+]);

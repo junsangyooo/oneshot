@@ -21,7 +21,7 @@ export const fullscreenSupported = (): boolean => {
   return !!d?.documentElement.requestFullscreen && !!d.exitFullscreen;
 };
 
-export const isFullscreen = (): boolean => doc()?.fullscreenElement != null;
+const isFullscreen = (): boolean => doc()?.fullscreenElement != null;
 
 export const enterFullscreen = async (): Promise<boolean> => {
   const d = doc();

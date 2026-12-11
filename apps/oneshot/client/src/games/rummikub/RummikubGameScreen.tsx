@@ -1,17 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
-import type { PartyRoomState, RummikubPrivateState, RummikubPublicState, Tile, TileColor } from "@oneshot/shared";
-import {
-  RUMMIKUB_ACTIONS,
-  RUMMIKUB_DEFAULT_TURN_SECONDS,
-  RUMMIKUB_TURN_SECONDS,
-} from "@oneshot/shared";
+import { isActingHost } from "../../room/members";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { RummikubPrivateState, RummikubPublicState, Tile, TileColor, TurnSeconds } from "@oneshot/shared";
+import { RUMMIKUB_ACTIONS, RUMMIKUB_DEFAULT_TURN_SECONDS, RUMMIKUB_TURN_SECONDS } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
-import { Backdrop, AvatarImg, GameRail, RulesModal, SettingsModal } from "../../ui/terminal";
-import type { RailSeat } from "../../ui/terminal";
+import { fmt, useT } from "../../i18n";
+import { Button, Icon, IconButton, Segmented } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
 import { useAutoFullscreen, useFullscreenPref } from "../../ui/useFullscreen";
+import { ActionDock, GameFrame, HandCover, Seat, SetupRow, SetupStage, seatsFromRoom, useFrame, useHandCover, useSizeBand } from "../frame";
+import type { FrameMenuItem, FrameSeat, FrameStatus } from "../frame";
+import type { GameScreenProps } from "../registry";
 import {
   checkCommit,
   invalidMeldIds,
@@ -23,36 +21,34 @@ import {
   type DropTarget,
   type JokerInfo,
   type Stage,
+  type StageMeld,
 } from "./staging";
 import { grabChain, sort777, sort789 } from "./tileSort";
 import { useFitBoard, useFitHand, useFitRail, useFitTarget } from "./fit";
 
-type Props = { roomState: PartyRoomState; privateState: unknown; currentPlayerId: string | null };
-
-const fill = (s: string, vars: Record<string, string | number>): string =>
-  Object.entries(vars).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), s);
-
-const turnLabel = (secs: number, t: ReturnType<typeof useT>): string =>
-  secs === 0 ? t("rummikub.setup.unlimited") : `${secs}${t("rummikub.setup.sec")}`;
+const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
 // ---------------------------- tile face ----------------------------
+// One number, centred, in one of four inks; the joker is a star. No shape
+// marks. Size (regular / small / dense) comes from the container's data-tile,
+// which the fit hooks set from the real tile width.
 
 const TileFace = ({ tile, cls, joker }: { tile: Tile; cls?: string; joker?: JokerInfo }) => {
   if (tile.kind === "joker") {
     return (
-      <span className={`rk-tile rk-tile--joker ${cls ?? ""}`}>
-        <span className="rk-tile__joker">☺</span>
+      <span className={cx("rk-tile rk-tile--joker", cls)}>
+        <svg className="rk-tile__star" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M12 1.5l3.1 6.9 7.4.8-5.5 5 1.6 7.3L12 17.7l-6.6 3.8L7 14.2l-5.5-5 7.4-.8z" />
+        </svg>
         {joker ? (
-          <b className={`rk-tile__jokerval ${joker.color ? `rk-tile--${joker.color}` : ""}`}>{joker.num}</b>
+          <b className={cx("rk-tile__jokerval", joker.color && `rk-tile--${joker.color}`)}>{joker.num}</b>
         ) : null}
-        <i className="rk-tile__hole" />
       </span>
     );
   }
   return (
-    <span className={`rk-tile rk-tile--${tile.color} ${cls ?? ""}`}>
-      <b className="rk-tile__num">{tile.num}</b>
-      <i className="rk-tile__hole" />
+    <span className={cx("rk-tile", `rk-tile--${tile.color}`, cls)}>
+      <b className={cx("rk-tile__num", tile.num >= 10 && "is-wide")}>{tile.num}</b>
     </span>
   );
 };
@@ -84,70 +80,117 @@ const useNeedsRotate = (): boolean => {
   return needs;
 };
 
-// ---------------------------- setup ----------------------------
+/** wider than tall — with the size band this decides immersive vs folded */
+const useLandscape = (): boolean => {
+  const read = () => window.innerWidth > window.innerHeight;
+  const [wide, setWide] = useState(read);
+  useEffect(() => {
+    const onResize = () => setWide(read());
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
+  return wide;
+};
 
-const SetupView = ({
+// ---------------------------- rail ----------------------------
+// Immersive layouts draw the seats beside the board with the frame's own Seat
+// part, but sized by this game's fit (useFitRail) and folded by the board's fit
+// (data-rail="compact" on the stage keeps me · turn · "+n").
+
+const TileRail = ({
+  seats,
+  shape,
   isHost,
-  onStart,
+  railRef,
 }: {
+  seats: FrameSeat[];
+  shape: "col" | "row";
   isHost: boolean;
-  onStart: (turnSeconds: number) => void;
+  railRef: (node: HTMLDivElement | null) => void;
 }) => {
   const t = useT();
-  const [idx, setIdx] = useState(() => Math.max(0, RUMMIKUB_TURN_SECONDS.indexOf(RUMMIKUB_DEFAULT_TURN_SECONDS)));
-  const secs = RUMMIKUB_TURN_SECONDS[idx]!;
+  const { openPlayers } = useFrame();
+  const kept = seats.filter((seat) => seat.me || seat.state === "turn").length;
   return (
-    <section className="rk-setup">
-      <h2 className="rk-setup__title">{t("rummikub.setup.title")}</h2>
-      {isHost ? (
-        <>
-          <div className="rk-setup__label">{t("rummikub.setup.turnTime")}</div>
-          <div className="rk-stepper">
-            <button
-              type="button"
-              className="rk-stepper__arrow"
-              aria-label={t("rummikub.setup.more")}
-              disabled={idx >= RUMMIKUB_TURN_SECONDS.length - 1}
-              onClick={() => setIdx((i) => Math.min(RUMMIKUB_TURN_SECONDS.length - 1, i + 1))}
-            >
-              ▲
-            </button>
-            <div className="rk-stepper__value">{turnLabel(secs, t)}</div>
-            <button
-              type="button"
-              className="rk-stepper__arrow"
-              aria-label={t("rummikub.setup.less")}
-              disabled={idx <= 0}
-              onClick={() => setIdx((i) => Math.max(0, i - 1))}
-            >
-              ▼
-            </button>
-          </div>
-          <button type="button" className="btn btn--primary rk-setup__start" onClick={() => onStart(secs)}>
-            <span>{t("rummikub.setup.start")}</span>
-          </button>
-        </>
-      ) : (
-        <p className="rk-setup__wait">{t("rummikub.setup.waitHost")}</p>
-      )}
-    </section>
+    <div className="rk-rail" ref={railRef} data-shape={shape} data-cols={Math.min(3, Math.ceil(seats.length / 3))}>
+      <div className="rk-rail__seats" role="group" aria-label={fmt(t("frame.players.all"), { n: seats.length })}>
+        {seats.map((seat) => (
+          <Seat
+            key={seat.id}
+            seat={seat}
+            shape={shape}
+            size="sm"
+            onPress={isHost && !seat.me ? openPlayers : undefined}
+          />
+        ))}
+        <button
+          type="button"
+          className="gf-more rk-rail__more"
+          aria-label={fmt(t("frame.players.moreLabel"), { n: seats.length })}
+          onClick={openPlayers}
+        >
+          +{seats.length - kept}
+        </button>
+      </div>
+    </div>
   );
+};
+
+// ---------------------------- zoom view ----------------------------
+// Board tiles may shrink below a comfortable tap size (the documented 44px
+// exception). The zoom view pages through the sets at full size; its sets and
+// tiles are the same drop targets and buttons as the board's.
+
+const ZOOM_W = 44;
+const ZOOM_GAP = 12;
+
+const zoomPages = (board: StageMeld[], tileW: number, width: number, rows: number, reserve: number): StageMeld[][] => {
+  const pages: StageMeld[][] = [];
+  let page: StageMeld[] = [];
+  let row = 1;
+  let x = 0;
+  for (const meld of board) {
+    const need = Math.min(width - reserve, meld.tiles.length * (tileW + 2)) + ZOOM_GAP;
+    const room = width - (row === rows ? reserve : 0);
+    if (x > 0 && x + need > room) {
+      if (row < rows) {
+        row += 1;
+      } else {
+        pages.push(page);
+        page = [];
+        row = 1;
+      }
+      x = 0;
+    }
+    page.push(meld);
+    x += need;
+  }
+  if (page.length > 0 || pages.length === 0) pages.push(page);
+  return pages;
 };
 
 // ---------------------------- main ----------------------------
 
-export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }: Props) => {
+export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const send = useRoomStore((s) => s.send);
   const pub = roomState.activeGame?.publicState as RummikubPublicState | undefined;
   const me = privateState as RummikubPrivateState | null;
-  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = myPlayer?.isHost ?? false;
+  const isHost = isActingHost(roomState, currentPlayerId);
+  const [covered, uncover] = useHandCover();
   const needsRotate = useNeedsRotate();
   const [rotateDismissed, setRotateDismissed] = useState(false);
+  const band = useSizeBand();
+  const landscape = useLandscape();
+  // Immersive = rail · board · action column side by side. A portrait screen
+  // folds to the hand-type layout (players on top, dock row at the bottom).
+  const immersive = band === "landscape" || ((band === "wide" || band === "tablet") && landscape);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
+  const [turnIdx, setTurnIdx] = useState(() => Math.max(0, RUMMIKUB_TURN_SECONDS.indexOf(RUMMIKUB_DEFAULT_TURN_SECONDS)));
   const [sortMode, setSortMode] = useState<"none" | "777" | "789">("none");
   const [sel, setSel] = useState<string[]>([]);
   const [stage, setStage] = useState<Stage>(() => stageFromServer(pub?.board ?? [], me?.hand ?? []));
@@ -162,11 +205,15 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const [pressedId, setPressedId] = useState<string | null>(null);
   // Transient "that move isn't allowed" flash on a meld.
   const [denyMeld, setDenyMeld] = useState<string | null>(null);
-  // Why the player can't touch the board yet (shown once they try).
-  const [lockHint, setLockHint] = useState(false);
+  // Why the player can't touch the board yet (shown once they try), and the
+  // set they tried it on ("" = no particular set).
+  const [lockHint, setLockHint] = useState<string | null>(null);
   // The main button fires exactly once per turn: a second tap before the server
   // answers would draw twice / commit twice. Cleared when the server state moves.
   const [busy, setBusy] = useState(false);
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [zoomPage, setZoomPage] = useState(0);
+  const [zoomBox, setZoomBox] = useState({ w: 0, h: 0 });
 
   // Games are played sideways on a phone; browser chrome eats a third of the
   // board. Ask for fullscreen as soon as the game screen is up (the hook retries
@@ -188,9 +235,10 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   // signature of my hand + the board + the turn so a late hand still populates.
   // We never clobber in-progress staged plays on my own turn.
   const turnNumber = pub?.turnNumber ?? 0;
+  const handSig = (me?.hand ?? []).map((x) => x.id).join(",");
   const serverSig =
-    `${turnNumber}|${pub?.phase}|${(me?.hand ?? []).map((t) => t.id).join(",")}` +
-    `|${(pub?.board ?? []).map((m) => m.tiles.map((t) => t.id).join("-")).join("_")}`;
+    `${turnNumber}|${pub?.phase}|${handSig}` +
+    `|${(pub?.board ?? []).map((m) => m.tiles.map((x) => x.id).join("-")).join("_")}`;
   useEffect(() => {
     setStage((prev) => {
       const midEdit = playedTileIds(prev).length > 0 && pub?.currentTurnPlayerId === currentPlayerId;
@@ -199,10 +247,12 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     setSel([]);
     setDragIds([]);
     setHover(null);
-    setLockHint(false);
+    setLockHint(null);
     setBusy(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverSig]);
+
+  // set when I press "draw": a draw of mine that I did not ask for is a timeout
+  const drawAskedRef = useRef(false);
 
   // A rejected action leaves the server state untouched, so serverSig never
   // moves and `busy` would stay latched for the whole turn (forever, with an
@@ -210,6 +260,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const errorSeq = useRoomStore((s) => s.errorSeq);
   useEffect(() => {
     setBusy(false);
+    drawAskedRef.current = false;
   }, [errorSeq]);
 
   // Opponent commit glow.
@@ -221,30 +272,63 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
       return () => clearTimeout(timer);
     }
     return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventSeq]);
+
+  const tileName = (tile: Tile): string =>
+    tile.kind === "joker" ? t("rummikub.tile.joker") : `${t(`rummikub.tile.${tile.color}`)} ${tile.num}`;
+
+  // My clock ran out: the server threw my staging away and dealt me one tile.
+  // Say so, and say which tile. The hand and the event arrive in either order,
+  // so remember the last single tile gained and match it to the event.
+  const gainRef = useRef<{ tile: Tile; at: number } | null>(null);
+  const handRef = useRef<Set<string> | null>(null);
+  const toldSeqRef = useRef(0);
+  const waitSeqRef = useRef(0);
+  const primedRef = useRef(false);
+  useEffect(() => {
+    const hand = me?.hand ?? [];
+    const before = handRef.current;
+    handRef.current = new Set(hand.map((x) => x.id));
+    if (!primedRef.current) {
+      // first state after (re)load: whatever happened before is old news
+      if (pub) {
+        primedRef.current = true;
+        toldSeqRef.current = pub.lastEvent?.seq ?? 0;
+      }
+      return;
+    }
+    if (before) {
+      const gained = hand.filter((x) => !before.has(x.id));
+      if (gained.length === 1) gainRef.current = { tile: gained[0]!, at: Date.now() };
+    }
+    const event = pub?.lastEvent;
+    if (!event || event.playerId !== currentPlayerId || toldSeqRef.current === event.seq) return;
+    // The server's timeout draws in the same tick, so the event that reaches
+    // us says "draw" either way: a draw of mine that I did not ask for IS the
+    // timeout. ("timeout" is honoured too, should the server ever send it.)
+    if (event.kind === "draw" && drawAskedRef.current) {
+      drawAskedRef.current = false;
+      toldSeqRef.current = event.seq;
+      return;
+    }
+    if (event.kind !== "timeout" && event.kind !== "draw") return;
+    const gain = gainRef.current && Date.now() - gainRef.current.at < 3000 ? gainRef.current.tile : null;
+    if (!gain && (pub?.poolCount ?? 0) > 0 && waitSeqRef.current !== event.seq) {
+      waitSeqRef.current = event.seq; // the event beat the hand: the hand's own run tells
+      return;
+    }
+    toldSeqRef.current = event.seq;
+    useRoomStore.setState({
+      toast: gain ? fmt(t("rummikub.toast.timeoutTile"), { tile: tileName(gain) }) : t("rummikub.toast.timeout"),
+    });
+  }, [eventSeq, handSig]);
 
   // Ticks for every seat, not just the active one — spectators need to feel the
   // clock too, and it makes a stalled turn obvious.
   const timeLeft = useCountdown(pub?.turnDeadline);
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
-  // Fire a validated timeout when the deadline passes. ANY seated client arms it
-  // (not just the current player) so a backgrounded/closed active tab can't stall
-  // the game — the server re-checks the clock and dedupes by turnNumber, so
-  // simultaneous fires are harmless. Non-current tabs wait a beat longer to let
-  // the current player's own tab win the race in the common case.
+  // The server runs the turn clock itself (RummikubModule.tick); nothing to send here.
   const amSeatedNow = currentPlayerId != null && (pub?.players.some((p) => p.playerId === currentPlayerId) ?? false);
-  useEffect(() => {
-    if (!pub || pub.phase !== "play" || pub.turnDeadline == null || !amSeatedNow) return;
-    const ms = pub.turnDeadline - Date.now();
-    const grace = pub.currentTurnPlayerId === currentPlayerId ? 250 : 1500;
-    const timer = setTimeout(
-      () => sendAction(RUMMIKUB_ACTIONS.timeout, { turnNumber: pub.turnNumber }),
-      Math.max(0, ms) + grace,
-    );
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pub?.turnDeadline, pub?.currentTurnPlayerId, pub?.turnNumber, amSeatedNow]);
 
   // ---- drag state ----
   // `origin` is where the drag started, so a cancelled or illegal drop can send
@@ -265,16 +349,27 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const [railEl, railRef] = useFitTarget<HTMLDivElement>();
   const [boardEl, boardRef] = useFitTarget<HTMLDivElement>();
   const [rackEl, rackRef] = useFitTarget<HTMLDivElement>();
+  const [zoomEl, zoomRef] = useFitTarget<HTMLDivElement>();
   useFitRail(railEl, pub?.order.length ?? 0);
   useFitBoard(boardEl, stage.board.map((m) => m.tiles.map((x) => x.id).join("-")).join("_"));
   useFitHand(rackEl, stage.hand.length);
+  useLayoutEffect(() => {
+    if (!zoomEl) return undefined;
+    const read = () => setZoomBox({ w: zoomEl.clientWidth, h: zoomEl.clientHeight });
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(zoomEl);
+    return () => ro.disconnect();
+  }, [zoomEl]);
 
-  // Escape (or the browser stealing the pointer, e.g. the rack scrolling under a
-  // swipe) cancels the drag and flies the tiles home. Refs, so no stale closure.
+  // Escape (or the browser stealing the pointer) cancels the drag and flies the
+  // tiles home. Refs, so no stale closure.
   useEffect(() => {
     const cancel = () => {
       // Always kill a pending grab step, or it fires after the gesture is gone.
       if (pressRef.current?.timer) window.clearTimeout(pressRef.current.timer);
+      // a long-press grab that is cancelled leaves you holding nothing
+      if (pressRef.current?.autoSelected) setSel([]);
       const drag = dragRef.current;
       if (!drag) {
         pressRef.current = null;
@@ -300,46 +395,56 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     };
   }, []);
 
+  const frame = { gameId: "rummikub" as const, roomState, currentPlayerId };
+
   if (!pub) {
-    return (
-      <main className="scr scr--rummikub">
-        <Backdrop />
-        <div className="rk-loading">{t("rummikub.loading")}</div>
-      </main>
-    );
+    return <GameFrame {...frame} className="scr--rummikub" status={{ title: t("frame.loading") }} loading />;
   }
 
-  const nameOf = (id: string): string =>
-    id === currentPlayerId ? t("rummikub.you") : (roomState.players[id]?.nickname ?? "—");
+  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
 
   // ---- setup phase ----
   if (pub.phase === "setup") {
+    const secs: TurnSeconds = RUMMIKUB_TURN_SECONDS[turnIdx]!;
     return (
-      <main className="scr scr--rummikub scr--rummikub-setup">
-        <Backdrop />
-        <header className="topbar rk-topbar">
-          <div className="readout">
-            <div>{t("rummikub.title")}</div>
-            <div className="rk-topbar__code">#{roomState.roomCode}</div>
-          </div>
-          <div className="rk-toolbar">
-            <button type="button" className="btn btn--sm" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-              <span>?</span>
-            </button>
-            <button type="button" className="btn btn--sm" aria-label={t("settings.title")} onClick={() => setSettingsOpen(true)}>
-              <span>⚙</span>
-            </button>
-          </div>
-        </header>
-        <SetupView isHost={isHost} onStart={(s) => sendAction(RUMMIKUB_ACTIONS.configure, { turnSeconds: s })} />
-        <RummikubModals
-          rulesOpen={rulesOpen}
-          settingsOpen={settingsOpen}
-          onRules={() => setRulesOpen(false)}
-          onSettings={() => setSettingsOpen(false)}
-          t={t}
-        />
-      </main>
+      <GameFrame
+        {...frame}
+        className="scr--rummikub scr--rummikub-setup"
+        subtitle={t("frame.setup.sub")}
+        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
+        dock={
+          isHost ? (
+            <ActionDock>
+              <Button
+                kind="primary"
+                size="lg"
+                className="rk-start"
+                onClick={() => sendAction(RUMMIKUB_ACTIONS.configure, { turnSeconds: secs })}
+              >
+                {t("frame.setup.start")}
+              </Button>
+            </ActionDock>
+          ) : null
+        }
+      >
+        <SetupStage
+          gameId="rummikub"
+          isHost={isHost}
+          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        >
+          <SetupRow label={t("rummikub.setup.turnTime")} hint={t("rummikub.setup.turnUnit")}>
+            <Segmented
+              label={t("rummikub.setup.turnTime")}
+              value={String(turnIdx)}
+              options={RUMMIKUB_TURN_SECONDS.map((s, i) => ({
+                value: String(i),
+                label: s === 0 ? t("rummikub.setup.unlimited") : String(s),
+              }))}
+              onChange={(value) => setTurnIdx(Number(value))}
+            />
+          </SetupRow>
+        </SetupStage>
+      </GameFrame>
     );
   }
 
@@ -358,6 +463,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const sortedHand = sortMode === "777" ? sort777(stage.hand) : sortMode === "789" ? sort789(stage.hand) : stage.hand;
   const invalidIds = invalidMeldIds(stage);
   const played = playedTileIds(stage);
+  const playedSet = new Set(played);
   const commit = checkCommit(stage, didInitial);
   const canManip = didInitial;
 
@@ -377,17 +483,26 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     window.setTimeout(() => setDenyMeld(null), 400);
   };
 
+  const meldOf = (tileId: string): string | undefined =>
+    stage.board.find((m) => m.tiles.some((x) => x.id === tileId))?.id;
+
   // Trying to touch the board before your initial meld used to be a silent
-  // no-op; surface the reason instead.
-  const refuseBoard = (): boolean => {
+  // no-op; surface the reason instead (status line + a tag on that set).
+  const refuseBoard = (meldId?: string): boolean => {
     if (canManip) return false;
-    setLockHint(true);
-    window.setTimeout(() => setLockHint(false), 2200);
+    setLockHint(meldId ?? "");
+    flashDeny(meldId);
+    window.setTimeout(() => setLockHint(null), 2200);
     return true;
   };
 
+  // Before the first meld the table is locked — but tiles I laid down THIS turn
+  // are still mine to pick back up or add to.
+  const refuseTile = (id: string): boolean =>
+    canManip || playedSet.has(id) ? false : refuseBoard(meldOf(id));
+
   const toggleSel = (id: string, from: "hand" | "board") => {
-    if (from === "board" && refuseBoard()) return;
+    if (from === "board" && refuseTile(id)) return;
     setSel((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   };
 
@@ -416,7 +531,8 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     const zone = el?.closest("[data-drop]") as HTMLElement | null;
     if (!zone) return null;
     const kind = zone.dataset.drop;
-    if (kind === "new") return { target: { zone: "new" }, key: "new" };
+    // the open table itself is a "new set" target, same as the ＋ slot
+    if (kind === "new" || kind === "board") return { target: { zone: "new" }, key: "new" };
     if (kind === "hand") return { target: { zone: "hand" }, key: "hand" };
     if (kind === "meld") {
       const meldId = zone.dataset.meldId!;
@@ -432,8 +548,8 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const onTileKeyActivate = (id: string, from: "hand" | "board") => {
     if (!isMyTurn) return;
     if (from === "board" && sel.length > 0 && !sel.includes(id)) {
-      if (refuseBoard()) return;
       const meld = stage.board.find((m) => m.tiles.some((x) => x.id === id));
+      if (refuseTile(id)) return;
       if (meld && applyPlace(sel, { zone: "meld", meldId: meld.id })) return;
       flashDeny(meld?.id);
       return;
@@ -444,7 +560,7 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   // ---- pointer handlers (tap-select + long-press + drag) ----
   const onTilePointerDown = (e: React.PointerEvent, id: string, from: "hand" | "board") => {
     if (!isMyTurn) return;
-    if (from === "board" && refuseBoard()) return;
+    if (from === "board" && refuseTile(id)) return;
     setPressedId(id); // instant feedback, before the grab timer even starts
     // Walk the chain rightwards from the pressed tile, one tile per step, until
     // the player drags (which freezes it) or lets go (which drops it all).
@@ -496,17 +612,18 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
 
     if (!drag) {
       setGhost(null);
+      if (!press) return; // the press was refused (not my turn / locked board)
       // Long-press is a GRAB: it lights up the whole set so you can drag it to
       // the field. Letting go without dragging drops the set entirely — you end
       // up holding nothing, not a stray tile or a half-selection.
-      if (press?.autoSelected) {
+      if (press.autoSelected) {
         setSel([]);
         return;
       }
       // Tap-to-place: with tiles picked, tapping another set drops them there,
       // so a touch-only player never has to drag.
       if (from === "board" && sel.length > 0 && !sel.includes(id)) {
-        if (refuseBoard()) return;
+        if (refuseTile(id)) return;
         const zone = zoneAt(e.clientX, e.clientY);
         if (zone && applyPlace(sel, zone.target)) return;
         flashDeny((e.target as HTMLElement).closest("[data-meld-id]")?.getAttribute("data-meld-id") ?? undefined);
@@ -526,26 +643,25 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     setGhost(null);
   };
 
-  // ---- rail ----
-  // Turn is shown by lighting the WHOLE seat row; "me" by a coloured ring on my
-  // portrait; the clock by dimming the active portrait and counting down on it.
-  const railSeats: RailSeat[] = pub.order.map((id) => {
-    const p = pub.players.find((x) => x.playerId === id);
-    const isTurn = pub.currentTurnPlayerId === id;
-    return {
-      id,
-      countLabel: String(p?.handCount ?? 0),
-      turn: isTurn,
-      me: id === currentPlayerId,
-      timer: isTurn && pub.turnDeadline != null ? timeLeft : null,
-      accent: p?.hasDoneInitialMeld ? "lead" : null,
-      badge: !p?.connected ? t("rummikub.offline") : p && p.handCount === 1 ? t("rummikub.lastTile") : null,
-      dim: !p?.connected,
-    };
-  });
-
-  const currentDisconnected =
-    pub.currentTurnPlayerId != null && !pub.players.find((p) => p.playerId === pub.currentTurnPlayerId)?.connected;
+  // ---- seats ----
+  const turnId = pub.currentTurnPlayerId;
+  const turnPlayer = pub.players.find((p) => p.playerId === turnId);
+  const currentDisconnected = turnId != null && !turnPlayer?.connected;
+  // Folded layouts hand these to the frame (column seats: a ✓ pin marks a done
+  // first meld). Immersive layouts draw them in the rail below.
+  const seatsFor = (shape: "col" | "row"): FrameSeat[] =>
+    seatsFromRoom(roomState, currentPlayerId, (p) => {
+      const seated = pub.players.find((x) => x.playerId === p.id);
+      if (!seated) return { state: "out" };
+      const first = seated.hasDoneInitialMeld;
+      return {
+        state: p.id === turnId ? "turn" : first && shape === "col" ? "done" : null,
+        count: shape === "col" ? String(seated.handCount) : fmt(t("rummikub.seat.tiles"), { n: seated.handCount }),
+        note: first && shape === "row" ? t("rummikub.seat.first") : null,
+        offline: !seated.connected || p.connectionStatus !== "online",
+      };
+    });
+  const railShape: "col" | "row" = band === "landscape" ? "col" : "row";
 
   // "Has this turn touched anything?" — compares the working board to the
   // server's. Covers both tiles played from hand and pure board rearrangement,
@@ -553,10 +669,12 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const boardSig = (melds: { tiles: { id: string }[] }[]): string =>
     melds.map((m) => m.tiles.map((x) => x.id).join("-")).join("_");
   const dirty = boardSig(stage.board) !== boardSig(pub.board);
+  const canUndo = isMyTurn && dirty;
 
   // The one primary button. It is DRAW until the staged play is legal, then it
-  // becomes a green check that ends the turn. Same spot, one tap, never both.
+  // becomes a check that ends the turn. Same spot, one tap, never both.
   const canCommit = isMyTurn && commit.ok;
+  const poolEmpty = pub.poolCount === 0;
   const mainDisabled = !isMyTurn || busy;
   const onMain = () => {
     if (mainDisabled) return;
@@ -568,353 +686,427 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
     // Drawing means "I'm playing nothing this turn": drop whatever was staged,
     // take one tile, turn over.
     resetAll();
+    drawAskedRef.current = true;
     sendAction(RUMMIKUB_ACTIONS.draw);
   };
 
-  // ---- early-end vote ----
-  const amSeated = pub.players.some((p) => p.playerId === currentPlayerId);
+  // ---- status line: my next move, or why I can't move ----
+  const urgent = isMyTurn && pub.turnDeadline != null && timeLeft > 0 && timeLeft <= 10;
+  const reason = commit.ok ? null : commit.reason;
+  const statusTitle = pub.phase !== "play"
+    ? t("rummikub.status.ended")
+    : !isMyTurn
+      ? currentDisconnected
+        ? fmt(t("rummikub.status.offline"), { name: nameOf(turnId ?? "") })
+        : amSeatedNow
+          ? fmt(t("rummikub.status.other"), { name: nameOf(turnId ?? "") })
+          : fmt(t("rummikub.status.watch"), { name: nameOf(turnId ?? "") })
+      : lockHint != null || reason === "lockedTouched"
+        ? t("rummikub.status.locked")
+        : dragIds.length > 0
+          ? t("rummikub.status.dragging")
+          : sel.length > 0
+            ? fmt(t(zoomOpen ? "rummikub.status.zoomPick" : "rummikub.status.picked"), { n: sel.length })
+            : urgent && !poolEmpty
+              ? t("rummikub.status.urgent")
+              : commit.ok
+                ? t("rummikub.status.ready")
+                : reason === "invalidMeld"
+                  ? t("rummikub.status.invalid")
+                  : reason === "initialLow"
+                    ? fmt(t("rummikub.status.initialLow"), { n: commit.ok ? 0 : (commit.points ?? 0) })
+                    : poolEmpty
+                      ? t("rummikub.status.poolEmpty")
+                      : !didInitial
+                        ? t("rummikub.status.first")
+                        : t("rummikub.status.idle");
+  const status: FrameStatus = {
+    title: statusTitle,
+    timerUntil: pub.phase === "play" ? pub.turnDeadline : null,
+    end:
+      isHost && currentDisconnected && pub.phase === "play" ? (
+        <Button size="sm" className="rk-skip" onClick={() => sendAction(RUMMIKUB_ACTIONS.skipTurn)}>
+          {t("frame.seatMenu.skip")}
+        </Button>
+      ) : undefined,
+  };
+
+  // what pressing the primary button costs — always under it (irreversible)
+  const mainSub = !isMyTurn
+    ? null
+    : canCommit
+      ? urgent
+        ? t("rummikub.sub.urgent")
+        : null
+      : poolEmpty
+        ? t("rummikub.sub.pass")
+        : reason === "initialLow"
+          ? t("rummikub.sub.initialLow")
+          : dirty
+            ? t("rummikub.sub.discard")
+            : t("rummikub.sub.draw");
+
+  // ---- early-end vote (frame chip + ⋯ menu) ----
+  const amSeated = amSeatedNow;
   const voteOpen = pub.endVote != null;
   const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-  const canPropose = amSeated && !voteOpen && pub.phase === "play" && voteCooldown <= 0;
+  // Mirror the server's quorum: only CONNECTED players count, both sides.
+  const connectedIds = pub.players.filter((p) => p.connected).map((p) => p.playerId);
+  const menu: FrameMenuItem[] =
+    amSeated && pub.phase === "play"
+      ? [
+          {
+            id: "endVote",
+            label: t("frame.menu.endVote"),
+            icon: "flag",
+            disabled: voteOpen || voteCooldown > 0,
+            sub: voteOpen
+              ? t("rummikub.vote.inProgress")
+              : voteCooldown > 0
+                ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
+                : undefined,
+            onSelect: () => sendAction(RUMMIKUB_ACTIONS.proposeEnd),
+          },
+        ]
+      : [];
+  const endVote = voteOpen
+    ? {
+        agree: connectedIds.filter((id) => pub.endVote!.votes[id] === true).length,
+        connected: connectedIds.length,
+        needed: Math.floor(connectedIds.length / 2) + 1,
+        voted: iVoted,
+        onVote: amSeated ? (agree: boolean) => sendAction(RUMMIKUB_ACTIONS.voteEnd, { agree }) : undefined,
+      }
+    : null;
 
-  const gameMenu = amSeated ? (
+  const rules = {
+    paragraphs: [
+      t("rummikub.rules.p1"),
+      t("rummikub.rules.p2"),
+      <RulesExample
+        key="ex-group"
+        label={t("rummikub.rules.exGroup")}
+        tiles={[ex("red", 7, 0), ex("blue", 7, 1), ex("black", 7, 2)]}
+      />,
+      <RulesExample
+        key="ex-run"
+        label={t("rummikub.rules.exRun")}
+        tiles={[ex("orange", 5, 0), ex("orange", 6, 1), ex("orange", 7, 2)]}
+      />,
+      t("rummikub.rules.p3"),
+      t("rummikub.rules.p4"),
+      t("rummikub.rules.p5"),
+      t("rummikub.rules.p6"),
+      t("rummikub.rules.p7"),
+    ],
+  };
+
+  const shared = {
+    ...frame,
+    status,
+    menu,
+    endVote,
+    rules,
+    spectator: !amSeated,
+    // tile has its own skip for a dropped player (a game action)
+    hostWait: false,
+    leaveNote: dirty ? t("rummikub.leaveNote") : undefined,
+  };
+
+  // ---- portrait phone: offer the rotation, never force it ----
+  if (needsRotate && !rotateDismissed) {
+    return (
+      <GameFrame {...shared} className="scr--rummikub scr--rummikub-rotate" players={{ display: "none" }} stageBare>
+        <div className="rk-rotate" role="alert">
+          <div className="rk-rotate__art" aria-hidden="true">
+            <i className="rk-rotate__phone" />
+            <Icon name="replay" />
+            <i className="rk-rotate__wide" />
+          </div>
+          <p className="rk-rotate__title">{t("rummikub.rotate")}</p>
+          <Button kind="primary" size="lg" block onClick={() => setRotateDismissed(true)}>
+            {t("rummikub.rotateContinue")}
+          </Button>
+        </div>
+      </GameFrame>
+    );
+  }
+
+  // ---- pieces ----
+  const tileButton = (tile: Tile, from: "hand" | "board", joker?: JokerInfo) => (
     <button
+      key={tile.id}
       type="button"
-      className="btn btn--sm btn--danger"
-      disabled={!canPropose}
-      onClick={() => {
-        setSettingsOpen(false);
-        sendAction(RUMMIKUB_ACTIONS.proposeEnd);
+      className={cx("rk-tilebtn", from === "hand" && "rk-tilebtn--hand")}
+      aria-label={tileName(tile)}
+      aria-pressed={isMyTurn ? sel.includes(tile.id) : undefined}
+      onPointerDown={(e) => onTilePointerDown(e, tile.id, from)}
+      onPointerMove={onTilePointerMove}
+      onPointerUp={(e) => onTilePointerUp(e, tile.id, from)}
+      onClick={(e) => {
+        if (e.detail === 0) onTileKeyActivate(tile.id, from);
       }}
     >
-      <span>
-        ⏻{" "}
-        {voteOpen
-          ? t("rummikub.vote.inProgress")
-          : voteCooldown > 0
-            ? fill(t("vote.cooldown"), { s: voteCooldown })
-            : t("rummikub.proposeEnd")}
-      </span>
+      <TileFace
+        tile={tile}
+        joker={joker}
+        cls={cx(
+          sel.includes(tile.id) && "is-sel",
+          dragIds.includes(tile.id) && "is-dragging",
+          pressedId === tile.id && "is-press",
+        )}
+      />
     </button>
+  );
+
+  const picking = sel.length > 0 && dragIds.length === 0;
+  const meldNode = (m: StageMeld, wide?: number) => {
+    const jokers = jokerInfo(m.tiles);
+    const invalid = invalidIds.has(m.id);
+    const staged = m.tiles.some((x) => playedSet.has(x.id));
+    const locked = lockHint === m.id;
+    return (
+      <div
+        key={m.id}
+        data-drop="meld"
+        data-meld-id={m.id}
+        style={wide ? ({ "--rk-w": `${wide}px` } as React.CSSProperties) : undefined}
+        className={cx(
+          "rk-meld",
+          invalid && "is-invalid",
+          staged && !invalid && "is-staged",
+          glowMelds.includes(m.id) && "is-glow",
+          hover?.key === `meld:${m.id}` && (hover.ok ? "is-dropover" : "is-dropdeny"),
+          denyMeld === m.id && "is-deny",
+          // With tiles picked up, every set they may join is a tap target.
+          picking && canDrop(sel, { zone: "meld", meldId: m.id }) && "is-droppable",
+        )}
+      >
+        {m.tiles.map((tile) => tileButton(tile, "board", jokers[tile.id]))}
+        {invalid || locked ? (
+          <span className="rk-meld__tag">{t(invalid ? "rummikub.tag.invalid" : "rummikub.tag.locked")}</span>
+        ) : null}
+      </div>
+    );
+  };
+
+  // Drop target for dragging, and also tappable: with tiles picked it lays them
+  // down as a new set, so a touch-only player is never stuck.
+  const newSlot = (big: boolean) =>
+    isMyTurn ? (
+      <button
+        type="button"
+        data-drop="new"
+        aria-label={t("rummikub.dropHere")}
+        className={cx(
+          "rk-meld rk-meld--new",
+          big && "rk-meld--first",
+          hover?.key === "new" && (hover.ok ? "is-dropover" : "is-dropdeny"),
+          sel.length > 0 && "is-droppable",
+        )}
+        onClick={() => {
+          if (sel.length > 0) applyPlace(sel, { zone: "new" });
+        }}
+      >
+        {big ? (
+          <span className="rk-meld--new__label">{t(didInitial ? "rummikub.emptyBoard" : "rummikub.emptyFirst")}</span>
+        ) : (
+          <span className="rk-meld--new__label">{t("rummikub.newSet")}</span>
+        )}
+      </button>
+    ) : null;
+
+  const sorts = (
+    <div className="rk-sorts" role="group" aria-label={t("rummikub.sort")}>
+      <Button
+        size="sm"
+        aria-pressed={sortMode === "777"}
+        className={cx("rk-sort", sortMode === "777" && "is-on")}
+        onClick={() => setSortMode((m) => (m === "777" ? "none" : "777"))}
+      >
+        {t("rummikub.sort.number")}
+      </Button>
+      <Button
+        size="sm"
+        aria-pressed={sortMode === "789"}
+        className={cx("rk-sort", sortMode === "789" && "is-on")}
+        onClick={() => setSortMode((m) => (m === "789" ? "none" : "789"))}
+      >
+        {t("rummikub.sort.color")}
+      </Button>
+    </div>
+  );
+  const pool = <span className="rk-pool">{fmt(t("rummikub.pool"), { n: pub.poolCount })}</span>;
+  const zoomButton = (
+    <Button
+      size="sm"
+      icon="eye"
+      aria-pressed={zoomOpen}
+      className={cx("rk-zoombtn", zoomOpen && "is-on")}
+      disabled={stage.board.length === 0}
+      title={stage.board.length === 0 ? t("rummikub.emptyBoard") : undefined}
+      onClick={() => setZoomOpen((open) => !open)}
+    >
+      {t("rummikub.zoom")}
+    </Button>
+  );
+  const undoButton = (
+    <Button
+      size="sm"
+      icon="replay"
+      className="rk-undo"
+      disabled={!canUndo}
+      title={canUndo ? t("rummikub.reset") : t("rummikub.resetNone")}
+      onClick={resetAll}
+    >
+      {t("rummikub.undo")}
+    </Button>
+  );
+  const mainButton = (
+    <div className="rk-maincol">
+      <Button
+        kind="primary"
+        size="lg"
+        icon={canCommit ? "check" : poolEmpty ? undefined : "plus"}
+        className={cx("rk-main", canCommit && "is-commit")}
+        disabled={mainDisabled}
+        onClick={onMain}
+      >
+        {canCommit ? t("rummikub.endTurn") : poolEmpty ? `▶ ${t("rummikub.pass")}` : t("rummikub.draw")}
+      </Button>
+      {/* never empty-collapsing: the column keeps its height when the note goes */}
+      <span className="rk-mainsub">{mainSub ?? " "}</span>
+    </div>
+  );
+
+  // ---- zoom view ----
+  // a short landscape phone gets slightly narrower zoom tiles so two sets share a page
+  const zoomW = zoomBox.w > 0 && zoomBox.w < 430 ? 38 : ZOOM_W;
+  const zoomWidth = Math.max(zoomW * 3, zoomBox.w);
+  const zoomReserve = isMyTurn ? zoomW + ZOOM_GAP + 8 : 0;
+  const zoomRows = Math.max(1, Math.floor((zoomBox.h + 8) / (zoomW * 1.364 + 8)));
+  const pages = zoomPages(stage.board, zoomW, zoomWidth, zoomRows, zoomReserve);
+  const pageIdx = Math.min(zoomPage, pages.length - 1);
+  const page = pages[pageIdx] ?? [];
+  const firstIdx = page.length > 0 ? stage.board.indexOf(page[0]!) + 1 : 0;
+  const zoomShown = zoomOpen && stage.board.length > 0;
+  const selTile = sel.length === 1 ? tileById(sel[0]!) : null;
+  const zoomRoom = zoomWidth - zoomReserve - ZOOM_GAP;
+
+  const board = (
+    <div className={cx("rk-board", stage.board.length === 0 && "is-empty")} ref={boardRef} data-drop={isMyTurn ? "board" : undefined}>
+      <div className="rk-board__inner">
+        {stage.board.map((m) => meldNode(m))}
+        {newSlot(stage.board.length === 0)}
+        {stage.board.length === 0 && !isMyTurn ? (
+          <div className="rk-board__empty">{t("rummikub.emptyBoard")}</div>
+        ) : null}
+      </div>
+    </div>
+  );
+
+  const zoomView = zoomShown ? (
+    <section className="rk-zoom" aria-label={t("rummikub.zoom")}>
+      <header className="rk-zoom__head">
+        <b className="rk-zoom__title">
+          {fmt(t(page.length > 1 ? "rummikub.zoom.title" : "rummikub.zoom.titleOne"), {
+            a: firstIdx,
+            b: firstIdx + page.length - 1,
+            n: stage.board.length,
+          })}
+        </b>
+        <span className="rk-zoom__nav">
+          <IconButton
+            icon="chevron"
+            className="rk-zoom__prev"
+            label={t("rummikub.zoom.prev")}
+            disabled={pageIdx <= 0}
+            onClick={() => setZoomPage(pageIdx - 1)}
+          />
+          <IconButton
+            icon="chevron"
+            className="rk-zoom__next"
+            label={t("rummikub.zoom.next")}
+            disabled={pageIdx >= pages.length - 1}
+            onClick={() => setZoomPage(pageIdx + 1)}
+          />
+          <IconButton icon="close" className="rk-zoom__close" label={t("action.close")} onClick={() => setZoomOpen(false)} />
+        </span>
+      </header>
+      <div className="rk-zoom__body" ref={zoomRef} style={{ "--rk-w": `${zoomW}px` } as React.CSSProperties}>
+        {page.map((m) =>
+          meldNode(m, m.tiles.length * (zoomW + 2) > zoomRoom ? Math.max(20, Math.floor(zoomRoom / m.tiles.length) - 2) : undefined),
+        )}
+        {newSlot(false)}
+      </div>
+      <p className="rk-zoom__note">
+        {isMyTurn
+          ? selTile
+            ? fmt(t("rummikub.zoom.one"), { tile: tileName(selTile) })
+            : sel.length > 0
+              ? fmt(t("rummikub.zoom.many"), { n: sel.length })
+              : t("rummikub.zoom.hint")
+          : " "}
+      </p>
+    </section>
   ) : null;
 
-  return (
-    <main
-      className={[
-        "scr",
-        "scr--rummikub",
-        isMyTurn ? "is-myturn" : "",
-        // A full table can't fit one column of seats on a phone in landscape;
-        // the rail folds to two columns rather than shrinking to illegibility.
-        pub.order.length >= 6 ? "has-crowd" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-    >
-      <Backdrop />
-
-      {/* Players — a floating column down the LEFT edge. Each seat is
-          portrait + name + tile count; the active seat lights up whole. */}
-      <div className="rk-rail" ref={railRef}>
-        <GameRail seats={railSeats} players={roomState.players} nameOf={nameOf} />
-      </div>
-
-      {/* tools — floating top-right */}
-      <div className="rk-toolbar">
-        {isHost && currentDisconnected ? (
-          <button type="button" className="btn btn--sm" onClick={() => sendAction(RUMMIKUB_ACTIONS.skipTurn)}>
-            <span>{t("rummikub.skip")}</span>
-          </button>
-        ) : null}
-        <button type="button" className="btn btn--sm" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-          <span>?</span>
-        </button>
-        <button type="button" className="btn btn--sm" aria-label={t("settings.title")} onClick={() => setSettingsOpen(true)}>
-          <span>⚙</span>
-        </button>
-      </div>
-
-      {/* early-end vote — a small chip under the tools, deliberately NOT a modal
-          so an open vote never blocks the board mid-turn */}
-      {voteOpen ? (
-        <div className="rk-vote" role="status">
-          <span className="rk-vote__title">{t("rummikub.vote.title")}</span>
-          <span className="rk-vote__tally">
-            {fill(t("rummikub.vote.tally"), {
-              // Mirror the server's quorum: only CONNECTED players' votes count,
-              // so the tally never over-reports against the connected total.
-              agree: Object.entries(pub.endVote!.votes).filter(
-                ([id, v]) => v && pub.players.find((p) => p.playerId === id)?.connected,
-              ).length,
-              total: pub.players.filter((p) => p.connected).length,
-            })}
-          </span>
-          {iVoted || !amSeated ? (
-            <span className="rk-vote__waiting">{t("rummikub.vote.waiting")}</span>
-          ) : (
-            <span className="rk-vote__row">
-              <button
-                type="button"
-                className="btn btn--sm btn--primary"
-                onClick={() => sendAction(RUMMIKUB_ACTIONS.voteEnd, { agree: true })}
-              >
-                <span>{t("rummikub.vote.agree")}</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => sendAction(RUMMIKUB_ACTIONS.voteEnd, { agree: false })}
-              >
-                <span>{t("rummikub.vote.reject")}</span>
-              </button>
-            </span>
-          )}
+  const hand = (
+    <div className="rk-hand">
+      {immersive ? null : (
+        <div className="rk-handbar">
+          {pool}
+          {sorts}
         </div>
-      ) : null}
-
-      {/* board — the field IS the screen; everything else floats over it */}
-      <section className="rk-field">
-      <div className="rk-board" ref={boardRef}>
-        <div className="rk-board__inner">
-          {stage.board.map((m) => {
-            const jokers = jokerInfo(m.tiles);
-            return (
-              <div
-                key={m.id}
-                data-drop="meld"
-                data-meld-id={m.id}
-                className={[
-                  "rk-meld",
-                  invalidIds.has(m.id) ? "is-invalid" : "",
-                  glowMelds.includes(m.id) ? "is-glow" : "",
-                  hover?.key === `meld:${m.id}` ? (hover.ok ? "is-dropover" : "is-dropdeny") : "",
-                  denyMeld === m.id ? "is-deny" : "",
-                  // With tiles picked up, every set is a tap target.
-                  sel.length > 0 && dragIds.length === 0 && canManip ? "is-droppable" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-              >
-                {m.tiles.map((tile) => (
-                  <button
-                    key={tile.id}
-                    type="button"
-                    className="rk-tilebtn"
-                    onPointerDown={(e) => onTilePointerDown(e, tile.id, "board")}
-                    onPointerMove={onTilePointerMove}
-                    onPointerUp={(e) => onTilePointerUp(e, tile.id, "board")}
-                    onClick={(e) => {
-                      if (e.detail === 0) onTileKeyActivate(tile.id, "board");
-                    }}
-                  >
-                    <TileFace
-                      tile={tile}
-                      joker={jokers[tile.id]}
-                      cls={[
-                        sel.includes(tile.id) ? "is-sel" : "",
-                        dragIds.includes(tile.id) ? "is-dragging" : "",
-                        pressedId === tile.id ? "is-press" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                    />
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-          {isMyTurn ? (
-            // Drop target for dragging, and also tappable: with tiles picked it
-            // lays them down as a new set, so a touch-only player is never stuck.
-            <button
-              type="button"
-              data-drop="new"
-              aria-label={t("rummikub.dropHere")}
-              className={[
-                "rk-meld rk-meld--new",
-                hover?.key === "new" ? (hover.ok ? "is-dropover" : "is-dropdeny") : "",
-                sel.length > 0 ? "is-droppable" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              onClick={() => {
-                if (sel.length > 0) applyPlace(sel, { zone: "new" });
-              }}
-            >
-              <span className="rk-meld--new__hint">＋</span>
-              <span className="rk-meld--new__label">{t("rummikub.dropHere")}</span>
-            </button>
-          ) : null}
-          {stage.board.length === 0 ? (
-            <div className="rk-board__empty">
-              {isMyTurn ? t("rummikub.emptyBoardMine") : t("rummikub.emptyBoard")}
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      </section>
-
-      {/* Floating control stack, bottom-right. Bottom row = hand sorts (they sit
-          over the rack they act on); above it = undo + the one primary button. */}
-      <div className="rk-hud">
-        <div className="rk-hud__acts">
-          {/* Undo only EXISTS once this turn has changed something — a button
-              that is permanently greyed out reads as broken. */}
-          {isMyTurn && dirty ? (
-            <button
-              type="button"
-              className="rk-iconbtn rk-iconbtn--undo"
-              aria-label={t("rummikub.reset")}
-              title={t("rummikub.reset")}
-              onClick={resetAll}
-            >
-              <span aria-hidden>↺</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className={`rk-main ${canCommit ? "is-commit" : ""}`}
-            aria-label={
-              canCommit
-                ? t("rummikub.endTurn")
-                : pub.poolCount === 0
-                  ? `${t("rummikub.pass")} — ${t("rummikub.passSub")}`
-                  : `${t("rummikub.draw")} — ${t("rummikub.drawSub")}`
-            }
-            title={canCommit ? t("rummikub.endTurn") : pub.poolCount === 0 ? t("rummikub.passSub") : t("rummikub.drawSub")}
-            disabled={mainDisabled}
-            onClick={onMain}
-          >
-            {canCommit ? (
-              <span className="rk-main__check" aria-hidden>
-                ✓
-              </span>
-            ) : (
-              <>
-                <span className="rk-deck" aria-hidden>
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                {/* an empty pool turns the draw into a pass — say so instead of
-                    offering a "+0" that looks like a broken draw */}
-                <span className="rk-main__plus" aria-hidden>
-                  {pub.poolCount === 0 ? "▶" : "＋"}
-                </span>
-                <span className="rk-main__pool">{pub.poolCount}</span>
-              </>
-            )}
-          </button>
-        </div>
-        <div className="rk-sorts">
-          <button
-            type="button"
-            aria-pressed={sortMode === "777"}
-            className={`btn btn--sm ${sortMode === "777" ? "btn--primary" : ""}`}
-            onClick={() => setSortMode((m) => (m === "777" ? "none" : "777"))}
-          >
-            <span>777</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={sortMode === "789"}
-            className={`btn btn--sm ${sortMode === "789" ? "btn--primary" : ""}`}
-            onClick={() => setSortMode((m) => (m === "789" ? "none" : "789"))}
-          >
-            <span>789</span>
-          </button>
-        </div>
-      </div>
-
-      {/* why you can (or can't) end the turn — the button alone never explains
-          itself, so the coach line is always on screen (AGENTS.md §7-5) */}
-      <p className={`rk-coach ${lockHint ? "is-warn" : ""}`} role="status">
-        {lockHint
-          ? t("rummikub.lockedBoard")
-          : !isMyTurn
-            ? t("rummikub.waitTurn")
-            : commit.ok
-              ? t("rummikub.readyEnd")
-              : commit.reason === "invalidMeld"
-                ? t("rummikub.whyInvalid")
-                : commit.reason === "lockedTouched"
-                  ? t("rummikub.lockedBoard")
-                  : commit.reason === "initialLow"
-                    ? fill(t("rummikub.whyInitialLow"), { n: commit.points ?? 0 })
-                    : pub.poolCount === 0
-                      ? t("rummikub.whyEmptyNoPool")
-                      : t("rummikub.whyEmpty")}
-      </p>
-
-      {/* my hand — two rows pinned to the bottom, inset from both edges */}
+      )}
       <div
-          ref={rackRef}
-          data-drop="hand"
-          className={[
-            "rk-rack",
-            hover?.key === "hand" ? (hover.ok ? "is-dropover" : "is-dropdeny") : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          {sortedHand.map((tile) => (
-            <button
-              key={tile.id}
-              type="button"
-              className="rk-tilebtn rk-tilebtn--hand"
-              onPointerDown={(e) => onTilePointerDown(e, tile.id, "hand")}
-              onPointerMove={onTilePointerMove}
-              onPointerUp={(e) => onTilePointerUp(e, tile.id, "hand")}
-              onClick={(e) => {
-                if (e.detail === 0) onTileKeyActivate(tile.id, "hand");
-              }}
-            >
-              <TileFace
-                tile={tile}
-                cls={[
-                  sel.includes(tile.id) ? "is-sel" : "",
-                  dragIds.includes(tile.id) ? "is-dragging" : "",
-                  pressedId === tile.id ? "is-press" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-              />
-            </button>
-          ))}
-          {sortedHand.length === 0 ? <span className="rk-rack__empty">—</span> : null}
+        ref={rackRef}
+        data-drop="hand"
+        className={cx("rk-rack", hover?.key === "hand" && (hover.ok ? "is-dropover" : "is-dropdeny"))}
+      >
+        {sortedHand.map((tile) => tileButton(tile, "hand"))}
+        {sortedHand.length === 0 ? <span className="rk-rack__empty">—</span> : null}
+      </div>
+    </div>
+  );
+
+  return (
+    <GameFrame
+      {...shared}
+      className={cx("scr--rummikub", immersive ? "rk-immersive" : "rk-folded", isMyTurn && "is-myturn", voteOpen && "has-vote")}
+      players={immersive ? { display: "stage", seats: seatsFor("row") } : { seats: seatsFor("col"), turnBased: true, order: pub.order }}
+      stageBare
+      privateZone={hand}
+      privateCover={covered ? <HandCover label={t("rummikub.cover")} onOpen={uncover} /> : null}
+      dock={
+        <ActionDock>
+          <div className="rk-acts">
+            {immersive ? sorts : null}
+            {undoButton}
+            {immersive ? zoomButton : null}
+            {immersive ? pool : null}
+            {mainButton}
+          </div>
+        </ActionDock>
+      }
+    >
+      <div className="rk-stage">
+        {immersive ? <TileRail seats={seatsFor(railShape)} shape={railShape} isHost={isHost} railRef={railRef} /> : null}
+        <div className="rk-table">
+          {immersive ? null : <div className="rk-tablebar">{zoomButton}</div>}
+          {board}
         </div>
+        {zoomView}
+      </div>
 
       {ghost ? (
-        <div
-          className={`rk-ghost ${ghost.snapping ? "is-snap" : ""} ${hover && !hover.ok ? "is-deny" : ""}`}
-          style={{ left: ghost.x, top: ghost.y }}
-        >
+        <div className={cx("rk-ghost", ghost.snapping && "is-snap", hover && !hover.ok && "is-deny")} style={{ left: ghost.x, top: ghost.y }}>
           {ghost.tiles.slice(0, 6).map((tile, i) => (
-            <TileFace key={tile.id + i} tile={tile} />
+            <TileFace key={tile.id + i} tile={tile} cls="is-sel" />
           ))}
         </div>
       ) : null}
-
-      {needsRotate && !rotateDismissed ? (
-        <div className="rk-rotate" role="alert">
-          <span className="rk-rotate__icon">⟳</span>
-          <p>{t("rummikub.rotate")}</p>
-          <button type="button" className="btn btn--sm" onClick={() => setRotateDismissed(true)}>
-            <span>{t("rummikub.rotateContinue")}</span>
-          </button>
-        </div>
-      ) : null}
-
-      <RummikubModals
-        rulesOpen={rulesOpen}
-        settingsOpen={settingsOpen}
-        onRules={() => setRulesOpen(false)}
-        onSettings={() => setSettingsOpen(false)}
-        settingsExtra={gameMenu}
-        t={t}
-      />
-    </main>
+    </GameFrame>
   );
 };
 
@@ -946,48 +1138,4 @@ const RulesExample = ({ label, tiles }: { label: string; tiles: Tile[] }) => (
       ))}
     </span>
   </div>
-);
-
-const RummikubModals = ({
-  rulesOpen,
-  settingsOpen,
-  onRules,
-  onSettings,
-  settingsExtra,
-  t,
-}: {
-  rulesOpen: boolean;
-  settingsOpen: boolean;
-  onRules: () => void;
-  onSettings: () => void;
-  settingsExtra?: ReactNode;
-  t: ReturnType<typeof useT>;
-}) => (
-  <>
-    <SettingsModal open={settingsOpen} onClose={onSettings} extra={settingsExtra} />
-    <RulesModal
-      open={rulesOpen}
-      onClose={onRules}
-      title={t("rummikub.rules.title")}
-      paragraphs={[
-        t("rummikub.rules.p1"),
-        t("rummikub.rules.p2"),
-        <RulesExample
-          key="ex-group"
-          label={t("rummikub.rules.exGroup")}
-          tiles={[ex("red", 7, 0), ex("blue", 7, 1), ex("black", 7, 2)]}
-        />,
-        <RulesExample
-          key="ex-run"
-          label={t("rummikub.rules.exRun")}
-          tiles={[ex("orange", 5, 0), ex("orange", 6, 1), ex("orange", 7, 2)]}
-        />,
-        t("rummikub.rules.p3"),
-        t("rummikub.rules.p4"),
-        t("rummikub.rules.p5"),
-        t("rummikub.rules.p6"),
-        t("rummikub.rules.p7"),
-      ]}
-    />
-  </>
 );

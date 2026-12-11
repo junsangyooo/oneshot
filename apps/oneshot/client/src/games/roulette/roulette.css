@@ -1,0 +1,78 @@
+/* =========================================================
+   ROULETTE — stage styles (the frame owns everything else).
+   Players are merged into the stage as wheel slices; slice
+   fill = that player's character colour (set inline).
+   ========================================================= */
+.scr--roulette .rl-stage { flex: 1 1 0; min-height: 0; display: flex; gap: var(--space-control); padding: var(--space-control); }
+.scr--roulette .rl-main {
+  flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-control);
+  /* the wheel is the largest square that fits beside the line under it */
+  container-type: size;
+  --rl-size: min(100cqw, calc(100cqh - var(--size-control-lg) - var(--space-control)), 560px);
+}
+.scr--roulette .rl-wheel { flex: 0 0 auto; width: var(--rl-size); height: var(--rl-size); display: grid; place-items: center; }
+.scr--roulette .rl-wheel__svg { display: block; width: 100%; height: 100%; max-height: 100%; overflow: visible; }
+.scr--roulette .rl-wheel__ring { fill: none; stroke: var(--text-muted); stroke-width: 0.8; stroke-dasharray: 4 4; }
+.scr--roulette .rl-wheel__disc { transition-property: transform; transition-timing-function: cubic-bezier(0.14, 0.85, 0.22, 1); }
+.scr--roulette .rl-slice { stroke: var(--border-default); stroke-width: 1.2; transition: opacity var(--motion-duration-base); }
+.scr--roulette .rl-slice.is-dim { opacity: 0.35; }
+.scr--roulette .rl-divider { stroke: var(--border-default); stroke-width: 1.4; stroke-linecap: round; }
+.scr--roulette .rl-divider.is-thick { stroke-width: 3.6; }
+.scr--roulette .rl-wheel[data-mode="number"] .rl-divider { stroke-width: 0.9; }
+.scr--roulette .rl-wheel[data-mode="number"] .rl-divider.is-thick { stroke-width: 2.4; }
+.scr--roulette .rl-wheel.is-landed .rl-divider { opacity: 0.35; }
+.scr--roulette .rl-outline { fill: none; stroke-linejoin: round; pointer-events: none; }
+.scr--roulette .rl-outline.is-me { stroke: var(--me-default); stroke-width: 1.8; }
+.scr--roulette .rl-outline.is-winner { stroke: var(--border-strong); stroke-width: 3.2; }
+.scr--roulette .rl-wheel[data-slices="1"] .rl-slice.is-me { stroke: var(--me-default); stroke-width: 2; }
+.scr--roulette .rl-label {
+  fill: var(--avatar-on); font-family: var(--type-display-family); font-size: 10px; text-anchor: middle; dominant-baseline: central;
+  transition-property: transform; transition-timing-function: cubic-bezier(0.14, 0.85, 0.22, 1); pointer-events: none;
+}
+.scr--roulette .rl-wheel[data-mode="short"] .rl-label { font-size: 8px; }
+.scr--roulette .rl-wheel[data-mode="number"] .rl-label { font-family: var(--type-body-family); font-size: 6.5px; }
+.scr--roulette .rl-wheel[data-slices="1"] .rl-label { font-size: 14px; }
+.scr--roulette .rl-label.is-dim { fill: var(--text-dimmed); }
+.scr--roulette .rl-hub { fill: var(--bg-raised); stroke: var(--border-default); stroke-width: 1.6; }
+.scr--roulette .rl-pin { fill: var(--border-strong); stroke: var(--bg-raised); stroke-width: 0.8; stroke-linejoin: round; }
+
+.scr--roulette .rl-under { flex: 0 0 auto; min-height: var(--size-touch); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-inline); }
+.scr--roulette .rl-winner {
+  display: inline-flex; align-items: center; gap: var(--space-inline); min-height: var(--size-control-lg); padding: var(--space-tight) var(--space-block) var(--space-tight) var(--space-control);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-pill); background: var(--turn-default); color: var(--turn-on);
+  font-family: var(--type-display-family); font-size: var(--type-heading-2-size); animation: rl-pop var(--motion-duration-base) var(--motion-easing);
+}
+.scr--roulette .rl-winner__num { font-family: var(--type-numeral-family); }
+@keyframes rl-pop { from { transform: scale(0.8); opacity: 0; } to { transform: none; opacity: 1; } }
+.scr--roulette .rl-mine { padding: var(--space-hairline) var(--space-inline); border: var(--border-width) solid var(--me-default); border-radius: var(--radius-pill); background: var(--bg-raised); font-size: var(--type-caption-size); }
+.scr--roulette .rl-mine.is-plain { flex-basis: 100%; border: 0; background: transparent; color: var(--text-muted); text-align: center; }
+
+/* number list (beside the wheel, or in the sheet) */
+.scr--roulette .rl-side { flex: 0 0 auto; width: min(44%, 420px); min-height: 0; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; }
+.rl-list { list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; gap: var(--space-snug); min-height: 0; }
+.rl-list__row {
+  display: flex; align-items: center; gap: var(--space-inline); min-width: 0; min-height: var(--size-touch); padding: var(--space-hairline) var(--space-control);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-raised);
+}
+.rl-list__row.is-me { border-color: var(--me-default); box-shadow: inset 0 0 0 var(--border-width-hairline) var(--me-default); }
+.rl-list__row.is-winner { background: var(--accent-subtle); }
+.rl-list__num { flex: 0 0 auto; min-width: var(--size-24); white-space: nowrap; display: grid; place-items: center; font-family: var(--type-numeral-family); font-size: var(--type-caption-size); }
+.rl-list__num .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.rl-list__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--type-body-strong-style); }
+.rl-list--dense { gap: var(--space-hairline) var(--space-tight); }
+.rl-list--dense .rl-list__row { min-height: var(--size-32); padding: 0 var(--space-inline); gap: var(--space-tight); font-size: var(--type-caption-size); }
+.rl-list--dense .ui-avatar { width: var(--size-24); height: var(--size-24); }
+.gf[data-band="wide"].scr--roulette .rl-side, .gf[data-band="tablet"].scr--roulette .rl-side { width: min(36%, 440px); }
+.gf[data-band="landscape"].scr--roulette .rl-stage { padding: var(--space-snug); gap: var(--space-inline); }
+.gf[data-band="landscape"].scr--roulette .rl-main { position: relative; --rl-size: min(100cqw, 100cqh); }
+/* no room under the wheel: the winner pill and the list button float over its lower edge */
+.gf[data-band="landscape"].scr--roulette .rl-under { position: absolute; left: 0; right: 0; bottom: 0; min-height: 0; pointer-events: none; }
+.gf[data-band="landscape"].scr--roulette .rl-under > * { pointer-events: auto; }
+.gf[data-band="landscape"].scr--roulette .rl-winner { min-height: var(--size-touch); font-size: var(--type-label-size); }
+.gf[data-band="landscape"].scr--roulette .rl-side { width: 46%; justify-content: center; }
+.gf[data-band="landscape"].scr--roulette .rl-list--dense .rl-list__row { min-height: var(--size-32); }
+
+@media (prefers-reduced-motion: reduce) {
+  .scr--roulette .rl-wheel__disc, .scr--roulette .rl-label { transition: none !important; }
+}
+.gf[data-band="landscape"].scr--roulette .rl-mine.is-plain { flex-basis: auto; padding: var(--space-hairline) var(--space-inline); border-radius: var(--radius-pill); background: var(--bg-raised); color: var(--text-primary); }

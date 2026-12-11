@@ -1,33 +1,28 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import type { GameCatalogItem } from "@oneshot/shared";
 import { clientConfig } from "../config/env";
 import { useRoomStore } from "../app/useRoomStore";
 import { useIdentity } from "../app/identity";
-import { gameCatalog } from "@oneshot/shared";
-import type { GameId } from "@oneshot/shared";
-import { useT, useLangStore, gameTitle, gameDesc } from "../i18n";
+import { fetchRoomSummary } from "../app/roomSummary";
+import { fmt, useLangStore, useT } from "../i18n";
 import { useTheme } from "../theme";
-import { GAME_ORDER, gameMeta } from "../design/games";
-import { Backdrop, SettingsModal, ConfigButton, GameIcon } from "../ui/terminal";
+import { GAME_ORDER } from "../design/games";
+import { Button, CodeField, GameCard, IconButton, TextField, TopBar } from "../ui/kit";
+import { SettingsModal } from "../ui/SettingsSheet";
+import { GameDetailSheet } from "../room/GameDetailSheet";
+import { gameMetaLine, gameStyle, isAdultGame, listedGames, titleOf } from "../room/gameInfo";
 
-/* The home library mirrors the catalog: only games marked "available" on the
-   server are shown. Flipping a game's status to "available" surfaces it here
-   automatically — no edits to this screen needed. */
-const AVAILABLE_GAMES = GAME_ORDER.filter(
-  (id) => gameCatalog.find((game) => game.id === id)?.status === "available",
-);
+/* The home preview shows the games in GAME_ORDER that the catalog marks
+   "available"; flipping a game's status surfaces it here automatically. */
+const PREVIEW_GAMES = listedGames().filter((game) => GAME_ORDER.includes(game.id));
 
-/* complexity 1..3 rendered as stars, straight from the catalog */
-const difficultyStars = (id: GameId): string => {
-  const level = gameCatalog.find((game) => game.id === id)?.complexity ?? 1;
-  return "★".repeat(level) + "☆".repeat(3 - level);
-};
+const CODE_LENGTH = clientConfig.roomCodeLength;
 
-type HomeScreenProps = {
-  initialRoomCode: string;
-};
-
-export const HomeScreen = ({ initialRoomCode }: HomeScreenProps) => {
+/* SCR-HOME: create a room, or join with a code heard out loud.
+   Enter follows intent: any character in the code field means JOIN (short
+   codes get an error under the field); only an empty code field creates. */
+export const HomeScreen = () => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const createRoom = useRoomStore((state) => state.createRoom);
@@ -36,187 +31,167 @@ export const HomeScreen = ({ initialRoomCode }: HomeScreenProps) => {
   const identity = useIdentity();
   const theme = useTheme((s) => s.theme);
   const [nickname, setNickname] = useState(identity.nickname);
-  const [roomCode, setRoomCode] = useState(initialRoomCode);
+  const [code, setCode] = useState("");
+  const [nickError, setNickError] = useState<string | null>(null);
+  const [codeError, setCodeError] = useState<string | null>(null);
+  // which button the player pressed — only that one shows progress
+  const [pending, setPending] = useState<"create" | "join" | null>(null);
+  const [checking, setChecking] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // nothing is pre-selected: the library opens only when a row is tapped
-  const [openGame, setOpenGame] = useState<GameId | null>(null);
-  const connecting = connectionState === "connecting";
+  const [detail, setDetail] = useState<GameCatalogItem | null>(null);
+  const nickRef = useRef<HTMLInputElement | null>(null);
+  const codeRef = useRef<HTMLInputElement | null>(null);
 
-  const normalizedRoomCode = useMemo(
-    () => roomCode.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 6),
-    [roomCode],
-  );
-  const host = clientConfig.publicOrigin.replace(/^https?:\/\//, "");
-  const playerRange = (min: number, max: number | null) =>
-    max === null ? `${min}${t("lobby.players_or_more_suffix")}` : `${min}-${max}${t("lobby.players_count")}`;
+  const busy = checking || connectionState === "connecting";
+  const hasCode = code.length > 0;
+  const profile = useMemo(() => ({ avatarKey: identity.avatarId, themeId: theme }), [identity.avatarId, theme]);
 
-  const profile = { avatarKey: identity.avatarId, themeId: theme };
-
-  const doCreate = () => {
-    if (nickname.trim().length === 0) return;
-    identity.setNickname(nickname.trim());
-    void createRoom(nickname.trim(), profile);
+  const onCode = (raw: string) => {
+    setCode(raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, CODE_LENGTH));
+    setCodeError(null);
   };
 
-  const doJoin = () => {
-    if (nickname.trim().length === 0 || normalizedRoomCode.length < 4) return;
-    identity.setNickname(nickname.trim());
-    void joinRoom(normalizedRoomCode, nickname.trim(), profile);
+  /* the trimmed nickname, or null after flagging the field */
+  const validNickname = (): string | null => {
+    const name = nickname.trim();
+    if (name.length === 0) {
+      setNickError(t("home.err.nickname"));
+      nickRef.current?.focus();
+      return null;
+    }
+    identity.setNickname(name);
+    return name;
   };
 
-  // Enter follows intent: with a room code typed it JOINS, otherwise it creates.
-  const enterJoins = normalizedRoomCode.length >= 4;
+  const doCreate = async () => {
+    if (busy) return;
+    const name = validNickname();
+    if (!name) return;
+    setPending("create");
+    await createRoom(name, profile);
+    setPending(null);
+  };
+
+  const doJoin = async () => {
+    if (busy) return;
+    if (code.length < CODE_LENGTH) {
+      setCodeError(fmt(t("home.err.codeShort"), { n: CODE_LENGTH }));
+      codeRef.current?.focus();
+      return;
+    }
+    const name = validNickname();
+    if (!name) return;
+    setPending("join");
+    setChecking(true);
+    // an unknown code is an inline error here, not a trip to an error page
+    const summary = await fetchRoomSummary(code, name);
+    setChecking(false);
+    if (summary === null) {
+      setPending(null);
+      setCodeError(t("home.err.noRoom"));
+      codeRef.current?.focus();
+      return;
+    }
+    if (summary?.resumeCandidate) {
+      // that name has a dropped seat in this room: the join page asks
+      // "resume or join as someone new" instead of silently seating a "name2"
+      window.location.href = `/r/${code}`;
+      return;
+    }
+    await joinRoom(code, name, profile);
+    setPending(null);
+  };
+
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (connecting) return;
-    if (enterJoins) doJoin();
-    else doCreate();
+    if (hasCode) void doJoin();
+    else void doCreate();
   };
 
   return (
     <main className="scr scr--home">
-      <Backdrop />
-      <ConfigButton onClick={() => setSettingsOpen(true)} />
+      <TopBar
+        brand
+        title="OneShot"
+        actions={<IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />}
+      />
 
-      <aside className="rail">
-        <div className="rail-head">
-          <span>{t("home.library")}</span>
-          <span className="n">
-            {String(AVAILABLE_GAMES.length).padStart(2, "0")} {t("home.modules")}
-          </span>
-        </div>
-        <div className="rail-list">
-          {AVAILABLE_GAMES.map((id) => {
-            const meta = gameMeta(id);
-            const open = openGame === id;
-            return (
-              <div className="game-slot" key={id}>
-                <button
-                  type="button"
-                  className={`game-row ${open ? "is-active" : ""}`}
-                  aria-expanded={open}
-                  onClick={() => setOpenGame(open ? null : id)}
-                >
-                  <GameIcon id={id} />
-                  <span>
-                    <div className="nm">{gameTitle(lang, id, id)}</div>
-                    <div className="mt">{playerRange(meta.min, meta.max)}</div>
-                  </span>
-                  <span className="pl">{meta.max === null ? `${meta.min}+` : `${meta.min}-${meta.max}`}</span>
-                </button>
-                {/* the detail panel sits in flow right under its row, so opening
-                    one pushes the rest of the library down (no overlay) */}
-                {open ? (
-                  <div className="game-detail">
-                    <p className="game-detail__desc">{gameDesc(lang, id)}</p>
-                    <div className="game-detail__meta">
-                      <span>{playerRange(meta.min, meta.max)}</span>
-                      <span className="sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span>
-                        {t("home.difficulty")} <b>{difficultyStars(id)}</b>
-                      </span>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      </aside>
+      <div className="home-body">
+        <div className="home-lead">
+          <h1 className="home-title">{t("home.title")}</h1>
 
-      <header className="topbar">
-        <div className="readout">
-          <div>BR-K/S/61X-081</div>
-          <div>BASELINE TRANSCRIPT A</div>
-          <div>
-            STATUS: <span className="hot">ACTIVE</span>
-          </div>
-        </div>
-        <div className="readout readout--r">
-          <div>SYS.OS_V.4.20.1</div>
-          <div>LOC: SUB-LEVEL 4</div>
-          <div>[{host}]</div>
-        </div>
-      </header>
-
-      <div className="center">
-        <div>
-          <span className="brand" data-text="OneShot">
-            OneShot
-          </span>
-          <div className="brand-sub">{t("home.tagline")}</div>
-        </div>
-
-        <form className="form" onSubmit={onSubmit} autoComplete="off">
-          <label className="field">
-            <div className="field-head">
-              <span>{t("home.nickname")}</span>
-              <span>{nickname.length}/12</span>
-            </div>
-            <input
-              type="text"
-              maxLength={12}
+          <form className="home-form" onSubmit={onSubmit} autoComplete="off" noValidate>
+            <TextField
+              label={t("home.nickname")}
               value={nickname}
-              placeholder={t("home.nicknamePlaceholder")}
-              onChange={(e) => setNickname(e.currentTarget.value)}
+              maxLength={12}
+              error={nickError}
+              inputRef={nickRef}
+              onChange={(value) => {
+                setNickname(value);
+                setNickError(null);
+                // stored as typed, so a refresh never loses it
+                identity.setNickname(value.trim());
+              }}
             />
-          </label>
-
-          <div className="field field--code">
-            <div className="field-head">
-              <span>{t("home.code")}</span>
-              <span className="opt">{t("home.optional")}</span>
-            </div>
-            <input
-              type="text"
-              maxLength={6}
-              value={normalizedRoomCode}
-              placeholder="X X X X X X"
-              onChange={(e) => setRoomCode(e.currentTarget.value)}
-            />
-          </div>
-
-          <div className="actions">
             {/* hidden default submit so Enter always routes through onSubmit */}
             <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
-            <button
-              className="btn btn--primary"
-              type="button"
-              disabled={connecting || nickname.trim().length === 0}
-              onClick={doCreate}
+            <Button
+              kind={hasCode ? "secondary" : "primary"}
+              size="lg"
+              block
+              loading={pending === "create"}
+              disabled={busy || nickname.trim().length === 0}
+              onClick={() => void doCreate()}
             >
-              <span>{t("home.create")}</span>
-              {enterJoins ? <span className="dot" style={{ margin: 0 }} /> : <span className="enter">&#x21B5;</span>}
-            </button>
-            <button
-              className="btn"
-              type="button"
-              disabled={connecting || nickname.trim().length === 0 || normalizedRoomCode.length < 4}
-              onClick={doJoin}
+              {t("home.create")}
+            </Button>
+
+            <div className="home-or" role="separator">
+              <span>{t("home.or")}</span>
+            </div>
+
+            <CodeField
+              label={t("home.code")}
+              value={code}
+              length={CODE_LENGTH}
+              error={codeError}
+              hint={hasCode ? undefined : fmt(t("home.codeHint"), { n: CODE_LENGTH })}
+              inputRef={codeRef}
+              onChange={onCode}
+            />
+            <Button
+              kind={hasCode ? "primary" : "secondary"}
+              size="md"
+              block
+              loading={pending === "join"}
+              disabled={busy || !hasCode}
+              onClick={() => void doJoin()}
             >
-              <span>{t("home.join")}</span>
-              {enterJoins ? <span className="enter">&#x21B5;</span> : <span className="dot" style={{ margin: 0 }} />}
-            </button>
+              {t("home.join")}
+            </Button>
+          </form>
+        </div>
+
+        <section className="home-games" aria-label={fmt(t("home.games"), { n: PREVIEW_GAMES.length })}>
+          <h2 className="home-games__title">{fmt(t("home.games"), { n: PREVIEW_GAMES.length })}</h2>
+          <div className="home-games__grid">
+            {PREVIEW_GAMES.map((game) => (
+              <GameCard
+                key={game.id}
+                id={game.id}
+                title={titleOf(lang, game)}
+                meta={gameMetaLine(lang, game)}
+                tag={gameStyle(lang, game.id)}
+                adult={isAdultGame(game.id)}
+                onPress={() => setDetail(game)}
+              />
+            ))}
           </div>
-        </form>
+        </section>
       </div>
 
-      <footer className="botbar">
-        <div className="readout">
-          <div>CONNECTED_USERS: 14,082</div>
-          <div>
-            <span className="dot" />
-            UPTIME: 1,024H 12M
-          </div>
-        </div>
-        <div className="readout readout--r">
-          <div>A SYSTEM OF CONTROLLED CHAOS</div>
-          <div>SCANNING_FOR_PLAYERS...</div>
-        </div>
-      </footer>
-
+      <GameDetailSheet game={detail} onClose={() => setDetail(null)} />
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

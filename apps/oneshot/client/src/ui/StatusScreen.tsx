@@ -1,64 +1,55 @@
-import { Backdrop } from "./terminal";
+import { useState } from "react";
+import { useT } from "../i18n";
+import { Button, Icon, IconButton, TopBar } from "./kit";
+import type { IconName } from "./kit";
+import { SettingsModal } from "./SettingsSheet";
 
 export type StatusAction = { label: string; primary?: boolean; onClick: () => void };
+export type StatusTone = "info" | "error" | "warning";
 
 type StatusScreenProps = {
-  code: string;
-  accent: "cyan" | "red" | "warn";
-  icon: string;
+  /** small machine code under the card, e.g. ROOM_NOT_FOUND */
+  code?: string;
+  tone: StatusTone;
+  icon: IconName;
   title: string;
   message: string;
   spinner?: boolean;
-  glitch?: boolean;
   actions?: StatusAction[];
 };
 
-/* shared full-screen status surface — connecting, reconnecting, errors */
-export const StatusScreen = ({
-  code,
-  accent,
-  icon,
-  title,
-  message,
-  spinner,
-  glitch,
-  actions = [],
-}: StatusScreenProps) => (
-  <main className="scr scr--conn">
-    <Backdrop />
-    <header className="topbar">
-      <div className="readout">
-        <div>BR-K/S/61X-081</div>
-        <div>STATUS: {code}</div>
+/* Shared full-screen status surface (SCR-STATE): icon, title, one-line reason
+   and the primary action; the error code sits small underneath. */
+export const StatusScreen = ({ code, tone, icon, title, message, spinner, actions = [] }: StatusScreenProps) => {
+  const t = useT();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  return (
+    <main className="scr scr--state">
+      <TopBar
+        brand
+        title="OneShot"
+        actions={<IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />}
+      />
+      <div className="state-body">
+        <section className="state-card" role={tone === "info" ? "status" : "alert"}>
+          <span className={`state-icon state-icon--${tone}`}>
+            <Icon name={icon} className={spinner ? "ui-spin" : undefined} />
+          </span>
+          <h1 className="state-title">{title}</h1>
+          <p className="state-msg">{message}</p>
+          {actions.length > 0 ? (
+            <div className="state-actions">
+              {actions.map((a) => (
+                <Button key={a.label} kind={a.primary ? "primary" : "secondary"} onClick={a.onClick}>
+                  {a.label}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+        </section>
+        {code ? <p className="state-code">{code}</p> : null}
       </div>
-      <div className="readout readout--r">
-        <div>SYS.OS_V.4.20.1</div>
-        <div>LOC: SUB-LEVEL 4</div>
-      </div>
-    </header>
-
-    <div className="stage">
-      <div className={`emblem is-${accent} ${spinner ? "" : "no-ring"}`}>
-        <span className="ring" />
-        <span className="ico">{icon}</span>
-      </div>
-      <div className={`st-code c-${accent}`}>{code}</div>
-      <h1 className={`st-title ${glitch ? "glitch" : ""}`}>{title}</h1>
-      <p className="st-msg">{message}</p>
-      {actions.length > 0 ? (
-        <div className="st-actions">
-          {actions.map((a) => (
-            <button key={a.label} type="button" className={`btn ${a.primary ? "btn--primary" : ""}`} onClick={a.onClick}>
-              <span>{a.label}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-
-    <footer className="botbar">
-      <div className="readout">CONNECTION_TYPE: AES-256_ENCRYPTED_TUNNEL</div>
-      <div className="readout readout--r">[ {code} ]</div>
-    </footer>
-  </main>
-);
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+    </main>
+  );
+};

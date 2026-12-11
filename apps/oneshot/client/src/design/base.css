@@ -1,0 +1,50 @@
+/* =========================================================
+   Base layer for the pop / arcade themes.
+   - derived shorthands built from the generated tokens
+   - document defaults (fonts, background, Korean line breaking)
+   - the global reset every screen relies on
+   Loaded after tokens.generated.css, before kit.css.
+   ========================================================= */
+[data-theme] {
+  --shadow-raised: var(--elevation-x) var(--elevation-y) var(--elevation-blur) var(--elevation-color);
+  --shadow-pressed: var(--elevation-pressed-x) var(--elevation-pressed-y) var(--elevation-pressed-blur) var(--elevation-color);
+  --press-shift-x: calc(var(--elevation-x) - var(--elevation-pressed-x));
+  --press-shift-y: calc(var(--elevation-y) - var(--elevation-pressed-y));
+  --avatar-bg: var(--bg-raised);
+  color-scheme: light;
+}
+[data-theme="arcade"] { color-scheme: dark; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+html, body { margin: 0; min-height: 100%; }
+button { font: inherit; }
+/* no grey/blue tap flash on touch devices */
+button, a, [role="button"] { -webkit-tap-highlight-color: transparent; }
+[data-theme] body {
+  min-height: 100svh;
+  background: var(--bg-default);
+  color: var(--text-primary);
+  font-family: var(--type-body-family);
+  font-weight: var(--type-body-style);
+  font-size: var(--type-body-size);
+  line-height: 1.45;
+  /* Korean breaks between words, never inside one */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* every screen root, and the shell around it */
+.app-shell { min-height: 100svh; }
+.scr { position: relative; z-index: 2; min-height: 100svh; }
+
+/* pixel art must not be smoothed */
+[data-theme="arcade"] .ui-avatar img,
+[data-theme="arcade"] .ui-thumb img { image-rendering: pixelated; }
+
+:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

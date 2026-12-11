@@ -1,0 +1,110 @@
+/* =========================================================
+   ALLOUT — stage and hand (the frame owns everything else).
+   Cards: one value, centred. Skill cards = pictogram + name,
+   +2/+4/+7 = the number only, no colour-shape marks on cards.
+   Selected = edge only (in the card's ink). Unplayable =
+   dimmed face, the colour stays on the edge.
+   ========================================================= */
+.scr--allout {
+  --ao-card-w: 52px;
+  --ao-table-w: 52px;
+  --ao-font: calc(var(--type-numeral-hand-size) * 1.4);
+}
+.gf[data-band="tablet"].scr--allout, .gf[data-band="wide"].scr--allout {
+  --ao-card-w: 76px; --ao-table-w: 76px; --ao-font: calc(var(--type-numeral-hand-size) * 2);
+}
+.gf[data-band="landscape"].scr--allout { --ao-card-w: 48px; --ao-table-w: 48px; }
+
+/* ---------- card ---------- */
+.scr--allout .ao-card, .ao-colorsheet .ao-card {
+  --ao-hue: var(--allout-wild); --ao-on: var(--allout-wild-on);
+  position: relative; flex: 0 0 auto; box-sizing: border-box; width: var(--ao-card-w); aspect-ratio: 52 / 80; margin: 0; padding: 0;
+  display: grid; align-content: center; justify-items: center; gap: var(--space-hairline);
+  border: var(--border-width) solid var(--card-edge); border-radius: var(--radius-tile);
+  background: var(--ao-hue); color: var(--ao-on); box-shadow: var(--shadow-raised);
+  font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--ao-font); line-height: 1;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.scr--allout .ao-card--table { width: var(--ao-table-w); }
+.scr--allout .ao-card--red, .ao-color--red { --ao-hue: var(--allout-red); --ao-on: var(--allout-red-on); }
+.scr--allout .ao-card--yellow, .ao-color--yellow { --ao-hue: var(--allout-yellow); --ao-on: var(--allout-yellow-on); }
+.scr--allout .ao-card--blue, .ao-color--blue { --ao-hue: var(--allout-blue); --ao-on: var(--allout-blue-on); }
+.scr--allout .ao-card--green, .ao-color--green { --ao-hue: var(--allout-green); --ao-on: var(--allout-green-on); }
+.scr--allout .hk-back.ao-card { background: var(--card-face); }
+.scr--allout .ao-pic { width: 60%; aspect-ratio: 1; }
+.scr--allout .ao-pic__red { fill: var(--allout-red); }
+.scr--allout .ao-pic__yellow { fill: var(--allout-yellow); }
+.scr--allout .ao-pic__green { fill: var(--allout-green); }
+.scr--allout .ao-pic__blue { fill: var(--allout-blue); }
+.scr--allout .ao-card__k {
+  max-width: 100%; overflow: hidden; white-space: nowrap; letter-spacing: -0.04em;
+  font-family: var(--type-body-family); font-weight: var(--type-body-strong-style); font-size: var(--type-card-label-size); line-height: 1.2;
+}
+.gf[data-band="tablet"].scr--allout .ao-card__k, .gf[data-band="wide"].scr--allout .ao-card__k { font-size: var(--type-caption-size); }
+.scr--allout button.ao-card { cursor: pointer; touch-action: manipulation; }
+.scr--allout button.ao-card:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: var(--space-hairline); z-index: 1; }
+/* selected: an inner edge in the card's ink */
+.scr--allout .ao-card.is-sel {
+  box-shadow: inset 0 0 0 var(--space-hairline) var(--ao-hue), inset 0 0 0 calc(var(--space-hairline) + var(--border-width-strong)) var(--ao-on), var(--shadow-raised);
+}
+/* unplayable: dimmed face, colour on the edge */
+.scr--allout .ao-card.is-dim { background: var(--bg-disabled); color: var(--text-dimmed); border-color: var(--ao-hue); }
+.scr--allout .ao-card.is-dim .ao-pic--wild { opacity: 0.5; }
+.scr--allout .ao-card.is-dim.is-sel { box-shadow: inset 0 0 0 calc(var(--space-hairline) + var(--border-width-strong)) var(--ao-hue), var(--shadow-raised); }
+
+/* ---------- hand ---------- */
+.scr--allout .ao-handwrap { position: relative; min-width: 0; }
+.scr--allout .ao-hand { display: flex; min-width: 0; overflow: hidden; padding: 0 var(--space-tight) var(--space-tight) 0; }
+.scr--allout .ao-hand.is-scroll { overflow-x: auto; scrollbar-width: none; }
+.scr--allout .ao-hand.is-scroll::-webkit-scrollbar { display: none; }
+.scr--allout .ao-hand.is-scroll .ao-card { touch-action: pan-x; }
+.scr--allout .ao-hand .ao-card + .ao-card { margin-left: var(--ao-step, 0px); }
+.scr--allout .ao-hand__more {
+  position: absolute; top: 0; right: 0; bottom: var(--space-tight); display: grid; place-items: center; padding: 0 var(--space-snug);
+  background: var(--bg-default); font-size: var(--type-caption-size); font-weight: var(--type-body-strong-style); white-space: nowrap; pointer-events: none;
+}
+
+/* ---------- table ---------- */
+.scr--allout .ao-table { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.scr--allout .ao-table--around { display: grid; place-items: center; }
+.scr--allout .ao-fit .gf-fit__inner { min-height: 100%; box-sizing: border-box; display: grid; place-items: center; padding: var(--space-control); }
+.scr--allout .ao-center { position: relative; display: grid; justify-items: center; gap: var(--space-control); }
+.scr--allout .ao-center .hk-feed { position: absolute; bottom: calc(100% + var(--space-control)); left: 50%; translate: -50% 0; }
+.scr--allout .ao-center__cards { display: flex; align-items: flex-start; gap: var(--space-section); padding-right: var(--elevation-x); }
+.scr--allout .ao-deck { display: grid; justify-items: center; gap: var(--space-snug); }
+.scr--allout .ao-deck__n { color: var(--text-muted); font-size: var(--type-caption-size); white-space: nowrap; }
+.scr--allout .ao-chips { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-inline); }
+.scr--allout .ao-color, .ao-colorsheet .ao-colorbtn { background: var(--ao-hue); color: var(--ao-on); }
+.scr--allout .ao-shape, .ao-colorsheet .ao-shape { flex: 0 0 auto; width: var(--size-14); height: var(--size-14); fill: currentColor; }
+.scr--allout .ao-dir { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.scr--allout .ao-dir--ccw { transform: scaleX(-1); }
+.scr--allout .ao-drawn { display: flex; align-items: center; gap: var(--space-control); }
+.scr--allout .ao-drawn__label { font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); white-space: nowrap; }
+
+/* landscape phone: card left, chips right */
+.gf[data-band="landscape"].scr--allout .ao-fit .gf-fit__inner { padding: var(--space-snug); }
+.gf[data-band="landscape"].scr--allout .ao-center { grid-auto-flow: column; align-items: center; gap: var(--space-control); }
+.gf[data-band="landscape"].scr--allout .ao-chips { flex-direction: column; align-items: flex-start; gap: var(--space-tight); }
+.gf[data-band="landscape"].scr--allout .ao-center__cards { gap: var(--space-control); }
+.gf[data-band="landscape"].scr--allout .ao-center .hk-feed { bottom: auto; top: 100%; }
+
+.gf[data-band="landscape"].scr--allout .ao-drawn { flex-direction: column; gap: var(--space-hairline); }
+
+/* seats around the stage (tablet / wide) */
+.scr--allout .ao-seat {
+  position: absolute; width: 172px; translate: -50% -50%;
+  left: calc(50% + var(--ao-x) * (50% - 98px)); top: calc(50% + var(--ao-y) * (50% - 42px));
+}
+.scr--allout .ao-seat .gf-seat { width: 100%; box-sizing: border-box; }
+.scr--allout .ao-table.is-picking .ao-seat button.gf-seat:not(.is-unpickable) { border-color: var(--accent-default); background: var(--accent-subtle); }
+.gf[data-band="tablet"].scr--allout .ao-seat { width: 148px; left: calc(50% + var(--ao-x) * (50% - 86px)); }
+
+/* ---------- colour picker (one person's decision) ---------- */
+.ao-colorsheet .ao-colors { display: grid; gap: var(--space-control); }
+.ao-colorsheet .ao-colorbtn {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-inline); min-height: var(--size-control-lg); padding: 0 var(--space-block);
+  border: var(--border-width) solid var(--card-edge); border-radius: var(--radius-control); box-shadow: var(--shadow-raised); cursor: pointer;
+  font: inherit; font-weight: var(--type-body-strong-style);
+}
+.ao-colorsheet .ao-colorbtn:active { transform: translate(var(--press-shift-x), var(--press-shift-y)); box-shadow: var(--shadow-pressed); }
+.ao-colorsheet .ao-colors__cancel { justify-self: start; }

@@ -1,50 +1,68 @@
+import type { ThemeId } from "../theme";
+
 /* =========================================================
-   Avatar units — the preset character icons a player can pick.
-   Files live in /public/themes/<theme>/avatars/<id>.png
-   `avatarKey` from the server maps onto one of these ids.
+   Avatars — 10 characters (+ "00", the empty seat).
+   Files: /public/themes/<theme>/avatars/<id>.png
+   (pop = sticker illustration, arcade = 32×32 pixel art
+   scaled with image-rendering: pixelated).
+   The character's own colour IS that player's colour; the
+   backing circle/box stays neutral (--bg-raised).
+   `avatarKey` from the server is one of these ids. Display
+   names live in i18n (`avatar.<id>`).
    ========================================================= */
-export type AvatarAccent = "red" | "cyan" | "gold" | "gray";
-export type Avatar = { id: string; label: string; accent: AvatarAccent };
+export type Avatar = { id: string; slug: string; color: string };
 
 export const AVATARS: Avatar[] = [
-  { id: "cyborg", label: "CYBORG", accent: "cyan" },
-  { id: "ninja", label: "NINJA", accent: "red" },
-  { id: "samurai", label: "SAMURAI", accent: "red" },
-  { id: "assassin", label: "ASSASSIN", accent: "red" },
-  { id: "hawkeye", label: "HAWKEYE", accent: "gold" },
-  { id: "alien", label: "ALIEN", accent: "cyan" },
-  { id: "buddhist-nun", label: "MONK", accent: "gold" },
-  { id: "fox", label: "FOX", accent: "gold" },
-  { id: "wolf", label: "WOLF", accent: "cyan" },
-  { id: "tiger", label: "TIGER", accent: "gold" },
-  { id: "bear", label: "BEAR", accent: "red" },
-  { id: "shark", label: "SHARK", accent: "cyan" },
-  { id: "eagle", label: "EAGLE", accent: "gold" },
-  { id: "owl", label: "OWL", accent: "cyan" },
-  { id: "cat", label: "CAT", accent: "gold" },
-  { id: "rabbit", label: "RABBIT", accent: "red" },
+  { id: "01", slug: "mandu", color: "#FF8DC0" },
+  { id: "02", slug: "hoodie-cat", color: "#8FB0FF" },
+  { id: "03", slug: "lemon", color: "#FFE45C" },
+  { id: "04", slug: "party-frog", color: "#5FD38A" },
+  { id: "05", slug: "bottle-cap", color: "#FF9F55" },
+  { id: "06", slug: "ghost", color: "#B48CFF" },
+  { id: "07", slug: "glass-bean", color: "#6FF3FF" },
+  { id: "08", slug: "octopus", color: "#FF6F6F" },
+  { id: "09", slug: "riceball", color: "#FFF2D2" },
+  { id: "10", slug: "dice-bot", color: "#27B5A5" },
 ];
 
-import type { ThemeId } from "../theme";
+export const EMPTY_SEAT_ID = "00";
+
+/* Keys from the previous avatar set (cyber/cozy era). A returning player or a
+   seat created by an older client keeps a stable character. */
+const LEGACY_AVATAR: Record<string, string> = {
+  cyborg: "10",
+  ninja: "06",
+  samurai: "05",
+  assassin: "08",
+  hawkeye: "03",
+  alien: "04",
+  "buddhist-nun": "09",
+  fox: "05",
+  wolf: "02",
+  tiger: "03",
+  bear: "01",
+  shark: "07",
+  eagle: "09",
+  owl: "06",
+  cat: "02",
+  rabbit: "01",
+};
 
 const FIRST = AVATARS[0]!;
 export const DEFAULT_AVATAR_ID = FIRST.id;
 
-export const avatarById = (id: string | undefined): Avatar =>
-  AVATARS.find((a) => a.id === id) ?? FIRST;
-
-/* themed avatar image: same character, theme-specific art.
-   a player always renders in THEIR OWN theme. */
-export const avatarSrc = (id: string | undefined, theme: ThemeId = "cyber"): string =>
-  `/themes/${theme}/avatars/${avatarById(id).id}.png`;
-
-/** stable mapping from any avatarKey string to one of our avatars */
-export const resolveAvatar = (avatarKey: string | undefined): Avatar => {
+/** stable mapping from any avatarKey string to one of our characters */
+export const resolveAvatar = (avatarKey: string | undefined | null): Avatar => {
   if (!avatarKey) return FIRST;
-  const direct = AVATARS.find((a) => a.id === avatarKey);
+  const id = LEGACY_AVATAR[avatarKey] ?? avatarKey;
+  const direct = AVATARS.find((a) => a.id === id);
   if (direct) return direct;
-  // fall back: hash the key onto a slot so unknown keys are stable
+  // unknown key: hash onto a slot so it stays stable
   let hash = 0;
   for (let i = 0; i < avatarKey.length; i += 1) hash = (hash * 31 + avatarKey.charCodeAt(i)) >>> 0;
   return AVATARS[hash % AVATARS.length] ?? FIRST;
 };
+
+/** themed avatar image. Pass EMPTY_SEAT_ID for the empty-seat art. */
+export const avatarSrc = (id: string | undefined, theme: ThemeId): string =>
+  `/themes/${theme}/avatars/${id === EMPTY_SEAT_ID ? EMPTY_SEAT_ID : resolveAvatar(id).id}.png`;

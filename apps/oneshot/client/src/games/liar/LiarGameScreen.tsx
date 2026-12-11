@@ -1,129 +1,210 @@
-import { useState } from "react";
-import type {
-  LiarCategoryId,
-  LiarConfigurePayload,
-  LiarPrivateState,
-  LiarPublicState,
-} from "@oneshot/shared";
-import { FOOL_LIAR_ACTIONS, LIAR_ACTIONS, LIAR_CATEGORY_IDS } from "@oneshot/shared";
+import { isActingHost } from "../../room/members";
+import { useEffect, useState } from "react";
+import type { LiarCategoryId, LiarConfigurePayload, LiarPrivateState, LiarPublicState } from "@oneshot/shared";
+import { FOOL_LIAR_ACTIONS, LIAR_ACTIONS, LIAR_CATEGORIES, LIAR_CATEGORY_IDS } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
-import { Backdrop, SettingsModal, RulesModal, ConfirmModal } from "../../ui/terminal";
+import { fmt, useLangStore, useT } from "../../i18n";
+import { Button, Chip, ConfirmDialog, Stepper } from "../../ui/kit";
+import {
+  ActionDock,
+  ChoiceCard,
+  ChoiceGroup,
+  GameFrame,
+  SetupRow,
+  SetupStage,
+  playerVariantFor,
+  seatsFromRoom,
+  useSizeBand,
+} from "../frame";
+import type { FrameMenuItem, FrameRules } from "../frame";
 import type { GameScreenProps } from "../registry";
-import { LiarCard } from "./LiarCard";
-import { LiarSetup } from "./LiarSetup";
+import { NoCard, SecretCard } from "../secret/SecretCard";
 
-// Both liar games share this screen — the server already tailors each player's
-// card, so the only per-game difference is which action namespace to send.
+type CategoryPick = LiarCategoryId | "any";
+
+/* 라이어 · 바보 라이어. One screen for both: the server deals the cards, so the
+   only differences are the action namespace and the rule text.
+   Contract C4: status line, dock, stage and card markup are the same for every
+   role — only the word inside the opened card differs. */
 export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
-  const send = useRoomStore((state) => state.send);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [endOpen, setEndOpen] = useState(false);
+  const lang = useLangStore((s) => s.lang);
+  const send = useRoomStore((s) => s.send);
+  const errorSeq = useRoomStore((s) => s.errorSeq);
+  const band = useSizeBand();
 
-  const gameId = roomState.activeGame?.gameId;
-  const actions = gameId === "fool-liar" ? FOOL_LIAR_ACTIONS : LIAR_ACTIONS;
+  const [pick, setPick] = useState<CategoryPick | null>(null);
+  const [liarCount, setLiarCount] = useState(1);
+  const [endOpen, setEndOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const gameId = roomState.activeGame?.gameId === "fool-liar" ? ("fool-liar" as const) : ("liar" as const);
+  const fool = gameId === "fool-liar";
+  const actions = fool ? FOOL_LIAR_ACTIONS : LIAR_ACTIONS;
   const pub = roomState.activeGame?.publicState as LiarPublicState | undefined;
   const me = privateState as LiarPrivateState | null;
-  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = myPlayer?.isHost ?? false;
+  const isHost = isActingHost(roomState, currentPlayerId);
+
+  // a rejected action changes no state: release the in-flight lock on any server error too
+  useEffect(() => {
+    setBusy(false);
+  }, [pub?.phase, errorSeq]);
 
   const sendAction = (type: string, payload?: unknown) =>
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
 
-  if (!pub) {
+  const rules: FrameRules | undefined = fool
+    ? { paragraphs: [1, 2, 3, 4].map((n) => t(`foolliar.rules.p${n}`)) }
+    : undefined;
+  const frame = { gameId, roomState, currentPlayerId, className: "scr--liar", rules };
+
+  if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
+
+  const menu: FrameMenuItem[] = isHost
+    ? [{ id: "endGame", label: t("secret.end"), icon: "flag", danger: true, onSelect: () => setEndOpen(true) }]
+    : [];
+  const endConfirm = (
+    <ConfirmDialog
+      open={endOpen}
+      onClose={() => setEndOpen(false)}
+      onConfirm={() => sendAction(actions.endGame)}
+      title={t("secret.end.title")}
+      body={t("liar.end.body")}
+      confirmLabel={t("secret.end.confirm")}
+      cancelLabel={t("secret.end.cancel")}
+    />
+  );
+
+  /* ---------- setup ---------- */
+  if (pub.phase === "setup") {
+    const max = Math.max(1, pub.maxLiars);
+    const count = Math.min(liarCount, max);
+    const start = () => {
+      if (pick == null) return;
+      const categoryId =
+        pick === "any" ? LIAR_CATEGORY_IDS[Math.floor(Math.random() * LIAR_CATEGORY_IDS.length)]! : pick;
+      const payload: LiarConfigurePayload = { categoryId, liarCount: count };
+      setBusy(true);
+      sendAction(actions.configure, payload);
+    };
+    const sample = (id: LiarCategoryId) =>
+      `${LIAR_CATEGORIES[id]
+        .slice(0, 2)
+        .map((word) => word[lang])
+        .join("·")}…`;
     return (
-      <main className="scr scr--liar">
-        <Backdrop />
-        <div className="liar-loading">{t("liar.loading")}</div>
-      </main>
+      <>
+        <GameFrame
+          {...frame}
+          subtitle={t("frame.setup.sub")}
+          status={
+            !isHost
+              ? { title: t("frame.setup.hostSetting") }
+              : pick == null
+                ? { title: t("liar.setup.pick"), detail: t("liar.setup.pickDetail") }
+                : { title: t("frame.setup.title") }
+          }
+          menu={menu}
+          dock={
+            isHost ? (
+              <ActionDock>
+                <Button kind="primary" size="lg" className="li-start" disabled={pick == null} loading={busy} onClick={start}>
+                  {t("frame.setup.start")}
+                </Button>
+              </ActionDock>
+            ) : null
+          }
+        >
+          <SetupStage
+            gameId={gameId}
+            isHost={isHost}
+            summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.playerCount }) }]}
+          >
+            {fool ? (
+              <div className="li-note">
+                <b>{t("foolliar.setup.noteTitle")}</b>
+                <span>{t("foolliar.setup.note")}</span>
+              </div>
+            ) : null}
+            <h3 className="li-label">{t("liar.reveal.category")}</h3>
+            <ChoiceGroup label={t("liar.reveal.category")}>
+              {LIAR_CATEGORY_IDS.map((id) => (
+                <ChoiceCard
+                  key={id}
+                  title={t(`liarcat.${id}`)}
+                  sub={sample(id)}
+                  selected={pick === id}
+                  onSelect={() => setPick(id)}
+                />
+              ))}
+              <ChoiceCard
+                title={t("liar.setup.any")}
+                sub={t("liar.setup.anySub")}
+                selected={pick === "any"}
+                onSelect={() => setPick("any")}
+              />
+            </ChoiceGroup>
+            <SetupRow
+              label={t("liar.setup.liarCount")}
+              hint={fmt(t("liar.setup.liarMax"), { n: pub.playerCount, max })}
+            >
+              <Stepper
+                label={t("liar.setup.liarCount")}
+                value={count}
+                min={1}
+                max={max}
+                onChange={setLiarCount}
+                decreaseLabel={t("stepper.decrease")}
+                increaseLabel={t("stepper.increase")}
+              />
+            </SetupRow>
+          </SetupStage>
+        </GameFrame>
+        {endConfirm}
+      </>
     );
   }
 
-  return (
-    <main className="scr scr--liar">
-      <Backdrop />
+  /* ---------- reveal ---------- */
+  const categoryId = me?.categoryId ?? pub.categoryId;
+  const card = me?.card ?? null;
+  const word =
+    card == null
+      ? null
+      : card.kind === "liar"
+        ? t("liar.card.liarWord")
+        : ((categoryId ? LIAR_CATEGORIES[categoryId][card.wordIndex]?.[lang] : undefined) ?? "—");
 
-      <header className="topbar">
-        <div className="readout">
-          <div>LIAR_PROTOCOL</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>LIARS: {pub.liarCount > 0 ? String(pub.liarCount).padStart(2, "0") : "--"}</div>
-        </div>
-        <div className="liar-title">{t(`game.${gameId ?? "liar"}`)}</div>
-        <div className="liar-toolbar">
-          <button className="btn btn--sm" type="button" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-            <span>?</span>
-          </button>
-          <button className="btn btn--sm" type="button" aria-label={t("settings.title")} onClick={() => setSettingsOpen(true)}>
-            <span>⚙</span>
-          </button>
-          {isHost && pub.phase !== "setup" ? (
-            <button
-              className="btn btn--sm btn--danger"
-              type="button"
-              onClick={() => setEndOpen(true)}
-            >
-              <span>⏻ {t("liar.endGame")}</span>
-            </button>
-          ) : null}
-        </div>
-      </header>
-
-      <section className="liar-stage">
-        {pub.phase === "setup" ? (
-          <LiarSetup
-            isHost={isHost}
-            maxLiars={pub.maxLiars}
-            title={t(gameId === "fool-liar" ? "foolliar.setup.title" : "liar.setup.title")}
-            onConfigure={(payload: LiarConfigurePayload) => sendAction(actions.configure, payload)}
-          />
-        ) : (
-          <RevealView pub={pub} me={me} />
-        )}
-      </section>
-
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <RulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        title={t("liar.rules.title")}
-        paragraphs={[t("liar.rules.p1"), t("liar.rules.p2"), t("liar.rules.p3"), t("liar.rules.p4")]}
-      />
-      <ConfirmModal
-        open={endOpen}
-        onClose={() => setEndOpen(false)}
-        onConfirm={() => sendAction(actions.endGame)}
-        title={t("endgame.title")}
-        body={t("endgame.body")}
-        confirmLabel={t("endgame.confirm")}
-        cancelLabel={t("endgame.cancel")}
-      />
-    </main>
+  // Speaking order = seat order, counted from 1. The frame's one-column rail
+  // already prints "n번째" under each name, so the number is added only elsewhere.
+  const ordered = Object.values(roomState.players).sort((a, b) => a.seatIndex - b.seatIndex);
+  const railRows = playerVariantFor(band, ordered.length, false) === "rail" && band !== "landscape";
+  const seats = seatsFromRoom(roomState, currentPlayerId, (p) =>
+    railRows ? null : { nickname: `${ordered.findIndex((o) => o.id === p.id) + 1} ${p.nickname}` },
   );
-};
-
-const RevealView = ({ pub, me }: { pub: LiarPublicState; me: LiarPrivateState | null }) => {
-  const t = useT();
-  const categoryId = (me?.categoryId ?? pub.categoryId);
 
   return (
-    <div className="liar-reveal">
-      <div className="liar-reveal__head">
-        <span className="panel-label">{t("liar.reveal.category")}</span>
-        <span className="liar-category">{categoryId ? t(`liarcat.${categoryId}`) : "—"}</span>
-      </div>
-
-      <LiarCard card={me?.card ?? null} categoryId={categoryId} />
-
-      <p className="liar-hint">{t("liar.reveal.hint")}</p>
-    </div>
+    <>
+      <GameFrame
+        {...frame}
+        status={{ title: t("liar.status") }}
+        players={{ seats }}
+        menu={menu}
+        privateZone={
+          word != null ? <SecretCard value={word} resetKey={`${categoryId}`} /> : <NoCard>{t("liar.watch")}</NoCard>
+        }
+        dock={null}
+      >
+        <div className="li-stage">
+          <span className="li-stage__label">{t("liar.reveal.category")}</span>
+          <b className="li-stage__cat">{categoryId ? t(`liarcat.${categoryId}`) : "—"}</b>
+          <Chip icon="users" className="li-stage__count">
+            {fmt(t("liar.count"), { n: pub.liarCount })}
+          </Chip>
+          <span className="li-stage__order">{t("liar.order")}</span>
+        </div>
+      </GameFrame>
+      {endConfirm}
+    </>
   );
 };
-
-// re-exported so the lobby category preview (if ever needed) can reuse the order
-export const LIAR_CATEGORY_ORDER: LiarCategoryId[] = LIAR_CATEGORY_IDS;

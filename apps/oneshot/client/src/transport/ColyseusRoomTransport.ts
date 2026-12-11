@@ -7,10 +7,19 @@ import type {
   RoomTransport,
   ServerEvent,
 } from "@oneshot/shared";
-import { MESSAGE_CHANNEL, readRoomCodeFromReconnectToken } from "@oneshot/shared";
+import { CLOSE_CODES, MESSAGE_CHANNEL, readRoomCodeFromReconnectToken } from "@oneshot/shared";
 import { clientConfig } from "../config/env";
 
 type EventHandler = (event: ServerEvent) => void;
+
+/** The server refused the join / reconnect and closed the socket. It already
+    said why with an error event, so callers only need to stop waiting. */
+export class JoinRefusedError extends Error {
+  constructor() {
+    super("join refused");
+    this.name = "JoinRefusedError";
+  }
+}
 
 const KICK_CLOSE_CODE = 4006;
 const ROOM_CLOSE_CODE = 4007;
@@ -20,7 +29,19 @@ export class ColyseusRoomTransport implements RoomTransport {
   private room: Room | null = null;
   private readonly handlers = new Set<EventHandler>();
   private readonly joinResolvers = new Set<(result: JoinResult) => void>();
+  private readonly joinRejecters = new Set<(error: Error) => void>();
   private lastJoinResult: JoinResult | null = null;
+  private readonly dropHandlers = new Set<() => void>();
+
+  /** The socket closed without us asking and without a kick / room close.
+      While someone listens, that is reported here instead of as an error
+      event, so the store can try to get the seat back. */
+  onDrop(handler: () => void): () => void {
+    this.dropHandlers.add(handler);
+    return () => {
+      this.dropHandlers.delete(handler);
+    };
+  }
 
   async createRoom(input: { nickname: string; avatarKey?: string; themeId?: string }): Promise<JoinResult> {
     const response = await fetch(`${clientConfig.apiUrl}/api/rooms`, { method: "POST" });
@@ -39,13 +60,19 @@ export class ColyseusRoomTransport implements RoomTransport {
     nickname: string;
     avatarKey?: string;
     themeId?: string;
+    /** Take over the disconnected seat with this nickname (JOIN.resume). */
+    resume?: boolean;
   }): Promise<JoinResult> {
-    const room = await this.client.join("party", {
-      roomCode: input.roomCode.toUpperCase(),
-      nickname: input.nickname,
-      avatarKey: input.avatarKey,
-      themeId: input.themeId,
-    });
+    const room = await this.joinOrExplain(
+      {
+        roomCode: input.roomCode.toUpperCase(),
+        nickname: input.nickname,
+        avatarKey: input.avatarKey,
+        themeId: input.themeId,
+        ...(input.resume ? { resume: true } : {}),
+      },
+      input.resume ? "RESUME_UNAVAILABLE" : "INVALID_NICKNAME",
+    );
     return this.bindAndWaitForJoin(room);
   }
 
@@ -54,6 +81,7 @@ export class ColyseusRoomTransport implements RoomTransport {
     nickname?: string;
     avatarKey?: string;
     themeId?: string;
+    resume?: boolean;
   }): Promise<JoinResult> {
     return this.joinByCode({ ...input, nickname: input.nickname ?? "Guest" });
   }
@@ -63,11 +91,32 @@ export class ColyseusRoomTransport implements RoomTransport {
     if (!roomCode) {
       throw new Error("Reconnect token is invalid");
     }
-    const room = await this.client.join("party", {
-      roomCode,
-      reconnectToken: input.reconnectToken,
-    });
+    const room = await this.joinOrExplain({ roomCode, reconnectToken: input.reconnectToken }, "RECONNECT_FAILED");
     return this.bindAndWaitForJoin(room);
+  }
+
+  /* A join the room refuses in onJoin is closed before the handshake ends, so
+     the server's error event never reaches us — only the close code does
+     (colyseus rejects the join with it). Turn that code back into the error
+     event the store expects; `refusedAs` is what a plain refusal (4000) means
+     for this kind of join. */
+  private async joinOrExplain(options: Record<string, unknown>, refusedAs: ErrorCode): Promise<Room> {
+    try {
+      return await this.client.join("party", options);
+    } catch (error) {
+      const closeCode = (error as { code?: unknown } | null)?.code;
+      const code: ErrorCode | null =
+        closeCode === CLOSE_CODES.takenOver
+          ? "SEAT_TAKEN_OVER"
+          : closeCode === CLOSE_CODES.joinRejected
+            ? refusedAs
+            : null;
+      if (!code) throw error;
+      for (const handler of this.handlers) {
+        handler({ type: "error", code, message: "", retryable: false });
+      }
+      throw new JoinRefusedError();
+    }
   }
 
   send(message: ClientToServerMessage): void {
@@ -100,6 +149,7 @@ export class ColyseusRoomTransport implements RoomTransport {
           resolve(event.result);
         }
         this.joinResolvers.clear();
+        this.joinRejecters.clear();
       }
       for (const handler of this.handlers) {
         handler(event);
@@ -108,7 +158,26 @@ export class ColyseusRoomTransport implements RoomTransport {
     room.onLeave((code: number) => {
       // 1000 = normal close (our own consented leave); we unsubscribe before
       // leaving, so only involuntary leaves (kick / server drop) reach here.
+      // closed before the join was confirmed: whoever awaits it must not hang
+      if (!this.lastJoinResult && this.joinRejecters.size > 0) {
+        for (const reject of this.joinRejecters) reject(new JoinRefusedError());
+        this.joinRejecters.clear();
+        this.joinResolvers.clear();
+        return;
+      }
       if (code === 1000) return;
+      // The server closed this socket on purpose and already said why with an
+      // event (room:left after our own room:leave; room:takenOver + a
+      // SEAT_TAKEN_OVER error when the seat was resumed on another device).
+      // Neither is a drop: do not try to win the seat back.
+      if (code === CLOSE_CODES.left || code === CLOSE_CODES.takenOver) return;
+      // A refused join (bad nickname, dead token, no resume seat) was also
+      // explained by an error event; there is no seat to win back.
+      if (code === CLOSE_CODES.joinRejected) return;
+      if (code !== KICK_CLOSE_CODE && code !== ROOM_CLOSE_CODE && this.dropHandlers.size > 0) {
+        for (const handler of this.dropHandlers) handler();
+        return;
+      }
       const event = leaveEventForCode(code);
       for (const handler of this.handlers) {
         handler(event);
@@ -117,12 +186,13 @@ export class ColyseusRoomTransport implements RoomTransport {
 
     room.send(MESSAGE_CHANNEL.hello);
 
-    return new Promise<JoinResult>((resolve) => {
+    return new Promise<JoinResult>((resolve, reject) => {
       if (this.lastJoinResult) {
         resolve(this.lastJoinResult);
         return;
       }
       this.joinResolvers.add(resolve);
+      this.joinRejecters.add(reject);
     });
   }
 }

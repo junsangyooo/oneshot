@@ -79,12 +79,17 @@ const useFitEffect = (el: HTMLElement | null, fit: (target: HTMLElement) => void
       ro.disconnect();
       if (scheduled) cancelAnimationFrame(scheduled);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 };
 
+/** Which drawing a tile of this width gets: regular (44) · small (26, the
+    "board" size: hairline border, no shadow) · dense (16: tightest gap). The
+    container carries it as data-tile so CSS never has to guess from a zoom. */
+const tileSize = (width: number): "regular" | "small" | "dense" =>
+  width <= 20 ? "dense" : width <= 30 ? "small" : "regular";
+
 /**
- * Size the hand so every tile fits in exactly two rows without scrolling.
+ * Size the hand so every tile fits in at most two rows without scrolling.
  * Shrinks only as far as it has to: a small hand keeps full-size tiles, and a
  * hand that has grown from drawing gets progressively narrower ones.
  */
@@ -93,34 +98,70 @@ export const useFitHand = (el: HTMLElement | null, tileCount: number, gap = 4): 
     el,
     (el) => {
       // The base (unshrunken) size comes from the responsive CSS var, so the
-      // breakpoints stay the single source of truth for "full size".
-      const base = parseFloat(getComputedStyle(el).getPropertyValue("--rk-hand-w")) || 46;
+      // size bands stay the single source of truth for "full size".
+      const base = parseFloat(getComputedStyle(el).getPropertyValue("--rk-hand-w")) || 44;
       if (tileCount === 0) {
         el.style.removeProperty("--rk-hand-fit");
+        el.dataset.tile = "regular";
         return;
       }
+      const set = (width: number) => {
+        el.style.setProperty("--rk-hand-fit", `${width}px`);
+        el.dataset.tile = tileSize(width);
+      };
       const perRow = Math.ceil(tileCount / 2);
       const available = innerWidth(el) - gap * (perRow - 1);
       // Start from the arithmetic guess, then CORRECT IT AGAINST THE REAL BOX.
       // Borders, sub-pixel rounding and font metrics all nudge the true tile
       // width, and a guess that is one pixel too wide spills a third row.
       let width = Math.max(MIN_HAND_W, Math.min(base, Math.floor(available / perRow)));
-      el.style.setProperty("--rk-hand-fit", `${width}px`);
+      set(width);
       for (let guard = 0; guard < 64 && width > MIN_HAND_W && (rowCount(el) > 2 || overflows(el)); guard += 1) {
         width -= 1;
-        el.style.setProperty("--rk-hand-fit", `${width}px`);
+        set(width);
       }
     },
     [el, tileCount, gap],
   );
 };
 
-/** Shrink the board's tiles until the whole table fits with no scrolling. */
+// A board tile narrower than this is a smear, not a number (same floor as the
+// hand). Below it the board scrolls instead — after the rail has folded first.
+const MIN_BOARD_W = 14;
+
+/**
+ * Shrink the board's tiles until the whole table fits with no scrolling.
+ * Order of retreat: zoom down to the readable floor → fold the player rail to
+ * "me · turn · +n" (the board gets its width) and zoom again → only then scroll.
+ * The fold lives in a data attribute on the stage, not in React state: it has
+ * to flip synchronously inside the measuring loop.
+ */
 export const useFitBoard = (el: HTMLElement | null, signature: string): void => {
   useFitEffect(
     el,
     (el) => {
-      const fitted = fitByVar(el, "--rk-zoom", 1, 0.36, 0.04);
+      const base = parseFloat(getComputedStyle(el).getPropertyValue("--rk-board-w")) || 44;
+      const min = Math.min(1, Math.max(0.3, MIN_BOARD_W / base));
+      const run = (): boolean => {
+        let zoom = 1;
+        const set = () => {
+          el.style.setProperty("--rk-zoom", String(zoom));
+          el.dataset.tile = tileSize(base * zoom);
+        };
+        set();
+        for (let guard = 0; guard < 48 && zoom > min && overflows(el); guard += 1) {
+          zoom = Math.max(min, Number((zoom - 0.04).toFixed(3)));
+          set();
+        }
+        return !overflows(el);
+      };
+      const stage = el.closest<HTMLElement>(".rk-stage");
+      if (stage) delete stage.dataset.rail;
+      let fitted = run();
+      if (!fitted && stage?.querySelector(".rk-rail")) {
+        stage.dataset.rail = "compact";
+        fitted = run();
+      }
       el.classList.toggle("is-scroll", !fitted);
     },
     [el, signature],

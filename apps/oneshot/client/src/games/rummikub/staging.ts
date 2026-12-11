@@ -52,7 +52,7 @@ export const normalizeMeld = (tiles: Tile[]): Tile[] => {
     return [...tiles].sort((a, b) => value(a) - value(b));
   }
   const colorIdx = (t: Tile): number =>
-    t.kind === "num" ? RUMMIKUB_COLORS.indexOf(t.color as TileColor) : RUMMIKUB_COLORS.length;
+    t.kind === "num" ? RUMMIKUB_COLORS.indexOf(t.color) : RUMMIKUB_COLORS.length;
   return [...tiles].sort((a, b) => colorIdx(a) - colorIdx(b));
 };
 

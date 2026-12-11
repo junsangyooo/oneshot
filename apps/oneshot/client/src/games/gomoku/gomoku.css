@@ -1,0 +1,81 @@
+/* =========================================================
+   Gomoku stage. Tokens only; board and stone colours switch
+   with the theme through the --go-* variables.
+   ========================================================= */
+/* on the root: pieces also appear in the lobby setup sheet and the result cards */
+:root {
+  --go-board: var(--status-warning-subtle);
+  --go-line: var(--border-default);
+  --go-b-fill: var(--text-primary);
+  --go-b-line: var(--text-primary);
+  --go-b-ink: var(--text-inverse);
+  --go-w-fill: var(--bg-raised);
+  --go-w-line: var(--border-default);
+  --go-w-ink: var(--text-primary);
+  --go-mark: var(--accent-default);
+}
+[data-theme="arcade"] {
+  --go-board: var(--bg-subtle);
+  --go-b-fill: var(--bg-default);
+  --go-b-line: var(--border-strong);
+  --go-b-ink: var(--text-primary);
+  --go-w-fill: var(--text-primary);
+  --go-w-line: var(--text-primary);
+  --go-w-ink: var(--text-inverse);
+  --go-mark: var(--turn-default);
+}
+.scr--gomoku.is-bad .gf-status__title { color: var(--status-error); }
+
+/* ---------- stones ---------- */
+.go-stone { display: block; width: 90%; height: 90%; pointer-events: none; }
+.go-stone--black { --go-fill: var(--go-b-fill); --go-edge: var(--go-b-line); }
+.go-stone--white { --go-fill: var(--go-w-fill); --go-edge: var(--go-w-line); }
+.go-stone__disc { fill: var(--go-fill); stroke: var(--go-edge); stroke-width: 1.3; }
+.go-stone__line { fill: var(--go-edge); }
+.go-stone__fill { fill: var(--go-fill); }
+.go-stone.is-ghost { opacity: 0.5; }
+.go-stone.is-pending { opacity: 0.75; }
+
+/* ---------- board: lines underneath, one button per intersection ---------- */
+.go-board {
+  position: relative; display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); grid-template-rows: repeat(15, minmax(0, 1fr));
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control); background: var(--go-board);
+  touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+.go-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.go-lines line { stroke: var(--go-line); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.go-lines__star { fill: var(--go-line); }
+.go-cross line { stroke: var(--highlight-default); stroke-width: 2px; }
+.go-cross.is-bad line { stroke: var(--status-error); }
+.go-pt {
+  position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; margin: 0; padding: 0;
+  border: 0; background: transparent; color: var(--text-primary); font: inherit; cursor: default; -webkit-tap-highlight-color: transparent;
+}
+.go-pt > * { grid-area: 1 / 1; }
+.go-board.is-live .go-pt:not(.has-stone) { cursor: pointer; }
+.go-pt:focus-visible { z-index: 1; outline: var(--border-width) solid var(--focus-ring); outline-offset: calc(var(--border-width) * -1); }
+.go-pt[data-stone="black"] { --go-ink: var(--go-b-ink); }
+.go-pt[data-stone="white"] { --go-ink: var(--go-w-ink); }
+.go-pt__n {
+  z-index: 1; color: var(--go-ink); font-family: var(--type-body-family); font-weight: var(--type-body-strong-style);
+  font-size: clamp(7px, 2.6cqmin, 16px); line-height: 1; pointer-events: none;
+}
+.go-pt.is-last .go-pt__n { color: var(--go-mark); }
+.go-pt__last { z-index: 1; width: 30%; height: 30%; border-radius: 50%; background: var(--go-mark); pointer-events: none; }
+.go-pt__ban { position: relative; z-index: 1; width: 56%; height: 56%; pointer-events: none; }
+.go-pt__ban::before, .go-pt__ban::after {
+  content: ""; position: absolute; top: 0; left: 50%; width: var(--border-width); height: 100%;
+  margin-left: calc(var(--border-width) / -2); background: var(--status-error); transform: rotate(45deg);
+}
+.go-pt__ban::after { transform: rotate(-45deg); }
+.go-pt.is-dim .go-stone { opacity: 0.35; }
+.go-pt.is-win::after {
+  content: ""; grid-area: 1 / 1; width: 100%; height: 100%; box-sizing: border-box;
+  border: var(--border-width-strong) solid var(--highlight-default); border-radius: 50%; pointer-events: none;
+}
+
+/* landscape phone: the confirm buttons sit beside the board, between the two bars */
+.go-stagedock.is-locked { opacity: 0.45; }
+.gf[data-band="landscape"] .go-stagedock { grid-column: 1; grid-row: 2; align-self: end; }
+.gf[data-band="landscape"] .go-stagedock .gf-dock { flex-direction: row; }
+.gf[data-band="landscape"] .go-stagedock .gf-dock > .ui-btn--primary { flex: 1 1 0; }

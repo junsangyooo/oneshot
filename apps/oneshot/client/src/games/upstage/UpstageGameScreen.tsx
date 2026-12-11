@@ -1,613 +1,698 @@
-import { useEffect, useState } from "react";
-import type {
-  PartyRoomState,
-  UpstageCard,
-  UpstagePrivateState,
-  UpstagePublicState,
-} from "@oneshot/shared";
+import { isActingHost } from "../../room/members";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { TurnSecondsOption, UpstageCard, UpstagePrivateState, UpstagePublicState } from "@oneshot/shared";
 import {
+  DEFAULT_TURN_SECONDS,
   UPSTAGE_ACTIONS,
+  UPSTAGE_DEAL_WINDOW_MS,
+  UPSTAGE_HANDS_DEFAULT,
   UPSTAGE_HANDS_MAX,
   UPSTAGE_HANDS_MIN,
-  UPSTAGE_HANDS_DEFAULT,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
-import { Backdrop, AvatarImg, SettingsModal, RulesModal, GameRail } from "../../ui/terminal";
-import type { RailSeat } from "../../ui/terminal";
+import { fmt, useLangStore, useT } from "../../i18n";
+import { Button, Chip, Icon, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
+import { ActionDock, FitBox, GameFrame, RoundResult, SetupRow, SetupStage, seatsFromRoom, useSizeBand } from "../frame";
+import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData } from "../frame";
+import type { GameScreenProps } from "../registry";
+import {
+  CardBack,
+  HandCover,
+  HandNote,
+  StageFeed,
+  TurnSecondsRow,
+  showToast,
+  useAutoNotice,
+  useBusy,
+  useFeed,
+  useHandCover,
+  useTurnWait,
+} from "./handKit";
+import {
+  buildStacks,
+  canFollow,
+  clearStack,
+  playLock,
+  pruneSelection,
+  selectionCardIds,
+  selectionTotal,
+  stackPlayable,
+  tapPlay,
+  tapTax,
+} from "./stacks";
+import type { Selection, Stack } from "./stacks";
+import { HandStacks, UpCard } from "./UpstageCards";
 
-type Props = {
-  roomState: PartyRoomState;
-  privateState: unknown;
-  currentPlayerId: string | null;
+/** "2등" / "2nd" */
+export const rankLabel = (lang: string, n: number): string => {
+  if (lang === "ko") return `${n}등`;
+  const tail = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${tail}`;
 };
 
-const fill = (s: string, vars: Record<string, string | number>): string =>
-  Object.entries(vars).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), s);
-
-const cardLabel = (card: UpstageCard): string => (card.value === "star" ? "★" : String(card.value));
-
-// One playing card. Stars are wilds, 1 is the strongest — both get a caption so
-// first-time players can read the card without opening the rules.
-const CardFace = ({
-  card,
-  selected,
-  dim,
-  onClick,
-}: {
-  card: UpstageCard;
-  selected?: boolean;
-  dim?: boolean;
-  onClick?: () => void;
-}) => {
-  const t = useT();
-  const cls = [
-    "up-card",
-    card.value === "star" ? "up-card--star" : "",
-    card.value === 1 ? "up-card--best" : "",
-    selected ? "is-selected" : "",
-    dim ? "is-dim" : "",
-    onClick ? "" : "up-card--static",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return (
-    <button
-      type="button"
-      className={cls}
-      onClick={onClick}
-      disabled={!onClick}
-      aria-label={card.value === "star" ? t("upstage.card.star") : String(card.value)}
-    >
-      <span className="up-card__v">{cardLabel(card)}</span>
-      {card.value === "star" ? <span className="up-card__k">{t("upstage.card.star")}</span> : null}
-      {card.value === 1 ? <span className="up-card__k">{t("upstage.card.best")}</span> : null}
-    </button>
-  );
+/** who hands their best cards to whom at the start of a penalty hand */
+const taxPairsOf = (order: string[]): Array<{ giver: string; receiver: string; count: number }> => {
+  const n = order.length;
+  if (n < 2) return [];
+  const pairs = [{ giver: order[n - 1]!, receiver: order[0]!, count: 2 }];
+  if (n >= 6) pairs.push({ giver: order[n - 2]!, receiver: order[1]!, count: 1 });
+  return pairs;
 };
 
-export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: Props) => {
+export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
+  const lang = useLangStore((s) => s.lang);
   const send = useRoomStore((s) => s.send);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
+  const band = useSizeBand();
 
   // setup controls (host)
   const [penalty, setPenalty] = useState(false);
   const [hands, setHands] = useState<number>(UPSTAGE_HANDS_DEFAULT);
+  const [turnSeconds, setTurnSeconds] = useState<TurnSecondsOption>(DEFAULT_TURN_SECONDS);
 
   const pub = roomState.activeGame?.publicState as UpstagePublicState | undefined;
-  const me = privateState as UpstagePrivateState | null;
-  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = myPlayer?.isHost ?? false;
-  const amSeated = currentPlayerId != null && (pub?.players.some((p) => p.playerId === currentPlayerId) ?? false);
+  const mine = privateState as UpstagePrivateState | null;
+  const isHost = isActingHost(roomState, currentPlayerId);
+  const myPub = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
+  const seated = myPub != null;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
+
+  const hand = mine?.hand ?? [];
+  const stacks = useMemo(() => buildStacks(hand), [hand]);
+  const [selection, setSelection] = useState<Selection>({});
+  /** why the last tap did nothing — shown as the status line's second line */
+  const [hint, setHint] = useState<string | null>(null);
+  const [covered, uncover] = useHandCover();
+  const [feed, pushFeed] = useFeed();
 
   const sendAction = (type: string, payload?: unknown) =>
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
 
-  // clear selection whenever the phase or turn changes
-  useEffect(() => {
-    setSelected([]);
-  }, [pub?.phase, pub?.currentTurnPlayerId, pub?.pendingTaxReceivers?.length]);
+  const follow = pub?.currentPlay ?? null;
+  const followSig = follow ? `${follow.playerId}:${follow.value}x${follow.count}` : "-";
+  const turnSig = `${pub?.phase}|${pub?.handNumber}|${pub?.currentTurnPlayerId}|${followSig}|${pub?.pendingTaxReceivers.join(",")}`;
+  const [busy, lock] = useBusy(`${turnSig}|${hand.length}`);
 
-  if (!pub) {
+  // a new turn / trick / phase starts with nothing picked
+  useEffect(() => {
+    setSelection({});
+    setHint(null);
+  }, [turnSig]);
+  useEffect(() => {
+    setSelection((sel) => pruneSelection(sel, stacks));
+  }, [stacks]);
+
+  // feed: the trick dissolved because everyone passed
+  const prevPlay = useRef<{ had: boolean; hand: number; phase: string } | null>(null);
+  useEffect(() => {
+    if (!pub) return;
+    const prev = prevPlay.current;
+    const had = pub.currentPlay != null;
+    if (prev && prev.had && !had && prev.phase === "play" && pub.phase === "play" && prev.hand === pub.handNumber) {
+      pushFeed(t("upstage.feed.allPass"));
+    }
+    prevPlay.current = { had, hand: pub.handNumber, phase: pub.phase };
+  }, [pub?.currentPlay, pub?.phase, pub?.handNumber]);
+
+  /* Nothing in the hand can beat the table: there is no decision left, and the
+     server passes for me after a beat (`autoPassAt`). No dead "내기" meanwhile. */
+  const myTurn = pub?.phase === "play" && pub.currentTurnPlayerId === currentPlayerId && hand.length > 0;
+  const autoPassing = !!myTurn && (pub?.autoPassAt != null || (follow != null && !canFollow(stacks, follow)));
+
+  // what the server just did for someone: a toast for me, one feed line for the rest
+  useAutoNotice(pub?.lastAuto, (auto) => {
+    if (auto.playerId === currentPlayerId) {
+      showToast(
+        auto.reason === "skip"
+          ? t("hand.auto.skipped")
+          : auto.reason === "noMove"
+            ? t("upstage.toast.autoPass")
+            : t(`upstage.toast.timeout.${auto.kind}`, t("hand.auto.timeout")),
+      );
+    } else if (auto.reason !== "noMove") {
+      pushFeed(
+        fmt(t(auto.reason === "skip" ? "hand.feed.skipped" : "hand.feed.timeout"), {
+          name: roomState.players[auto.playerId]?.nickname ?? "—",
+        }),
+      );
+    }
+  });
+  const turnWait = useTurnWait(roomState, currentPlayerId);
+
+  const frame = { gameId: "upstage" as const, roomState, currentPlayerId, className: "scr--upstage" };
+  if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
+
+  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+  const cardsLabel = (n: number) => fmt(t("upstage.count"), { n });
+
+  /* ---------- setup ---------- */
+  if (pub.phase === "setup") {
     return (
-      <main className="scr scr--upstage">
-        <Backdrop />
-        <div className="up-loading">{t("upstage.loading")}</div>
-      </main>
+      <GameFrame
+        {...frame}
+        subtitle={t("frame.setup.sub")}
+        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
+        dock={
+          isHost ? (
+            <ActionDock>
+              <Button
+                kind="primary"
+                size="lg"
+                className="up-start"
+                onClick={() => sendAction(UPSTAGE_ACTIONS.configure, { penalty, totalHands: hands, turnSeconds })}
+              >
+                {t("frame.setup.start")}
+              </Button>
+            </ActionDock>
+          ) : null
+        }
+      >
+        <SetupStage
+          gameId="upstage"
+          isHost={isHost}
+          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        >
+          <TurnSecondsRow value={turnSeconds} onChange={setTurnSeconds} />
+          <SetupRow label={t("upstage.setup.penalty")} hint={t("upstage.setup.penaltyDesc")}>
+            <Toggle
+              label={t("upstage.setup.penalty")}
+              checked={penalty}
+              onChange={setPenalty}
+              onLabel={t("toggle.on")}
+              offLabel={t("toggle.off")}
+            />
+          </SetupRow>
+          <SetupRow label={t("upstage.setup.hands")} hint={`${UPSTAGE_HANDS_MIN}~${UPSTAGE_HANDS_MAX}`}>
+            <Stepper
+              label={t("upstage.setup.hands")}
+              value={hands}
+              min={UPSTAGE_HANDS_MIN}
+              max={UPSTAGE_HANDS_MAX}
+              onChange={setHands}
+              decreaseLabel={t("stepper.decrease")}
+              increaseLabel={t("stepper.increase")}
+            />
+          </SetupRow>
+        </SetupStage>
+      </GameFrame>
     );
   }
 
-  const nameOf = (id: string): string =>
-    id === currentPlayerId ? t("upstage.you") : (roomState.players[id]?.nickname ?? "—");
+  /* ---------- shared facts ---------- */
+  const phase = pub.phase;
+  const order = pub.order;
+  const pubOf = (id: string) => pub.players.find((p) => p.playerId === id);
+  const isFinal = pub.handNumber >= pub.totalHands;
+  const ranking = pub.lastHandRanking ?? order;
+  const amReceiver = currentPlayerId != null && pub.pendingTaxReceivers.includes(currentPlayerId);
+  const pairs = taxPairsOf(order);
+  const myPair = pairs.find((p) => p.receiver === currentPlayerId) ?? null;
+  const owed = myPair?.count ?? (currentPlayerId === order[0] ? 2 : 1);
+  const amDeclarer = phase === "declare" && (mine?.canDeclare ?? false);
+  const autoId = pub.lastAuto?.playerId ?? null;
+  const iAmOut = phase === "play" && seated && (myPub?.handCount ?? 0) === 0;
+  const picked = selectionTotal(selection);
+  const lockReason = phase === "play" && myTurn ? playLock(selection, follow, pub.starSoloValue) : null;
 
-  const toggleCard = (id: string) =>
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  /* ---------- seats: in turn order ---------- */
+  const seatOrder = new Map(order.map((id, i) => [id, i]));
+  const seats: FrameSeat[] = seatsFromRoom(roomState, currentPlayerId, (p) => {
+    const gp = pubOf(p.id);
+    if (!gp) return { state: "out" };
+    const at = seatOrder.get(p.id) ?? 0;
+    if (phase === "draw") return { count: fmt(t("upstage.nth"), { n: at + 1 }) };
+    if (phase === "handEnd" || phase === "ended") {
+      const rank = ranking.indexOf(p.id);
+      const last = ranking.length > 2 && rank === ranking.length - 1;
+      return { note: rank < 0 ? null : last ? t("results.last") : rankLabel(lang, rank + 1) };
+    }
+    if (phase === "tax") {
+      return { count: cardsLabel(gp.handCount), state: pub.pendingTaxReceivers.includes(p.id) ? "must" : null };
+    }
+    if (phase === "play") {
+      if (gp.rank != null || gp.handCount === 0) {
+        return { state: "done", note: gp.rank != null ? rankLabel(lang, gp.rank) : null };
+      }
+      return {
+        count: cardsLabel(gp.handCount),
+        state: pub.currentTurnPlayerId === p.id ? "turn" : gp.passed ? "pass" : null,
+        // the server passed for them: "자동" instead of "패스"
+        note: gp.passed && autoId === p.id && pub.lastAuto?.kind === "pass" ? t("hand.seat.auto") : null,
+      };
+    }
+    return { count: cardsLabel(gp.handCount) };
+  }).sort((a, b) => (seatOrder.get(a.id) ?? 99) - (seatOrder.get(b.id) ?? 99));
+  // the turn window skips whoever passed this trick or is already out
+  const liveOrder = order.filter((id) => {
+    const gp = pubOf(id);
+    return id === pub.currentTurnPlayerId || (gp != null && gp.handCount > 0 && !gp.passed);
+  });
 
+  /* ---------- hand taps ---------- */
+  const reasonText = (reason: "notLower" | "notEnough" | "starAlone"): string =>
+    reason === "starAlone"
+      ? t("upstage.s.starAlone")
+      : reason === "notLower"
+        ? fmt(t("upstage.s.needLower"), { value: follow?.value ?? 0 })
+        : fmt(t("upstage.s.notEnough"), { count: follow?.count ?? 0 });
+  const onTap = (stack: Stack) => {
+    if (phase === "tax") {
+      if (!amReceiver) return;
+      setSelection((sel) => tapTax(sel, stack, owed));
+      return;
+    }
+    if (!myTurn || autoPassing) return;
+    const result = tapPlay(selection, stack, stacks, follow);
+    setSelection(result.selection);
+    setHint(result.reason ? reasonText(result.reason) : null);
+  };
+  const onClear = (stack: Stack) => {
+    setSelection((sel) => clearStack(sel, stack.key));
+    setHint(null);
+  };
+  const dimOf = (stack: Stack): boolean => {
+    if (phase !== "play" || !follow) return false;
+    if (stack.key === "star") return (selection.star ?? 0) === 0 && !(myTurn && tapPlay(selection, stack, stacks, follow).reason == null);
+    return !stackPlayable(stack, stacks, follow);
+  };
+
+  /* ---------- status ---------- */
+  const turnName = pub.currentTurnPlayerId ? nameOf(pub.currentTurnPlayerId) : "—";
+  let status: FrameStatus;
+  if (phase === "draw") {
+    status = { title: t("upstage.draw.status") };
+  } else if (phase === "declare") {
+    status = { title: t("upstage.deal"), timerUntil: pub.declareDeadline };
+  } else if (phase === "tax") {
+    const total = pairs.length;
+    const done = Math.max(0, total - pub.pendingTaxReceivers.length);
+    status = amReceiver
+      ? { title: fmt(t("upstage.tax.pick"), { n: owed, k: picked }), timerUntil: pub.turnDeadline }
+      : {
+          timerUntil: pub.turnDeadline,
+          title: fmt(t("upstage.tax.choosing"), { names: pub.pendingTaxReceivers.map(nameOf).join(" · ") }),
+          progress: `${done}/${total}`,
+        };
+  } else if (phase === "play") {
+    if (myTurn && covered) {
+      status = { title: t("upstage.s.open") };
+    } else if (autoPassing) {
+      status = { title: t("upstage.s.noPlay") };
+    } else if (myTurn && !follow) {
+      status = { title: t("upstage.s.lead"), detail: hint ?? (picked === 0 ? t("upstage.s.leadDetail") : null) };
+    } else if (myTurn && follow) {
+      status =
+        lockReason === "count"
+          ? { title: fmt(t("upstage.s.needCount"), { count: follow.count, k: picked }), detail: hint }
+          : {
+              title: fmt(t("upstage.s.follow"), { value: follow.value, count: follow.count }),
+              detail: hint ?? (lockReason === "notLower" ? fmt(t("upstage.s.needLower"), { value: follow.value }) : null),
+            };
+    } else {
+      status = {
+        title: fmt(t("upstage.s.turnOf"), { name: turnName }),
+        detail: myPub?.passed && (myPub.handCount ?? 0) > 0 ? t("upstage.s.rest") : null,
+      };
+    }
+    status = turnWait.status({ ...status, timerUntil: pub.turnDeadline });
+  } else if (phase === "handEnd") {
+    status = isFinal
+      ? { title: t("upstage.result.finalTitle"), detail: t("upstage.result.sub") }
+      : { title: fmt(t("upstage.result.title"), { n: pub.handNumber }), detail: t("upstage.result.sub") };
+  } else {
+    status = { title: t("upstage.ended") };
+  }
+
+  /* ---------- dock ---------- */
+  let dock = null;
+  if (!seated) dock = null;
+  else if (phase === "draw") {
+    dock = (
+      <ActionDock>
+        <Button kind="primary" size="lg" className="up-go" loading={busy} onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.startHand))}>
+          {t("upstage.draw.start")}
+        </Button>
+      </ActionDock>
+    );
+  } else if (phase === "tax" && amReceiver && !covered) {
+    dock = (
+      <ActionDock>
+        <Button
+          kind="primary"
+          size="lg"
+          className="up-return"
+          disabled={picked !== owed}
+          loading={busy}
+          onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.taxReturn, { cards: selectionCardIds(selection, stacks) }))}
+        >
+          {t("upstage.tax.return")}
+        </Button>
+      </ActionDock>
+    );
+  } else if (phase === "play" && myTurn && !autoPassing && !covered) {
+    dock = (
+      <ActionDock>
+        <Button size="lg" className="up-pass" disabled={!follow || busy} onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.pass))}>
+          {t("upstage.play.pass")}
+        </Button>
+        <Button
+          kind="primary"
+          size="lg"
+          className="up-play"
+          disabled={lockReason !== null}
+          loading={busy}
+          onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.play, { cards: selectionCardIds(selection, stacks) }))}
+        >
+          {picked > 0 ? fmt(t("upstage.play.playN"), { n: picked }) : t("upstage.play.play")}
+        </Button>
+      </ActionDock>
+    );
+  } else if (phase === "handEnd") {
+    dock = (
+      <ActionDock>
+        <Button kind="primary" size="lg" className="up-next" loading={busy} onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.nextHand))}>
+          {isFinal ? t("upstage.result.finish") : t("upstage.hand.next")}
+        </Button>
+      </ActionDock>
+    );
+  }
+
+  /* ---------- private zone ---------- */
+  const showHand = seated && hand.length > 0 && (phase === "declare" || phase === "tax" || phase === "play");
+  const privateZone = showHand ? (
+    covered ? (
+      <HandCover label={t("upstage.cover")} onOpen={uncover} />
+    ) : (
+      <HandStacks
+        stacks={stacks}
+        selection={selection}
+        dimOf={dimOf}
+        interactive={(phase === "tax" && amReceiver) || (!!myTurn && !autoPassing)}
+        band={band}
+        onTap={onTap}
+        onClear={onClear}
+      />
+    )
+  ) : iAmOut ? (
+    <HandNote title={fmt(t("upstage.out"), { rank: rankLabel(lang, myPub?.rank ?? 1) })} />
+  ) : undefined;
+
+  /* ---------- end vote ---------- */
   const voteOpen = pub.endVote != null;
   const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-
-  const railSeats: RailSeat[] =
-    pub.phase === "play"
-      ? pub.order.map((id) => {
-          const p = pub.players.find((x) => x.playerId === id);
-          const out = (p?.handCount ?? 0) === 0;
-          return {
-            id,
-            countLabel: out ? t("upstage.play.out") : String(p?.handCount ?? 0),
-            turn: pub.currentTurnPlayerId === id,
-            accent: pub.leadPlayerId === id ? "lead" : null,
-            badge: p?.passed ? t("upstage.play.passed") : null,
-            dim: out,
-          };
-        })
+  const menu: FrameMenuItem[] =
+    seated && phase !== "ended" && !voteOpen
+      ? [
+          {
+            id: "endVote",
+            label: t("frame.menu.endVote"),
+            icon: "flag",
+            disabled: voteCooldown > 0,
+            sub: voteCooldown > 0 ? fmt(t("frame.vote.cooldown"), { s: voteCooldown }) : undefined,
+            onSelect: () => sendAction(UPSTAGE_ACTIONS.proposeEnd),
+          },
+        ]
       : [];
 
   return (
-    <main className={`scr scr--upstage${pub.phase === "play" ? " has-rail" : ""}`}>
-      <Backdrop />
-
-      <header className="topbar">
-        <div className="readout">
-          <div>UP/STG/04X-220</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
+    <>
+    <GameFrame
+      {...frame}
+      round={{ current: Math.max(1, pub.handNumber), total: pub.totalHands, unit: "game" }}
+      spectator={!seated}
+      onSkipSeat={turnWait.onSkipSeat}
+      skippable={turnWait.skippable}
+      status={status}
+      players={{ seats, turnBased: phase === "play", order: phase === "play" ? liveOrder : order }}
+      privateZone={privateZone}
+      dock={dock}
+      menu={menu}
+      endVote={
+        voteOpen
+          ? {
+              agree: pub.endVote!.agreeCount,
+              connected: pub.endVote!.connectedCount,
+              needed: pub.endVote!.needed,
+              voted: iVoted,
+              onVote: seated ? (agree) => sendAction(UPSTAGE_ACTIONS.voteEnd, { agree }) : undefined,
+            }
+          : null
+      }
+    >
+      {phase === "draw" ? (
+        <DrawStage order={order} cards={pub.drawnCards} nameOf={nameOf} meId={currentPlayerId} />
+      ) : phase === "declare" ? (
+        <DealStage />
+      ) : phase === "tax" ? (
+        <TaxStage pairs={pairs} pending={pub.pendingTaxReceivers} nameOf={nameOf} meId={currentPlayerId} />
+      ) : phase === "play" ? (
+        <FitBox fitKey={`${follow?.cards.length ?? 0}|${band}`} className="up-table">
+          <div className="up-pile" data-count={follow?.count ?? 0} data-value={follow?.value ?? ""}>
+            <StageFeed feed={feed} icon={<Icon name="replay" />} />
+            {follow ? (
+              <div className="up-pile__cards">
+                {follow.cards.map((card) => (
+                  <UpCard key={card.id} value={card.value} />
+                ))}
+              </div>
+            ) : (
+              <div className="up-pile__empty">{t("upstage.pile.empty")}</div>
+            )}
+            <p className="up-pile__hint">{t("gamehint.upstage")}</p>
           </div>
-          <div>DECK: 1–{pub.maxRank} · ★×2</div>
-        </div>
-        <div className="up-round">
-          <span className="lbl">{t("upstage.round")}</span>
-          <span className="val">
-            {String(pub.handNumber).padStart(2, "0")}/{String(pub.totalHands).padStart(2, "0")}
+        </FitBox>
+      ) : phase === "handEnd" ? (
+        <HandResult pub={pub} ranking={ranking} isFinal={isFinal} roomState={roomState} meId={currentPlayerId} />
+      ) : null}
+    </GameFrame>
+      {phase === "declare" && pub.declareDeadline ? (
+        <DealSheet
+          until={pub.declareDeadline}
+          kind={amDeclarer ? (mine?.declareKind ?? "revolt") : null}
+          busy={busy}
+          onAnswer={(revolt) => (lock(), sendAction(UPSTAGE_ACTIONS.declare, { revolt }))}
+        />
+      ) : null}
+    </>
+  );
+};
+
+/* ---------- stages ---------- */
+
+/** First hand: everyone's flipped card, lowest first. */
+const DrawStage = ({
+  order,
+  cards,
+  nameOf,
+  meId,
+}: {
+  order: string[];
+  cards: Record<string, UpstageCard> | null;
+  nameOf: (id: string) => string;
+  meId: string | null;
+}) => {
+  const t = useT();
+  return (
+    <FitBox fitKey={order.length} className="up-table">
+      <div className="up-draw">
+        <p className="up-draw__title">{t("upstage.draw.title")}</p>
+        <ol className="up-draw__grid">
+          {order.map((id, i) => {
+            const card = cards?.[id];
+            return (
+              <li className={`up-draw__cell${id === meId ? " is-me" : ""}`} key={id} data-player={id}>
+                <span className="up-draw__nth">{fmt(t("upstage.nth"), { n: i + 1 })}</span>
+                {card ? <UpCard value={card.value} size="hand" /> : <CardBack className="up-card up-card--hand" />}
+                <span className="up-draw__name">{nameOf(id)}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </FitBox>
+  );
+};
+
+const DealStage = () => {
+  const t = useT();
+  return (
+    <div className="up-deal">
+      <div className="up-deal__deck">
+        <CardBack className="up-card up-card--hand" />
+        <CardBack className="up-card up-card--hand" />
+        <CardBack className="up-card up-card--hand" />
+        <CardBack className="up-card up-card--hand" />
+      </div>
+      <p className="up-deal__label">{t("upstage.deal")}</p>
+    </div>
+  );
+};
+
+/* "카드 나누는 중": the same bottom sheet on every screen for the whole window,
+   so nobody can tell across the table who holds both stars. Only the holder's
+   sheet carries the two buttons; when the window ends the hand just goes on. */
+const DealSheet = ({
+  until,
+  kind,
+  busy,
+  onAnswer,
+}: {
+  until: number;
+  kind: "revolt" | "grandRevolt" | null;
+  busy: boolean;
+  onAnswer: (revolt: boolean) => void;
+}) => {
+  const t = useT();
+  const seconds = useCountdown(until);
+  const [left] = useState(() => Math.max(0, until - Date.now()));
+  return (
+    <div className="up-dealscrim">
+      <div className="up-dealsheet" role="dialog" aria-label={t("upstage.deal")} data-holder={kind ? "1" : "0"}>
+        <p className="up-dealsheet__title">{kind ? t("upstage.declare.title") : t("upstage.deal")}</p>
+        {kind === "grandRevolt" ? <p className="ui-text">{t("upstage.declare.lastSub")}</p> : null}
+        <div className="up-dealsheet__time">
+          <Icon name="clock" />
+          <span className="up-dealsheet__bar">
+            <span
+              style={{
+                animationDuration: `${left}ms`,
+                width: `${Math.min(100, (left / UPSTAGE_DEAL_WINDOW_MS) * 100)}%`,
+              }}
+            />
           </span>
+          <b>0:{String(seconds).padStart(2, "0")}</b>
         </div>
-        <div className="up-toolbar">
-          <button className="btn btn--sm" type="button" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-            <span>?</span>
-          </button>
-          <button className="btn btn--sm" type="button" aria-label={t("settings.title")} onClick={() => setSettingsOpen(true)}>
-            <span>⚙</span>
-          </button>
-          {amSeated && pub.phase !== "setup" && pub.phase !== "ended" && !voteOpen ? (
-            <button
-              className="btn btn--sm btn--danger"
-              type="button"
-              disabled={voteCooldown > 0}
-              onClick={() => sendAction(UPSTAGE_ACTIONS.proposeEnd)}
+        {kind ? (
+          <div className="up-dealsheet__actions">
+            <Button kind="primary" size="lg" block className="up-declare__yes" loading={busy} onClick={() => onAnswer(true)}>
+              {kind === "grandRevolt" ? t("upstage.declare.great") : t("upstage.declare.revolt")}
+            </Button>
+            <Button size="lg" block className="up-declare__no" disabled={busy} onClick={() => onAnswer(false)}>
+              {t("upstage.declare.skip")}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
+/** Penalty exchange: who gave to whom, and who still owes the return. */
+const TaxStage = ({
+  pairs,
+  pending,
+  nameOf,
+  meId,
+}: {
+  pairs: Array<{ giver: string; receiver: string; count: number }>;
+  pending: string[];
+  nameOf: (id: string) => string;
+  meId: string | null;
+}) => {
+  const t = useT();
+  return (
+    <FitBox fitKey={pairs.length} className="up-table">
+      <div className="up-tax">
+        {pairs.map((pair) => {
+          const waiting = pending.includes(pair.receiver);
+          return (
+            <div
+              className={`up-tax__pair${pair.receiver === meId || pair.giver === meId ? " is-me" : ""}`}
+              key={pair.receiver}
+              data-receiver={pair.receiver}
             >
-              <span>
-                ⏻ {voteCooldown > 0 ? fill(t("vote.cooldown"), { s: voteCooldown }) : t("upstage.proposeEnd")}
-              </span>
-            </button>
-          ) : null}
-          {/* early-end vote — a small chip in the toolbar (where the propose button
-              was), deliberately NOT a modal so an open vote never blocks the table */}
-          {voteOpen ? (
-            <div className="up-vote" role="status">
-              <span className="up-vote__title">{t("upstage.vote.title")}</span>
-              <span className="up-vote__tally">
-                {fill(t("upstage.vote.tally"), {
-                  // mirror the server's quorum: only CONNECTED seats count
-                  agree: Object.entries(pub.endVote!.votes).filter(
-                    ([id, v]) => v && roomState.players[id]?.connectionStatus === "online",
-                  ).length,
-                  total: pub.players.filter((p) => roomState.players[p.playerId]?.connectionStatus === "online")
-                    .length,
-                })}
-              </span>
-              {iVoted || !amSeated ? (
-                <span className="up-vote__waiting">{t("upstage.vote.waiting")}</span>
-              ) : (
-                <span className="up-vote__row">
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--primary"
-                    onClick={() => sendAction(UPSTAGE_ACTIONS.voteEnd, { agree: true })}
-                  >
-                    <span>{t("upstage.vote.agree")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => sendAction(UPSTAGE_ACTIONS.voteEnd, { agree: false })}
-                  >
-                    <span>{t("upstage.vote.reject")}</span>
-                  </button>
-                </span>
+              <p className="up-tax__line">
+                {pair.receiver === meId
+                  ? fmt(t("upstage.tax.from"), { name: nameOf(pair.giver), n: pair.count })
+                  : fmt(t("upstage.tax.pair"), { from: nameOf(pair.giver), to: nameOf(pair.receiver), n: pair.count })}
+              </p>
+              <div className="up-tax__cards">
+                {Array.from({ length: pair.count }, (_, i) => (
+                  <CardBack key={i} className="up-card up-card--hand" />
+                ))}
+              </div>
+              {waiting ? null : (
+                <Chip icon="check" className="up-tax__state">
+                  {t("upstage.tax.done")}
+                </Chip>
               )}
             </div>
-          ) : null}
-        </div>
-      </header>
-
-      {pub.phase === "play" ? <GameRail seats={railSeats} players={roomState.players} nameOf={nameOf} /> : null}
-
-      <section className="up-stage">
-        {pub.phase === "setup" ? (
-          <div className="up-panel up-setup">
-            <h2 className="up-h">{t("upstage.setup.title")}</h2>
-            {isHost ? (
-              <>
-                <div className="up-field">
-                  <span className="up-field__label">{t("upstage.setup.penalty")}</span>
-                  <div className="up-seg">
-                    <button
-                      type="button"
-                      className={`up-seg__btn${!penalty ? " is-on" : ""}`}
-                      onClick={() => setPenalty(false)}
-                    >
-                      {t("upstage.setup.penaltyOff")}
-                    </button>
-                    <button
-                      type="button"
-                      className={`up-seg__btn${penalty ? " is-on" : ""}`}
-                      onClick={() => setPenalty(true)}
-                    >
-                      {t("upstage.setup.penaltyOn")}
-                    </button>
-                  </div>
-                </div>
-                <p className="up-hint">{t("upstage.setup.penaltyDesc")}</p>
-                <div className="up-field">
-                  <span className="up-field__label">{t("upstage.setup.hands")}</span>
-                  <div className="up-stepper">
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      onClick={() => setHands((h) => Math.max(UPSTAGE_HANDS_MIN, h - 1))}
-                    >
-                      −
-                    </button>
-                    <span className="up-stepper__v">{hands}</span>
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      onClick={() => setHands((h) => Math.min(UPSTAGE_HANDS_MAX, h + 1))}
-                    >
-                      ＋
-                    </button>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn--primary up-cta"
-                  onClick={() => sendAction(UPSTAGE_ACTIONS.configure, { penalty, totalHands: hands })}
-                >
-                  {t("upstage.setup.start")}
-                </button>
-              </>
-            ) : (
-              <p className="up-wait">{t("upstage.setup.waitingHost")}</p>
-            )}
-          </div>
-        ) : pub.phase === "draw" ? (
-          <div className="up-panel up-draw">
-            <h2 className="up-h">{t("upstage.draw.title")}</h2>
-            <div className="up-draw__grid">
-              {pub.order.map((id, index) => {
-                const card = pub.drawnCards?.[id];
-                return (
-                  <div className="up-draw__cell" key={id}>
-                    <span className="up-draw__rank">{index + 1}</span>
-                    <AvatarImg avatarKey={roomState.players[id]?.avatarKey} themeId={roomState.players[id]?.themeId} />
-                    <span className="up-draw__name">{nameOf(id)}</span>
-                    {card ? <CardFace card={card} /> : null}
-                  </div>
-                );
-              })}
-            </div>
-            {amSeated ? (
-              <button type="button" className="btn btn--primary up-cta" onClick={() => sendAction(UPSTAGE_ACTIONS.startHand)}>
-                {t("upstage.draw.start")}
-              </button>
-            ) : null}
-          </div>
-        ) : pub.phase === "declare" ? (
-          <div className="up-panel up-declare">
-            {pub.declarePlayerId === currentPlayerId ? (
-              <>
-                <h2 className="up-h">{t("upstage.declare.title")}</h2>
-                <p className="up-hint">{t("upstage.declare.hint")}</p>
-                <div className="up-declare__actions">
-                  <button type="button" className="btn btn--primary" onClick={() => sendAction(UPSTAGE_ACTIONS.declare, { revolt: true })}>
-                    {pub.declarePlayerId === pub.order[pub.order.length - 1]
-                      ? t("upstage.declare.greatRevolt")
-                      : t("upstage.declare.revolt")}
-                  </button>
-                  <button type="button" className="btn" onClick={() => sendAction(UPSTAGE_ACTIONS.declare, { revolt: false })}>
-                    {t("upstage.declare.skip")}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <p className="up-wait">{t("upstage.declare.waiting")}</p>
-            )}
-          </div>
-        ) : pub.phase === "tax" ? (
-          <TaxView
-            pub={pub}
-            me={me}
-            currentPlayerId={currentPlayerId}
-            selected={selected}
-            toggleCard={toggleCard}
-            onReturn={(cards) => sendAction(UPSTAGE_ACTIONS.taxReturn, { cards })}
-            nameOf={nameOf}
-            t={t}
-          />
-        ) : pub.phase === "play" ? (
-          <PlayView
-            pub={pub}
-            me={me}
-            currentPlayerId={currentPlayerId}
-            selected={selected}
-            toggleCard={toggleCard}
-            onPlay={(cards) => sendAction(UPSTAGE_ACTIONS.play, { cards })}
-            onPass={() => sendAction(UPSTAGE_ACTIONS.pass)}
-            nameOf={nameOf}
-            t={t}
-          />
-        ) : pub.phase === "handEnd" ? (
-          <HandEndView pub={pub} canAdvance={amSeated} onNext={() => sendAction(UPSTAGE_ACTIONS.nextHand)} nameOf={nameOf} t={t} />
-        ) : (
-          <div className="up-panel">
-            <p className="up-wait">{t("upstage.ended")}</p>
-          </div>
-        )}
-      </section>
-
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <RulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        title={t("upstage.rules.title")}
-        paragraphs={[
-          t("upstage.rules.p1"),
-          t("upstage.rules.p2"),
-          t("upstage.rules.p3"),
-          t("upstage.rules.p4"),
-          t("upstage.rules.p5"),
-          t("upstage.rules.p6"),
-        ]}
-      />
-    </main>
-  );
-};
-
-// ---------------------------------------------------------------- tax view
-type TFn = (key: string) => string;
-
-const TaxView = ({
-  pub,
-  me,
-  currentPlayerId,
-  selected,
-  toggleCard,
-  onReturn,
-  nameOf,
-  t,
-}: {
-  pub: UpstagePublicState;
-  me: UpstagePrivateState | null;
-  currentPlayerId: string | null;
-  selected: string[];
-  toggleCard: (id: string) => void;
-  onReturn: (cards: string[]) => void;
-  nameOf: (id: string) => string;
-  t: TFn;
-}) => {
-  const amReceiver = currentPlayerId != null && pub.pendingTaxReceivers.includes(currentPlayerId);
-  const owed = currentPlayerId === pub.order[0] ? 2 : 1;
-  if (!amReceiver) {
-    return (
-      <div className="up-panel up-tax">
-        <h2 className="up-h">{t("upstage.tax.title")}</h2>
-        <p className="up-wait">{t("upstage.tax.waiting")}</p>
-        <div className="up-tax__pending">
-          {pub.pendingTaxReceivers.map((id) => (
-            <span className="up-chip" key={id}>
-              {nameOf(id)}
-            </span>
-          ))}
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="up-panel up-tax">
-      <h2 className="up-h">{t("upstage.tax.youReceive")}</h2>
-      <div className="up-hand up-hand--wrap">
-        {(me?.hand ?? []).map((card) => {
-          const can = selected.includes(card.id) || selected.length < owed;
-          return (
-            <CardFace
-              key={card.id}
-              card={card}
-              selected={selected.includes(card.id)}
-              dim={!can}
-              onClick={can ? () => toggleCard(card.id) : undefined}
-            />
           );
         })}
       </div>
-      <button
-        type="button"
-        className="btn btn--primary up-cta"
-        disabled={selected.length !== owed}
-        onClick={() => onReturn(selected)}
-      >
-        {t("upstage.tax.return")} · {fill(t("upstage.tax.pickN"), { n: owed })}
-      </button>
-    </div>
+    </FitBox>
   );
 };
 
-// ---------------------------------------------------------------- play view
-const PlayView = ({
+/** Hand result: this hand's finishing order with the running total, and who
+    exchanges with whom next hand. The last hand ranks by the total instead. */
+const HandResult = ({
   pub,
-  me,
-  currentPlayerId,
-  selected,
-  toggleCard,
-  onPlay,
-  onPass,
-  nameOf,
-  t,
+  ranking,
+  isFinal,
+  roomState,
+  meId,
 }: {
   pub: UpstagePublicState;
-  me: UpstagePrivateState | null;
-  currentPlayerId: string | null;
-  selected: string[];
-  toggleCard: (id: string) => void;
-  onPlay: (cards: string[]) => void;
-  onPass: () => void;
-  nameOf: (id: string) => string;
-  t: TFn;
+  ranking: string[];
+  isFinal: boolean;
+  roomState: GameScreenProps["roomState"];
+  meId: string | null;
 }) => {
-  const myTurn = pub.currentTurnPlayerId === currentPlayerId;
-  const turnName = pub.currentTurnPlayerId ? nameOf(pub.currentTurnPlayerId) : "—";
-  const hand = me?.hand ?? [];
-  const follow = pub.currentPlay;
-
-  // --- client-side legality mirror (UI gating only; the server re-validates) ---
-  const stars = hand.filter((c) => c.value === "star").length;
-  const countOf = (v: number): number => hand.filter((c) => c.value === v).length;
-  // Can value v (plus stars as padding) form a beating set of exactly `count`?
-  const valueBeats = (v: number): boolean =>
-    follow != null && v < follow.value && countOf(v) + stars >= follow.count;
-  const canBeat = follow == null || hand.some((c) => c.value !== "star" && valueBeats(c.value));
-
-  // Would this card ever participate in a legal play right now?
-  const usable = (card: UpstageCard): boolean => {
-    if (!follow) return true; // leading: anything goes
-    if (card.value === "star") {
-      // a star can only pad a number set (a lone/all-star set never beats)
-      return follow.count >= 2 && hand.some((c) => c.value !== "star" && valueBeats(c.value));
-    }
-    return valueBeats(card.value);
-  };
-
-  // Selection compatibility: sets are one number value + stars.
-  const selCards = selected.map((id) => hand.find((c) => c.id === id)).filter((c): c is UpstageCard => c != null);
-  const selValue = selCards.find((c) => c.value !== "star")?.value as number | undefined;
-  const togglable = (card: UpstageCard): boolean => {
-    if (!myTurn || !usable(card)) return false;
-    if (selected.includes(card.id) || selCards.length === 0) return true;
-    if (card.value === "star") return true;
-    return selValue == null || card.value === selValue;
-  };
-
-  // Is the current selection a set the server would accept?
-  const effValue = selValue ?? pub.starSoloValue;
-  const selectionLegal =
-    selCards.length > 0 &&
-    selCards.every((c) => c.value === "star" || c.value === selValue) &&
-    (follow == null || (selCards.length === follow.count && effValue < follow.value));
-
-  // Nothing can beat the pile → no decision left; pass automatically after a
-  // visible beat instead of presenting a dead Play/Pass choice.
-  const autoPassing = myTurn && follow != null && !canBeat && hand.length > 0;
-  useEffect(() => {
-    if (!autoPassing) return;
-    const timer = setTimeout(() => onPass(), 1300);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPassing]);
-
+  const t = useT();
+  const lang = useLangStore((s) => s.lang);
+  const scoreOf = (id: string) => pub.players.find((p) => p.playerId === id)?.cumulativeScore ?? 0;
+  const base = (id: string) => ({
+    id,
+    nickname: roomState.players[id]?.nickname ?? "—",
+    avatarKey: roomState.players[id]?.avatarKey,
+    me: id === meId,
+    offline: roomState.players[id] ? roomState.players[id].connectionStatus !== "online" : false,
+  });
+  let rows: ResultRowData[];
+  if (isFinal) {
+    const sorted = [...ranking].sort((a, b) => scoreOf(a) - scoreOf(b));
+    const best = scoreOf(sorted[0] ?? "");
+    const worst = scoreOf(sorted[sorted.length - 1] ?? "");
+    rows = sorted.map((id) => {
+      const score = scoreOf(id);
+      return {
+        ...base(id),
+        rank: sorted.filter((other) => scoreOf(other) < score).length + 1,
+        first: score === best,
+        last: sorted.length > 2 && score === worst && score !== best && sorted.filter((o) => scoreOf(o) === worst).length === 1,
+        value: <span className="hk-score">{fmt(t("upstage.result.total"), { n: score })}</span>,
+      };
+    });
+  } else {
+    rows = ranking.map((id, i) => ({
+      ...base(id),
+      rank: i + 1,
+      first: i === 0,
+      last: ranking.length > 2 && i === ranking.length - 1,
+      value: (
+        <span className="hk-score">{fmt(t("upstage.result.value"), { rank: rankLabel(lang, i + 1), n: scoreOf(id) })}</span>
+      ),
+    }));
+  }
+  const nextPairs = pub.penalty && !isFinal ? taxPairsOf(ranking) : [];
+  const nameOf = (id: string) => roomState.players[id]?.nickname ?? "—";
   return (
-    <div className="up-play">
-      <div className="up-pile">
-        <span className="up-pile__label">{t("upstage.play.pile")}</span>
-        {follow ? (
-          <div className="up-pile__cards">
-            {follow.cards.map((c) => (
-              <CardFace key={c.id} card={c} />
+    <RoundResult
+      rows={rows}
+      note={
+        nextPairs.length > 0 ? (
+          <div className="up-exchange">
+            <span className="up-exchange__label">{t("upstage.result.exchange")}</span>
+            {nextPairs.map((pair) => (
+              <span className="up-exchange__line" key={pair.receiver}>
+                {fmt(t("upstage.result.exchangeLine"), { from: nameOf(pair.giver), to: nameOf(pair.receiver), n: pair.count })}
+              </span>
             ))}
           </div>
-        ) : (
-          <span className="up-pile__empty">{t("upstage.play.empty")}</span>
-        )}
-      </div>
-
-      <div className="up-status">
-        {myTurn ? (
-          <span className="up-status__turn">{t("upstage.play.yourTurn")}</span>
-        ) : (
-          <span className="up-status__wait">{fill(t("upstage.play.turnOf"), { name: turnName })}</span>
-        )}
-        <span className="up-status__hint">
-          {follow ? fill(t("upstage.play.follow"), { count: follow.count, value: follow.value }) : t("upstage.play.lead")}
-        </span>
-        {follow ? <span className="up-status__hint up-status__hint--mute">{t("upstage.play.lowWins")}</span> : null}
-      </div>
-
-      <div className="up-hand">
-        {hand.map((card) => {
-          const can = togglable(card);
-          return (
-            <CardFace
-              key={card.id}
-              card={card}
-              selected={selected.includes(card.id)}
-              dim={(!myTurn || !can) && !selected.includes(card.id)}
-              onClick={can ? () => toggleCard(card.id) : undefined}
-            />
-          );
-        })}
-      </div>
-
-      {autoPassing ? (
-        <div className="up-actions">
-          <span className="up-autobanner" role="status">
-            {t("upstage.play.autoPass")}
-          </span>
-        </div>
-      ) : (
-        <div className="up-actions">
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={!myTurn || !selectionLegal}
-            onClick={() => onPlay(selected)}
-          >
-            {selected.length > 1
-              ? fill(t("upstage.play.playN"), { n: selected.length })
-              : t("upstage.play.play")}
-          </button>
-          <button type="button" className="btn" disabled={!myTurn || !follow} onClick={onPass}>
-            {t("upstage.play.pass")}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-};
-
-// ---------------------------------------------------------------- hand end
-const HandEndView = ({
-  pub,
-  canAdvance,
-  onNext,
-  nameOf,
-  t,
-}: {
-  pub: UpstagePublicState;
-  canAdvance: boolean;
-  onNext: () => void;
-  nameOf: (id: string) => string;
-  t: TFn;
-}) => {
-  const ranking = pub.lastHandRanking ?? pub.order;
-  const isFinal = pub.handNumber >= pub.totalHands;
-  return (
-    <div className="up-panel up-handend">
-      <h2 className="up-h">{fill(t("upstage.hand.title"), { n: pub.handNumber })}</h2>
-      <div className="up-table">
-        <div className="up-table__head">
-          <span>{t("upstage.hand.rankCol")}</span>
-          <span />
-          <span>{t("upstage.hand.scoreCol")}</span>
-        </div>
-        {ranking.map((id, index) => {
-          const p = pub.players.find((x) => x.playerId === id);
-          return (
-            <div className="up-table__row" key={id}>
-              <span className="up-table__rank">{index + 1}</span>
-              <span className="up-table__name">{nameOf(id)}</span>
-              <span className="up-table__score">{p?.cumulativeScore ?? 0}</span>
-            </div>
-          );
-        })}
-      </div>
-      {canAdvance ? (
-        <button type="button" className="btn btn--primary up-cta" onClick={onNext}>
-          {isFinal ? t("upstage.hand.finish") : t("upstage.hand.next")}
-        </button>
-      ) : null}
-    </div>
+        ) : undefined
+      }
+    />
   );
 };

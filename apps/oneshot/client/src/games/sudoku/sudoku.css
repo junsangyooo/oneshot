@@ -1,0 +1,147 @@
+/* =========================================================
+   SUDOKU — stage styles (the frame owns everything else).
+   The stage holds the board and the number pad. The board is
+   a square as large as its box allows (container units), so
+   nothing scrolls at any size; digits and notes scale with it.
+   Phone / tablet: board over pad. Landscape / wide: board
+   beside pad.
+   ========================================================= */
+.scr--sudoku.su-danger .gf-status__title { color: var(--status-error); }
+/* the mistake count is the one fact that must never be cut off */
+.scr--sudoku .gf-status__text { flex: 0 0 auto; }
+.scr--sudoku .gf-status__title { overflow: visible; }
+.scr--sudoku .gf-status--inline { gap: var(--space-tight); padding-inline: var(--space-inline) var(--space-tight); }
+.scr--sudoku .gf-status--inline .ui-chip { padding-inline: var(--space-tight); gap: var(--space-hairline); }
+.scr--sudoku .su-timer { font-variant-numeric: tabular-nums; }
+
+.scr--sudoku .su { flex: 1 1 0; min-width: 0; min-height: 0; container-type: size; display: flex; flex-direction: column; gap: var(--gf-gap); word-break: keep-all; }
+.scr--sudoku .su-boardbox { flex: 1 1 0; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; }
+.scr--sudoku .su-board {
+  --su-side: min(100cqw, 100cqh);
+  width: var(--su-side); height: var(--su-side); box-sizing: border-box; container-type: inline-size;
+  display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); grid-template-rows: repeat(9, minmax(0, 1fr));
+  border: var(--border-width) solid var(--border-default); background: var(--bg-raised);
+}
+.scr--sudoku .su-row { display: contents; }
+
+/* ---------- cell ---------- */
+.scr--sudoku .su-cell {
+  position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; margin: 0; padding: 0;
+  border: 0; border-right: var(--border-width-hairline) solid var(--border-disabled); border-bottom: var(--border-width-hairline) solid var(--border-disabled);
+  border-radius: 0; background: transparent; color: var(--text-primary);
+  font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: 6cqw; line-height: 1;
+  cursor: pointer; touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.scr--sudoku .su-cell[data-c="2"], .scr--sudoku .su-cell[data-c="5"] { border-right: var(--border-width) solid var(--border-default); }
+.scr--sudoku .su-cell[data-r="2"], .scr--sudoku .su-cell[data-r="5"] { border-bottom: var(--border-width) solid var(--border-default); }
+.scr--sudoku .su-cell[data-c="8"] { border-right: 0; }
+.scr--sudoku .su-cell[data-r="8"] { border-bottom: 0; }
+.scr--sudoku .su-cell:focus-visible { outline: var(--border-width) solid var(--focus-ring); outline-offset: calc(var(--border-width) * -1); z-index: 1; }
+
+.scr--sudoku .su-cell.is-placed { color: var(--me-default); }
+.scr--sudoku .su-cell.is-peer { background: var(--bg-subtle); }
+.scr--sudoku .su-cell.is-same { background: var(--accent-subtle); }
+.scr--sudoku .su-cell.is-sel { background: var(--turn-default); box-shadow: inset 0 0 0 var(--border-width) var(--border-default); }
+.scr--sudoku .su-cell.is-sel.is-given { color: var(--turn-on); }
+[data-theme="arcade"] .scr--sudoku .su-cell.is-sel { background: var(--accent-subtle); box-shadow: inset 0 0 0 var(--border-width) var(--accent-default); }
+[data-theme="arcade"] .scr--sudoku .su-cell.is-sel.is-given { color: var(--text-primary); }
+.scr--sudoku .su-cell.is-pending { color: var(--text-muted); }
+.scr--sudoku .su-cell.is-clash { background: var(--status-error-subtle); }
+.scr--sudoku .su-cell.is-new { box-shadow: inset 0 0 0 var(--border-width-strong) var(--status-success); }
+.scr--sudoku .su-cell.is-new .su-digit { animation: su-pop 0.35s var(--motion-easing); }
+.scr--sudoku .su-cell.is-wrong { background: var(--status-error-subtle); color: var(--status-error); box-shadow: inset 0 0 0 var(--border-width-strong) var(--status-error); }
+.scr--sudoku .su-cell.is-wrong .su-digit { animation: su-shake 0.4s linear; }
+.scr--sudoku .su-digit { display: block; }
+
+/* who placed it: a dot in that player's character colour */
+.scr--sudoku .su-dot {
+  position: absolute; right: 7%; bottom: 7%; width: 20%; max-width: var(--size-10); aspect-ratio: 1; box-sizing: border-box;
+  border: var(--border-width-hairline) solid var(--border-default); border-radius: var(--radius-pill); background: var(--su-who); pointer-events: none;
+}
+.scr--sudoku .su-dot--hint { border-style: dashed; background: transparent; }
+[data-theme="arcade"] .scr--sudoku .su-dot { border-radius: 0; }
+
+/* ---------- pencil notes: a 3×3 mini grid ---------- */
+.scr--sudoku .su-notes {
+  position: absolute; inset: 5%; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);
+  place-items: center; color: var(--text-muted); font-family: var(--type-body-family); font-weight: var(--type-body-strong-style);
+  font-size: 2.9cqw; line-height: 1; pointer-events: none;
+}
+.scr--sudoku .su-note.is-hot { color: var(--text-primary); }
+.scr--sudoku .su-cell.is-sel .su-notes { color: var(--turn-on); }
+[data-theme="arcade"] .scr--sudoku .su-cell.is-sel .su-notes { color: var(--text-primary); }
+.scr--sudoku .su-note.is-out { color: var(--status-success); animation: su-note-out 0.4s ease-out forwards; }
+
+@keyframes su-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-14%); } 40% { transform: translateX(14%); } 60% { transform: translateX(-9%); } 80% { transform: translateX(9%); } }
+@keyframes su-pop { 0% { transform: scale(0.4); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
+@keyframes su-note-out { 0% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(2); } }
+
+/* ---------- controls: mode · pad · erase / hint ---------- */
+.scr--sudoku .su-controls { flex: 0 0 auto; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-tight); }
+.scr--sudoku .su-pad, .scr--sudoku .su-tools { display: contents; }
+.scr--sudoku .su-modes { grid-column: 1 / span 4; grid-row: 1; min-width: 0; }
+.scr--sudoku .su-modes .ui-seg { display: flex; width: 100%; }
+.scr--sudoku .su-modes .ui-seg__opt { flex: 1 1 0; min-width: 0; padding: 0 var(--space-tight); }
+.scr--sudoku .su-hint { grid-column: 5; grid-row: 1; }
+.scr--sudoku .su-erase { grid-column: 5; grid-row: 3; }
+.scr--sudoku .su-tools .ui-btn { min-width: 0; min-height: var(--size-touch); padding: 0 var(--space-tight); font-size: var(--type-label-size); white-space: nowrap; }
+
+.scr--sudoku .su-key {
+  display: grid; align-content: center; justify-items: center; gap: var(--space-hairline); min-width: 0; min-height: clamp(var(--size-touch), 10cqh, var(--size-control-lg)); padding: 0;
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control);
+  background: var(--bg-raised); color: var(--text-primary); box-shadow: var(--shadow-raised); cursor: pointer;
+  touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent;
+  transition: transform var(--motion-duration-fast) var(--motion-easing), box-shadow var(--motion-duration-fast) var(--motion-easing);
+}
+.scr--sudoku .su-key:active { transform: translate(var(--press-shift-x), var(--press-shift-y)); box-shadow: var(--shadow-pressed); }
+.scr--sudoku .su-key__digit { font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-numeral-sm-size); line-height: 1; }
+.scr--sudoku .su-key__left { color: var(--text-muted); font-family: var(--type-body-family); font-size: var(--type-caption-size); line-height: 1; }
+.scr--sudoku .su-key.is-focus { background: var(--accent-subtle); }
+.scr--sudoku .su-key.is-armed { background: var(--turn-default); color: var(--turn-on); }
+.scr--sudoku .su-key.is-armed .su-key__left { color: inherit; }
+/* note mode: the pad turns into dashed "pencil" keys; this cell's notes are filled in */
+.scr--sudoku .su.is-notemode .su-key { border-style: dashed; background: var(--bg-subtle); box-shadow: none; }
+.scr--sudoku .su.is-notemode .su-key.is-noted { border-style: solid; border-color: var(--accent-default); background: var(--accent-subtle); }
+.scr--sudoku .su.is-notemode .su-key.is-armed { border-style: solid; background: var(--turn-default); }
+/* all nine placed */
+.scr--sudoku .su-key.is-done { border-color: var(--border-disabled); background: var(--bg-disabled); color: var(--text-disabled); box-shadow: none; cursor: default; opacity: 0.55; }
+.scr--sudoku .su-key.is-done .su-key__left { color: inherit; }
+/* already proven wrong for the selected cell */
+.scr--sudoku .su-key.is-struck { border-color: var(--border-disabled); background: var(--bg-disabled); color: var(--status-error); box-shadow: none; cursor: default; }
+.scr--sudoku .su-key.is-struck .su-key__digit { text-decoration: line-through; }
+.scr--sudoku .su-key:disabled { transform: none; }
+
+/* tablet: the nine digits in one row */
+.gf[data-band="tablet"].scr--sudoku .su-controls { grid-template-columns: repeat(10, minmax(0, 1fr)); gap: var(--space-inline); }
+.gf[data-band="tablet"].scr--sudoku .su-modes { grid-column: 1 / span 8; }
+.gf[data-band="tablet"].scr--sudoku .su-hint { grid-column: 9 / span 2; }
+.gf[data-band="tablet"].scr--sudoku .su-erase { grid-column: 10; grid-row: 2; }
+.gf[data-band="tablet"].scr--sudoku .su-key { min-height: clamp(var(--size-touch), 7cqh, var(--gf-cell)); }
+
+/* landscape phone / wide: the pad stands beside the board as a 3×3 block */
+.gf[data-band="landscape"].scr--sudoku .su, .gf[data-band="wide"].scr--sudoku .su { flex-direction: row; }
+.gf[data-band="landscape"].scr--sudoku .su-controls, .gf[data-band="wide"].scr--sudoku .su-controls { grid-template-columns: repeat(6, minmax(0, 1fr)); align-content: start; }
+.gf[data-band="landscape"].scr--sudoku .su-modes, .gf[data-band="wide"].scr--sudoku .su-modes { grid-column: 1 / -1; }
+.gf[data-band="landscape"].scr--sudoku .su-key, .gf[data-band="wide"].scr--sudoku .su-key { grid-column: span 2; }
+.gf[data-band="landscape"].scr--sudoku .su-erase, .gf[data-band="wide"].scr--sudoku .su-erase { grid-column: 1 / span 3; grid-row: 5; }
+.gf[data-band="landscape"].scr--sudoku .su-hint, .gf[data-band="wide"].scr--sudoku .su-hint { grid-column: 4 / span 3; grid-row: 5; }
+.gf[data-band="wide"].scr--sudoku .su { gap: var(--space-section); }
+.gf[data-band="wide"].scr--sudoku .su-controls { flex: 0 0 360px; gap: var(--space-inline); }
+.gf[data-band="wide"].scr--sudoku .su-key { min-height: var(--gf-cell); }
+.gf[data-band="wide"].scr--sudoku .su-tools .ui-btn { min-height: var(--size-control-lg); font-size: var(--type-body-size); }
+.gf[data-band="landscape"].scr--sudoku .su-controls { flex: 0 0 clamp(144px, 30%, 220px); grid-template-rows: auto repeat(3, minmax(var(--size-touch), 1fr)) auto; align-content: stretch; }
+.gf[data-band="landscape"].scr--sudoku .su-key { min-height: var(--size-touch); }
+.gf[data-band="landscape"].scr--sudoku .su-key, .gf[data-band="landscape"].scr--sudoku .su-tools .ui-btn { box-shadow: none; }
+
+/* ---------- lobby: the host's options card + sheet ---------- */
+.su-lobby { display: grid; gap: var(--space-inline); padding: var(--space-control) var(--space-block); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised); word-break: keep-all; }
+.su-lobby__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); }
+.su-lobby__title { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-size: var(--type-body-size); font-weight: var(--type-body-strong-style); }
+.su-lobby__title .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.su-lobby__edit { min-height: var(--size-touch); }
+.su-lobby__chips { display: flex; flex-wrap: wrap; gap: var(--space-tight); }
+.su-setup__block { display: grid; gap: var(--space-tight); }
+.su-setup__block .ui-seg { display: flex; }
+.su-setup__block .ui-seg__opt { flex: 1 1 0; min-width: 0; padding: 0 var(--space-tight); }
+.su-setup__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-control); min-height: var(--size-control-lg); border-top: var(--border-width) solid var(--border-default); padding-top: var(--space-inline); }
+.su-setup__label { font-weight: var(--type-body-strong-style); }

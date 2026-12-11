@@ -39,4 +39,10 @@ export default tseslint.config(
       ]
     },
   },
+  {
+    // plain Node scripts (token / icon generators) are outside every tsconfig project
+    files: ["**/*.mjs", "**/*.js"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: { globals: { console: "readonly", process: "readonly", URL: "readonly" } },
+  },
 );

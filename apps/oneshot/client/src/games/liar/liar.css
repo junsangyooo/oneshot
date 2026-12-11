@@ -1,0 +1,24 @@
+/* =========================================================
+   LIAR · FOOL LIAR — stage styles (the frame owns the rest;
+   the card lives in games/secret/secret.css).
+   ========================================================= */
+.scr--liar .li-stage {
+  flex: 1 1 auto; min-height: 0; display: grid; align-content: center; justify-items: center; gap: var(--space-inline);
+  padding: var(--space-block); text-align: center; word-break: keep-all;
+}
+.scr--liar .li-stage__label, .scr--liar .li-stage__order { color: var(--text-muted); font-size: var(--type-caption-size); }
+.scr--liar .li-stage__cat { font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-display-size); line-height: 1.15; overflow-wrap: anywhere; }
+.gf[data-band="landscape"].scr--liar .li-stage { gap: var(--space-tight); padding: var(--space-inline); }
+.gf[data-band="landscape"].scr--liar .li-stage__cat { font-size: var(--type-heading-1-size); }
+
+/* setup */
+.scr--liar .li-label { margin: var(--space-inline) 0 0; font-size: var(--type-body-size); font-weight: var(--type-body-strong-style); }
+.scr--liar .li-note { display: grid; gap: var(--space-tight); padding: var(--space-inline) 0; border-bottom: var(--border-width) solid var(--border-default); word-break: keep-all; }
+.scr--liar .li-note span { color: var(--text-muted); font-size: var(--type-caption-size); }
+.scr--liar .gf-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.scr--liar .gf-choice { word-break: keep-all; }
+.gf[data-band="phone"].scr--liar .gf-setup--host .gf-setup__options { padding-inline: var(--space-inline); }
+.scr--liar .gf-choice { position: relative; min-width: 0; padding-inline: var(--space-inline); }
+.scr--liar .gf-choice__title, .scr--liar .gf-choice__sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr--liar .gf-choice__check { position: absolute; top: var(--space-tight); right: var(--space-tight); width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.gf[data-band="phone"].scr--liar .gf-setup { padding: var(--space-inline); gap: var(--space-inline); }

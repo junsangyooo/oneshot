@@ -1,37 +1,278 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
-import type { PartyRoomState, RoulettePublicState } from "@oneshot/shared";
+import type { RoulettePublicState, RouletteSlot } from "@oneshot/shared";
 import { ROULETTE_ACTIONS, ROULETTE_SPIN_MS } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
-import { Backdrop, AvatarImg, SettingsModal, RulesModal } from "../../ui/terminal";
-
-type Props = {
-  roomState: PartyRoomState;
-  privateState: unknown;
-  currentPlayerId: string | null;
-};
+import { fmt, useT } from "../../i18n";
+import { Avatar, Button, Chip, Icon, Sheet } from "../../ui/kit";
+import { GameFrame, useFrame } from "../frame";
+import type { FrameStatus, SizeBand } from "../frame";
+import type { GameScreenProps } from "../registry";
+import { shortName, sliceColors, sliceLabelMode } from "./slices";
+import type { SliceLabelMode } from "./slices";
 
 const REDUCED_MOTION =
   typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
 
 // extra full turns so the deceleration into the winner's slice reads as one
-// long, satisfying spin rather than a short flick
+// long spin rather than a short flick
 const FULL_SPINS = 6;
-// beyond this many slices, per-player nicknames stop fitting — avatar only
-const NAME_VISIBLE_MAX = 12;
-// cycling wedge palette — shared tokens, themed for free, never adjacent-equal
-const SLICE_COLORS = ["--card-red", "--card-yellow", "--card-blue", "--card-green", "--card-violet"];
+// after the wheel stops, the winner stays on screen this long before this
+// client asks the server to move on to the results
+const LANDED_HOLD_MS = 1800;
 
-const fill = (s: string, vars: Record<string, string | number>): string =>
-  Object.entries(vars).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), s);
+const R = 100; // wheel radius in SVG units
+const polar = (deg: number, r: number): [number, number] => {
+  const rad = ((deg - 90) * Math.PI) / 180; // 0° = 12 o'clock, clockwise
+  return [Math.cos(rad) * r, Math.sin(rad) * r];
+};
+const slicePath = (start: number, end: number): string => {
+  const [x1, y1] = polar(start, R);
+  const [x2, y2] = polar(end, R);
+  return `M0 0 L${x1.toFixed(3)} ${y1.toFixed(3)} A${R} ${R} 0 ${end - start > 180 ? 1 : 0} 1 ${x2.toFixed(3)} ${y2.toFixed(3)} Z`;
+};
 
-export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }: Props) => {
+/* The side list sits beside the wheel where there is room for whole rows:
+   landscape phone up to 12, landscape tablet / wide up to 24. Elsewhere (and
+   beyond that) the same list opens as a sheet from "번호 목록". */
+const sideListColumns = (band: SizeBand, count: number, landscapeTablet: boolean): number => {
+  if (count <= 1) return 0;
+  if (band === "landscape") return count <= 6 ? 1 : count <= 12 ? 2 : 0;
+  if (band === "wide" || landscapeTablet) return count <= 12 ? 1 : count <= 24 ? 2 : 0;
+  return 0;
+};
+
+type Entry = { slot: RouletteSlot; index: number; name: string; avatarKey: string | undefined; me: boolean };
+
+const SliceList = ({
+  entries,
+  winnerId,
+  columns,
+  dense,
+}: {
+  entries: Entry[];
+  winnerId: string | null;
+  columns: number;
+  dense: boolean;
+}) => {
+  const t = useT();
+  return (
+    <ol
+      className={`rl-list${dense ? " rl-list--dense" : ""}`}
+      style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${Math.ceil(entries.length / columns)}, auto)` }}
+    >
+      {entries.map((entry) => {
+        const won = winnerId === entry.slot.playerId;
+        return (
+          <li
+            key={entry.slot.playerId}
+            className={`rl-list__row${entry.me ? " is-me" : ""}${won ? " is-winner" : ""}`}
+            data-player={entry.slot.playerId}
+          >
+            <span className="rl-list__num">{won ? <Icon name="trophy" /> : entry.index + 1}</span>
+            <Avatar avatarKey={entry.avatarKey} size="sm" />
+            {entry.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+            <span className="rl-list__name">{entry.name}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+};
+
+const Wheel = ({
+  entries,
+  rotation,
+  spinning,
+  winnerId,
+  mode,
+}: {
+  entries: Entry[];
+  rotation: number;
+  spinning: boolean;
+  /** set once the wheel has landed */
+  winnerId: string | null;
+  mode: SliceLabelMode;
+}) => {
+  const t = useT();
+  const count = entries.length;
+  const colors = sliceColors(entries.map((e) => e.avatarKey));
+  const landed = winnerId != null;
+  const labelRadius = count === 1 ? 0 : mode === "number" ? 82 : mode === "short" ? 74 : 62;
+  return (
+    <div className={`rl-wheel${landed ? " is-landed" : ""}`} data-slices={count} data-mode={mode}>
+      <svg className="rl-wheel__svg" viewBox="-112 -112 224 224" role="img" aria-label={t("game.roulette")}>
+        <circle className="rl-wheel__ring" r={108} />
+        <g
+          className="rl-wheel__disc"
+          style={{
+            transform: `rotate(${rotation}deg)`,
+            transitionDuration: spinning ? `${ROULETTE_SPIN_MS}ms` : "0ms",
+          }}
+        >
+          {entries.map((entry, i) => {
+            const { slot } = entry;
+            const winner = winnerId === slot.playerId;
+            const cls = `rl-slice${entry.me ? " is-me" : ""}${winner ? " is-winner" : ""}${landed && !winner ? " is-dim" : ""}`;
+            return count === 1 ? (
+              <circle key={slot.playerId} className={cls} r={R} fill={colors[i]!.color} data-player={slot.playerId} />
+            ) : (
+              <path
+                key={slot.playerId}
+                className={cls}
+                d={slicePath(slot.angleStart, slot.angleEnd)}
+                fill={colors[i]!.color}
+                data-player={slot.playerId}
+              />
+            );
+          })}
+          {/* dividers: thicker where both neighbours share a colour */}
+          {count > 1
+            ? entries.map((entry, i) => {
+                const [x, y] = polar(entry.slot.angleEnd, R);
+                return (
+                  <line
+                    key={entry.slot.playerId}
+                    className={`rl-divider${colors[i]!.thickAfter ? " is-thick" : ""}`}
+                    x1={0}
+                    y1={0}
+                    x2={x}
+                    y2={y}
+                  />
+                );
+              })
+            : null}
+          {/* my slice and the winning slice get an outline above the dividers */}
+          {count > 1
+            ? entries
+                .filter((entry) => entry.me || winnerId === entry.slot.playerId)
+                .map((entry) => (
+                  <path
+                    key={entry.slot.playerId}
+                    className={`rl-outline${winnerId === entry.slot.playerId ? " is-winner" : " is-me"}`}
+                    d={slicePath(entry.slot.angleStart, entry.slot.angleEnd)}
+                  />
+                ))
+            : null}
+          {entries.map((entry) => {
+            const { slot } = entry;
+            const mid = (slot.angleStart + slot.angleEnd) / 2;
+            const [x, y] = polar(mid, labelRadius);
+            const winner = winnerId === slot.playerId;
+            const text =
+              mode === "number"
+                ? String(entry.index + 1)
+                : mode === "short"
+                  ? shortName(entry.name)
+                  : entry.me
+                    ? fmt(t("roulette.slice.me"), { name: entry.name })
+                    : entry.name;
+            return (
+              <text
+                key={slot.playerId}
+                className={`rl-label${entry.me ? " is-me" : ""}${landed && !winner ? " is-dim" : ""}`}
+                x={x}
+                y={y}
+                // labels stay upright: undo the disc's rotation around the label itself
+                style={{
+                  transform: `rotate(${-rotation}deg)`,
+                  transformOrigin: `${x}px ${y}px`,
+                  transitionDuration: spinning ? `${ROULETTE_SPIN_MS}ms` : "0ms",
+                }}
+              >
+                {text}
+              </text>
+            );
+          })}
+        </g>
+        <circle className="rl-hub" r={count === 1 ? 0 : 15} />
+        <polygon className="rl-pin" points="-9,-110 9,-110 0,-92" />
+      </svg>
+    </div>
+  );
+};
+
+/* Stage content. Lives inside the frame so it can read the size band. */
+const RouletteStage = ({
+  entries,
+  rotation,
+  spinning,
+  landedWinnerId,
+}: {
+  entries: Entry[];
+  rotation: number;
+  spinning: boolean;
+  landedWinnerId: string | null;
+}) => {
+  const t = useT();
+  const { band } = useFrame();
+  const [listOpen, setListOpen] = useState(false);
+  const [landscapeTablet, setLandscapeTablet] = useState(() => window.innerWidth > window.innerHeight);
+  useEffect(() => {
+    const onResize = () => setLandscapeTablet(window.innerWidth > window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const count = entries.length;
+  const mode = sliceLabelMode(count);
+  const columns = sideListColumns(band, count, band === "tablet" && landscapeTablet);
+  const mine = entries.find((e) => e.me) ?? null;
+  const winner = landedWinnerId ? (entries.find((e) => e.slot.playerId === landedWinnerId) ?? null) : null;
+  const numbered = mode === "number";
+
+  return (
+    <div className={`rl-stage${columns > 0 ? " has-side" : ""}`} data-mode={mode}>
+      <div className="rl-main">
+        <Wheel entries={entries} rotation={rotation} spinning={spinning} winnerId={landedWinnerId} mode={mode} />
+        <div className="rl-under">
+          {winner ? (
+            <div className="rl-winner" data-player={winner.slot.playerId}>
+              {numbered ? <b className="rl-winner__num">{fmt(t("roulette.num"), { n: winner.index + 1 })}</b> : null}
+              <Avatar avatarKey={winner.avatarKey} size="sm" />
+              {winner.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+              <span className="rl-winner__text">
+                {winner.me ? t("roulette.pill.me") : fmt(t("roulette.pill"), { name: winner.name })}
+              </span>
+            </div>
+          ) : null}
+          {numbered && mine ? (
+            <span className={`rl-mine${winner ? " is-plain" : ""}`}>
+              {fmt(t(winner ? "roulette.mySliceWas" : "roulette.mySlice"), { n: mine.index + 1 })}
+            </span>
+          ) : null}
+          {mode !== "name" && columns === 0 && !winner ? (
+            <Button size="sm" icon="users" className="rl-list-open" onClick={() => setListOpen(true)}>
+              {t("roulette.list")}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {columns > 0 ? (
+        <aside className="rl-side">
+          <SliceList entries={entries} winnerId={landedWinnerId} columns={columns} dense={band === "landscape" || count > 12} />
+        </aside>
+      ) : null}
+      <Sheet
+        open={listOpen}
+        onClose={() => setListOpen(false)}
+        title={t("roulette.list")}
+        className="rl-list-sheet"
+        foot={
+          <Button kind="primary" size="lg" block onClick={() => setListOpen(false)}>
+            {t("action.close")}
+          </Button>
+        }
+      >
+        <SliceList entries={entries} winnerId={landedWinnerId} columns={2} dense />
+      </Sheet>
+    </div>
+  );
+};
+
+export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   void privateState; // roulette has no secrets — everything is public
   const t = useT();
   const send = useRoomStore((s) => s.send);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
 
   const pub = roomState.activeGame?.publicState as RoulettePublicState | undefined;
 
@@ -42,6 +283,7 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
   // Tiny cosmetic jitter within the winning slice so the pin doesn't always
   // rest at the exact geometric center. Purely decorative — the outcome is
   // already fixed server-side — and stable per round (keyed by spinStartedAt).
+  // It stays well inside the slice, so the pin and the announced winner agree.
   const jitterRef = useRef<{ key: number; value: number } | null>(null);
   if (pub && jitterRef.current?.key !== pub.spinStartedAt) {
     jitterRef.current = { key: pub.spinStartedAt, value: (Math.random() - 0.5) * 0.7 };
@@ -56,10 +298,12 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
 
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
-  const [celebrate, setCelebrate] = useState(false);
+  // reveal hold: the winner is in the state from the start, but nothing on
+  // screen (status line, slices, list) names them until the wheel has landed
+  const [landed, setLanded] = useState(false);
   // Which round (by spinStartedAt) this mount has already armed the
   // animation/reveal timers for — guards against re-arming on every render
-  // and against replaying the tumble on a reconnect/late mount.
+  // and against replaying the spin on a reconnect/late mount.
   const armedFor = useRef<number | null>(null);
   const revealSent = useRef<number | null>(null);
 
@@ -69,34 +313,47 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
     const wait = pub.spinStartedAt + ROULETTE_SPIN_MS - Date.now();
     const settled = wait <= 0 || pub.phase === "ended" || REDUCED_MOTION;
 
-    setCelebrate(false);
     if (settled) {
       setRotation(targetRotation);
       setSpinning(false);
-    } else {
-      setRotation(0);
-      setSpinning(true);
-      // one tick so the browser paints rotation:0 before animating to target
-      const raf = requestAnimationFrame(() => setRotation(targetRotation));
-      const settle = setTimeout(() => {
-        setSpinning(false);
-        setCelebrate(true);
-      }, wait);
+      if (wait <= 0 || pub.phase === "ended") {
+        setLanded(true);
+        return;
+      }
+      // reduced motion: no spin, but the result still waits for the server's clock
+      setLanded(false);
+      const settle = setTimeout(() => setLanded(true), wait);
       return () => {
-        cancelAnimationFrame(raf);
+        armedFor.current = null;
         clearTimeout(settle);
       };
     }
+    setLanded(false);
+    setRotation(0);
+    setSpinning(true);
+    // one tick so the browser paints rotation:0 before animating to target
+    const raf = requestAnimationFrame(() => setRotation(targetRotation));
+    const settle = setTimeout(() => {
+      setSpinning(false);
+      setLanded(true);
+    }, wait);
+    return () => {
+      // a torn-down run (StrictMode's mount check, a phase change) must be
+      // free to arm again, or the wheel would never land
+      armedFor.current = null;
+      cancelAnimationFrame(raf);
+      clearTimeout(settle);
+    };
 
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pub?.spinStartedAt, pub?.phase]);
 
-  // Tell the server once THIS client's local spin visually finishes — the
-  // engine only re-checks isOver() after an action, and this game has no
-  // other input (see RouletteModule for why the server also time-gates it).
+  // Tell the server once THIS client's wheel has landed and the winner has
+  // been on screen for a moment — the engine only re-checks isOver() after an
+  // action, and this game has no other input (see RouletteModule for why the
+  // server also time-gates it). Any one client's signal moves the room on.
   useEffect(() => {
     if (!pub || pub.phase === "ended" || revealSent.current === pub.spinStartedAt) return;
-    const wait = pub.spinStartedAt + ROULETTE_SPIN_MS - Date.now();
+    const wait = pub.spinStartedAt + ROULETTE_SPIN_MS + LANDED_HOLD_MS - Date.now();
     const fire = () => {
       revealSent.current = pub.spinStartedAt;
       send({ type: "game:action", action: { type: ROULETTE_ACTIONS.reveal, clientActionId: crypto.randomUUID() } });
@@ -109,132 +366,40 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
     return () => clearTimeout(timer);
   }, [pub?.spinStartedAt, pub?.phase, send]);
 
+  const frame = { gameId: "roulette" as const, roomState, currentPlayerId, className: "scr--roulette" };
   if (!pub) {
-    return (
-      <main className="scr scr--roulette">
-        <Backdrop />
-        <div className="rl-loading">{t("roulette.loading")}</div>
-      </main>
-    );
+    return <GameFrame {...frame} status={{ title: t("frame.loading") }} players={{ display: "stage" }} loading />;
   }
 
-  const nameOf = (id: string): string =>
-    id === currentPlayerId ? t("roulette.you") : (roomState.players[id]?.nickname ?? "—");
-  const showNames = sliceCount <= NAME_VISIBLE_MAX;
-  const winner = roomState.players[pub.winnerId];
+  const entries: Entry[] = pub.slots.map((slot, index) => ({
+    slot,
+    index,
+    name: roomState.players[slot.playerId]?.nickname ?? "—",
+    avatarKey: roomState.players[slot.playerId]?.avatarKey,
+    me: slot.playerId === currentPlayerId,
+  }));
+  const winner = entries.find((e) => e.slot.playerId === pub.winnerId) ?? null;
+  const numbered = sliceLabelMode(sliceCount) === "number";
 
-  // Alternating wedge colors from the shared card-color tokens — themed for
-  // free (neon on cyber, warm-saturated on cozy) and never adjacent-equal.
-  const wheelBackground =
-    sliceCount <= 1
-      ? "var(--card-red)"
-      : `conic-gradient(${pub.slots
-          .map((_, i) => `var(${SLICE_COLORS[i % SLICE_COLORS.length]}) ${i * sliceSize}deg ${(i + 1) * sliceSize}deg`)
-          .join(", ")})`;
+  const status: FrameStatus =
+    landed && winner
+      ? {
+          title: winner.me
+            ? t("roulette.status.me")
+            : numbered
+              ? fmt(t("roulette.status.winnerNum"), { n: winner.index + 1, name: winner.name })
+              : fmt(t("roulette.status.winner"), { name: winner.name }),
+        }
+      : { title: t("roulette.status.spinning"), detail: sliceCount === 1 ? t("roulette.status.solo") : null };
 
   return (
-    <main className="scr scr--roulette">
-      <Backdrop />
-
-      <header className="topbar">
-        <div className="readout">
-          <div>RNG/WHEEL-360</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>MODE: PURE_LUCK</div>
-        </div>
-        <div className="rl-title">
-          <span className="lbl">{fill(t("roulette.playerCount"), { n: sliceCount })}</span>
-        </div>
-        <div className="rl-toolbar">
-          <button className="btn btn--sm" type="button" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-            <span>?</span>
-          </button>
-          <button
-            className="btn btn--sm"
-            type="button"
-            aria-label={t("settings.title")}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <span>⚙</span>
-          </button>
-        </div>
-      </header>
-
-      <section className="rl-stage">
-        <p className="rl-status">{spinning ? t("roulette.spinning") : celebrate ? t("roulette.congrats") : t("roulette.settling")}</p>
-
-        <div className={`rl-wheel-wrap${celebrate ? " is-celebrating" : ""}`} style={{ "--rl-slices": sliceCount } as CSSProperties}>
-          <div className="rl-pin" aria-hidden="true" />
-
-          <div
-            className={`rl-wheel${spinning ? " is-spinning" : ""}`}
-            style={{
-              transform: `rotate(${rotation}deg)`,
-              transitionDuration: spinning ? `${ROULETTE_SPIN_MS}ms` : "0ms",
-              background: wheelBackground,
-            }}
-          />
-
-          <div
-            className="rl-labels"
-            style={{
-              transform: `rotate(${rotation}deg)`,
-              transitionDuration: spinning ? `${ROULETTE_SPIN_MS}ms` : "0ms",
-            }}
-          >
-            {pub.slots.map((slot) => {
-              const center = slot.angleStart + sliceSize / 2;
-              const isWinner = !spinning && celebrate && slot.playerId === pub.winnerId;
-              return (
-                <div key={slot.playerId} className="rl-label-arm" style={{ "--arm-deg": `${center}deg` } as CSSProperties}>
-                  <div
-                    className={`rl-label-counter${isWinner ? " is-winner" : ""}`}
-                    style={{
-                      transform: `rotate(${-rotation - center}deg)`,
-                      transitionDuration: spinning ? `${ROULETTE_SPIN_MS}ms` : "0ms",
-                    }}
-                  >
-                    <AvatarImg avatarKey={roomState.players[slot.playerId]?.avatarKey} themeId={roomState.players[slot.playerId]?.themeId} />
-                    {showNames ? <span className="rl-label-name">{nameOf(slot.playerId)}</span> : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="rl-hub" aria-hidden="true" />
-
-          {celebrate ? (
-            <div className="rl-fx" aria-hidden="true">
-              {Array.from({ length: 20 }, (_, i) => (
-                <span key={i} className="rl-fx-piece" style={{ "--i": i } as CSSProperties} />
-              ))}
-            </div>
-          ) : null}
-        </div>
-
-        {celebrate && winner ? (
-          <div className="rl-winner-card">
-            <span className="rl-winner-crown">♛</span>
-            <AvatarImg avatarKey={winner.avatarKey} themeId={winner.themeId} />
-            <span className="rl-winner-name">
-              <span className="rl-winner-label">{t("roulette.winner")}</span>
-              <span className="rl-winner-nick">{nameOf(pub.winnerId)}</span>
-            </span>
-          </div>
-        ) : null}
-      </section>
-
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <RulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        title={t("roulette.rules.title")}
-        paragraphs={[t("roulette.rules.p1"), t("roulette.rules.p2"), t("roulette.rules.p3"), t("roulette.rules.p4")]}
+    <GameFrame {...frame} status={status} players={{ display: "stage" }} dock={null}>
+      <RouletteStage
+        entries={entries}
+        rotation={rotation}
+        spinning={spinning}
+        landedWinnerId={landed ? pub.winnerId : null}
       />
-    </main>
+    </GameFrame>
   );
 };

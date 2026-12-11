@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { isActingHost } from "../../room/members";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type {
   AlloutCard as TCard,
   AlloutColor,
   AlloutPrivateState,
   AlloutPublicState,
-  PartyRoomState,
+  TurnSecondsOption,
 } from "@oneshot/shared";
 import {
   ALLOUT_ACTIONS,
@@ -15,642 +17,713 @@ import {
   ALLOUT_ROUNDS_DEFAULT,
   ALLOUT_ROUNDS_MAX,
   ALLOUT_ROUNDS_MIN,
+  DEFAULT_TURN_SECONDS,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
-import { Backdrop, AvatarImg, SettingsModal, RulesModal } from "../../ui/terminal";
+import { fmt, useLangStore, useT } from "../../i18n";
+import { Button, Chip, Sheet, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
-import { AlloutCardFace } from "./AlloutCard";
-import { AlloutRing, type RingPlayer } from "./AlloutRing";
+import {
+  ActionDock,
+  FitBox,
+  GameFrame,
+  RoundResult,
+  StageSeat,
+  SetupRow,
+  SetupStage,
+  seatsFromRoom,
+  useSizeBand,
+} from "../frame";
+import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import type { GameScreenProps } from "../registry";
+import {
+  CardBack,
+  HandCover,
+  HandNote,
+  StageFeed,
+  TurnSecondsRow,
+  showToast,
+  useAutoNotice,
+  useBusy,
+  useFeed,
+  useHandCover,
+  useTurnWait,
+} from "../upstage/handKit";
+import { rankLabel } from "../upstage/UpstageGameScreen";
+import { AlloutCardFace, ColorShape, DirectionIcon } from "./AlloutCard";
+import { aroundSeats, canStart, compatible, drawnCardPlayable, handStep, isColorless } from "./rules";
 
-type Props = {
-  roomState: PartyRoomState;
-  privateState: unknown;
-  currentPlayerId: string | null;
-};
+/** seats sit around the stage on bigger screens, up to this many */
+const AROUND_MAX: Partial<Record<SizeBand, number>> = { tablet: 8, wide: 16 };
 
-const fill = (s: string, vars: Record<string, string | number>): string =>
-  Object.entries(vars).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), s);
-
-const COLORLESS: TCard["kind"][] = ["plus4", "plus7", "exchange", "reflect", "wild"];
-const isColorless = (k: TCard["kind"]): boolean => COLORLESS.includes(k);
-
-// Client-side legality mirror — UI hint only; the server is authoritative.
-const canStart = (card: TCard, top: AlloutPublicState["top"], activeColor: AlloutColor, pending: number): boolean => {
-  if (!top) return false;
-  const k = card.kind;
-  const colorMatch = "color" in card && card.color === activeColor;
-  if (pending > 0) {
-    if (k === "plus4" || k === "plus7" || k === "reflect") return true;
-    if (k === "plus2") return top.card.kind === "plus2" || colorMatch;
-    if (k === "shield") return colorMatch;
-    return false;
-  }
-  if (k === "plus4" || k === "plus7" || k === "exchange" || k === "wild") return true;
-  if (k === "reflect" || k === "shield") return false;
-  if (k === "number") return (top.card.kind === "number" && top.card.value === card.value) || colorMatch;
-  return top.card.kind === k || colorMatch;
-};
-
-// Can `card` join a set whose first card is `first`? (same number, or same kind)
-const compatible = (card: TCard, first: TCard): boolean => {
-  if (first.kind === "number") return card.kind === "number" && card.value === first.value;
-  return card.kind === first.kind;
-};
-
-export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: Props) => {
+export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
+  const lang = useLangStore((s) => s.lang);
   const send = useRoomStore((s) => s.send);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [colorOpen, setColorOpen] = useState(false);
-  const [targetOpen, setTargetOpen] = useState(false);
-  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
+  const band = useSizeBand();
 
   // setup controls (host)
   const [rounds, setRounds] = useState<number>(ALLOUT_ROUNDS_DEFAULT);
   const [bankruptcyOn, setBankruptcyOn] = useState(false);
   const [limit, setLimit] = useState<number>(ALLOUT_BANKRUPT_DEFAULT);
+  const [turnSeconds, setTurnSeconds] = useState<TurnSecondsOption>(DEFAULT_TURN_SECONDS);
 
   const pub = roomState.activeGame?.publicState as AlloutPublicState | undefined;
-  const me = privateState as AlloutPrivateState | null;
-  const myPlayer = currentPlayerId ? roomState.players[currentPlayerId] : null;
-  const isHost = myPlayer?.isHost ?? false;
-  const amSeated = currentPlayerId != null && (pub?.players.some((p) => p.playerId === currentPlayerId) ?? false);
+  const mine = privateState as AlloutPrivateState | null;
+  const isHost = isActingHost(roomState, currentPlayerId);
+  const myPub = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
+  const seated = myPub != null;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
+
+  const hand = mine?.hand ?? [];
+  const [selected, setSelected] = useState<string[]>([]);
+  const [hint, setHint] = useState<string | null>(null);
+  const [colorOpen, setColorOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [target, setTarget] = useState<string | null>(null);
+  const [covered, uncover] = useHandCover();
+  const [feed, pushFeed] = useFeed();
 
   const sendAction = (type: string, payload?: unknown) =>
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
 
+  const turnSig = `${pub?.phase}|${pub?.roundNumber}|${pub?.currentTurnPlayerId}|${pub?.pendingAttack}|${pub?.drawnPendingPlayerId}`;
+  const [busy, lock] = useBusy(`${turnSig}|${pub?.lastPlay?.seq}|${pub?.lastDraw?.seq}|${hand.length}`);
+
+  // a new turn starts with nothing picked and no local decision open
   useEffect(() => {
     setSelected([]);
+    setHint(null);
     setColorOpen(false);
-    setTargetOpen(false);
-    setPendingTarget(null);
-  }, [pub?.phase, pub?.currentTurnPlayerId, pub?.pendingAttack, pub?.drawnPendingPlayerId]);
+    setPicking(false);
+    setTarget(null);
+  }, [turnSig]);
 
-  if (!pub) {
+  // feed: what a skill card just did (the table itself shows numbers and attacks)
+  const seen = useRef<{ seq: number; myCount: number; round: string } | null>(null);
+  useEffect(() => {
+    if (!pub) return;
+    const seq = pub.lastPlay?.seq ?? 0;
+    const prev = seen.current;
+    const round = `${pub.phase}|${pub.roundNumber}`;
+    seen.current = { seq, myCount: hand.length, round };
+    // only a play made while this screen watched the same round (not the deal)
+    if (!prev || prev.seq === seq || prev.round !== round || !pub.top || pub.phase !== "play" || !pub.lastPlay) return;
+    const kind = pub.top.card.kind;
+    if (kind === "reverse") pushFeed(t("allout.feed.reverse"));
+    else if (kind === "reflect") pushFeed(t("allout.feed.reflect"));
+    else if (kind === "shield") pushFeed(t("allout.feed.shield"));
+    else if (kind === "exchange") {
+      const before = prev.myCount - (pub.lastPlay?.byPlayerId === currentPlayerId ? 1 : 0);
+      pushFeed(
+        seated && before !== hand.length
+          ? fmt(t("allout.feed.exchangeMine"), { a: before, b: hand.length })
+          : t("allout.feed.exchange"),
+      );
+    }
+  }, [pub?.lastPlay?.seq, hand.length]);
+
+  /* ---------- my turn: what can be played ---------- */
+  const activeColor: AlloutColor = pub?.top?.color ?? "red";
+  const inPlay = pub?.phase === "play";
+  const myTurn = !!inPlay && pub.currentTurnPlayerId === currentPlayerId && seated;
+  const drawn = !!inPlay && pub.drawnPendingPlayerId === currentPlayerId;
+  const drawnCard = drawn ? hand.find((c) => c.id === mine?.drawnCardId) : undefined;
+  const pending = pub?.pendingAttack ?? 0;
+  const underAttack = pending > 0;
+  const startable = (card: TCard): boolean => canStart(card, pub?.top ?? null, activeColor, pending);
+  const drawnPlayable = !drawn || !drawnCard ? true : drawnCardPlayable(drawnCard, hand, pub?.top ?? null, activeColor);
+  const hasResponse = !underAttack || hand.some(startable);
+
+  /* No decision left → the server acts for me after a beat (`autoActAt`) and
+     the screen says so, instead of a dead "받기 / 패스" button. */
+  const autoTaking = myTurn && (pub.autoActKind === "take" || (underAttack && !drawn && !hasResponse && hand.length > 0));
+  const autoPassing = myTurn && !autoTaking && (pub.autoActKind === "pass" || (drawn && !drawnPlayable));
+
+  // what the server just did for someone: a toast for me, one feed line for the rest
+  useAutoNotice(pub?.lastAuto, (auto) => {
+    if (auto.playerId === currentPlayerId) {
+      showToast(
+        auto.reason === "skip"
+          ? t("hand.auto.skipped")
+          : auto.reason === "timeout"
+            ? t("allout.toast.timeout")
+            : auto.kind === "take"
+              ? t("allout.toast.autoTake")
+              : t("allout.toast.autoPass"),
+      );
+    } else if (auto.reason !== "noMove") {
+      pushFeed(
+        fmt(t(auto.reason === "skip" ? "hand.feed.skipped" : "hand.feed.timeout"), {
+          name: roomState.players[auto.playerId]?.nickname ?? "—",
+        }),
+      );
+    }
+  });
+  const turnWait = useTurnWait(roomState, currentPlayerId);
+
+  // the drawn card is the one being decided: it starts out picked
+  const drawnId = drawn && drawnPlayable ? (drawnCard?.id ?? null) : null;
+  useEffect(() => {
+    if (drawnId) setSelected([drawnId]);
+  }, [drawnId]);
+
+  const frame = { gameId: "allout" as const, roomState, currentPlayerId, className: "scr--allout" };
+  if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
+
+  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+  const cardsLabel = (n: number) => fmt(t("allout.count"), { n });
+
+  /* ---------- setup ---------- */
+  if (pub.phase === "setup") {
     return (
-      <main className="scr scr--allout">
-        <Backdrop />
-        <div className="ao-loading">{t("allout.loading")}</div>
-      </main>
+      <GameFrame
+        {...frame}
+        subtitle={t("frame.setup.sub")}
+        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
+        dock={
+          isHost ? (
+            <ActionDock>
+              <Button
+                kind="primary"
+                size="lg"
+                className="ao-start"
+                onClick={() =>
+                  sendAction(ALLOUT_ACTIONS.configure, { totalRounds: rounds, bankruptcyOn, bankruptcyLimit: limit, turnSeconds })
+                }
+              >
+                {t("frame.setup.start")}
+              </Button>
+            </ActionDock>
+          ) : null
+        }
+      >
+        <SetupStage
+          gameId="allout"
+          isHost={isHost}
+          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        >
+          <TurnSecondsRow value={turnSeconds} onChange={setTurnSeconds} />
+          <SetupRow label={t("allout.setup.rounds")} hint={`${ALLOUT_ROUNDS_MIN}~${ALLOUT_ROUNDS_MAX}`}>
+            <Stepper
+              label={t("allout.setup.rounds")}
+              value={rounds}
+              min={ALLOUT_ROUNDS_MIN}
+              max={ALLOUT_ROUNDS_MAX}
+              onChange={setRounds}
+              decreaseLabel={t("stepper.decrease")}
+              increaseLabel={t("stepper.increase")}
+            />
+          </SetupRow>
+          <SetupRow label={t("allout.setup.bankruptcy")} hint={t("allout.setup.bankruptcyDesc")}>
+            <Toggle
+              label={t("allout.setup.bankruptcy")}
+              checked={bankruptcyOn}
+              onChange={setBankruptcyOn}
+              onLabel={t("toggle.on")}
+              offLabel={t("toggle.off")}
+            />
+          </SetupRow>
+          <SetupRow
+            label={t("allout.setup.limit")}
+            hint={`${ALLOUT_BANKRUPT_MIN}~${ALLOUT_BANKRUPT_MAX}`}
+            disabledReason={bankruptcyOn ? null : t("allout.setup.limitLocked")}
+          >
+            <Stepper
+              label={t("allout.setup.limit")}
+              value={limit}
+              min={bankruptcyOn ? ALLOUT_BANKRUPT_MIN : limit}
+              max={bankruptcyOn ? ALLOUT_BANKRUPT_MAX : limit}
+              onChange={setLimit}
+              decreaseLabel={t("stepper.decrease")}
+              increaseLabel={t("stepper.increase")}
+            />
+          </SetupRow>
+        </SetupStage>
+      </GameFrame>
     );
   }
 
-  const nameOf = (id: string): string =>
-    id === currentPlayerId ? t("allout.you") : (roomState.players[id]?.nickname ?? "—");
+  /* ---------- shared facts ---------- */
+  const phase = pub.phase;
+  const order = pub.order;
+  const pubOf = (id: string) => pub.players.find((p) => p.playerId === id);
+  const isFinal = pub.roundNumber >= pub.totalRounds;
+  const ranking = pub.lastRoundRanking ?? order;
+  const first = selected.length > 0 ? (hand.find((c) => c.id === selected[0]) ?? null) : null;
+  const iAmOut = phase === "play" && seated && (myPub.finished || myPub.bankrupt);
+  const acting = myTurn && !autoTaking && !autoPassing;
 
-  const handById = (id: string): TCard | undefined => me?.hand.find((c) => c.id === id);
-  const firstSelected = (selected.length > 0 ? handById(selected[0]!) : null) ?? null;
-
-  const voteOpen = pub.endVote != null;
-  const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-
-  // Ring roster (seat/turn order). Avatar+theme come from the room, hand size /
-  // finished from the game's public state. `meIndex` anchors me at the bottom.
-  const ringPlayers: RingPlayer[] =
-    pub.phase === "play"
-      ? pub.order.map((id) => {
-          const gp = pub.players.find((x) => x.playerId === id);
-          const rp = roomState.players[id];
-          return {
-            id,
-            nickname: rp?.nickname ?? "—",
-            avatarKey: rp?.avatarKey ?? "",
-            themeId: rp?.themeId ?? "cyber",
-            count: gp?.handCount ?? 0,
-            finished: (gp?.finished ?? false) || (gp?.bankrupt ?? false),
-            isMe: id === currentPlayerId,
-            isTurn: pub.currentTurnPlayerId === id,
-            isAttacker: pub.attackFromId === id,
-          };
-        })
-      : [];
-  const meIndex = currentPlayerId ? pub.order.indexOf(currentPlayerId) : -1;
-
-  const toggleCard = (card: TCard) => {
-    setSelected((prev) => {
-      if (prev.includes(card.id)) return prev.filter((x) => x !== card.id);
-      return [...prev, card.id];
-    });
+  /* ---------- seats ---------- */
+  const seatExtra = (id: string): Partial<FrameSeat> => {
+    const gp = pubOf(id);
+    if (!gp) return { state: "out" };
+    if (phase === "roundEnd" || phase === "ended") {
+      const rank = ranking.indexOf(id);
+      return { note: gp.bankrupt ? t("allout.bankrupt") : rank < 0 ? null : rankLabel(lang, rank + 1) };
+    }
+    if (gp.bankrupt) return { state: "out", note: t("allout.bankrupt") };
+    if (gp.finished) return { state: "done", note: gp.rank != null ? rankLabel(lang, gp.rank) : null };
+    return { count: cardsLabel(gp.handCount), state: pub.currentTurnPlayerId === id ? "turn" : null };
   };
+  const seatAt = new Map(order.map((id, i) => [id, i]));
+  const seats: FrameSeat[] = seatsFromRoom(roomState, currentPlayerId, (p) => seatExtra(p.id)).sort(
+    (a, b) => (seatAt.get(a.id) ?? 99) - (seatAt.get(b.id) ?? 99),
+  );
+  // turn order in play direction, without whoever is already out
+  const liveOrder = (pub.direction === 1 ? order : [...order].reverse()).filter((id) => {
+    const gp = pubOf(id);
+    return gp != null && !gp.finished && !gp.bankrupt;
+  });
+  const nextId =
+    phase === "play" && pub.currentTurnPlayerId && liveOrder.length > 1
+      ? liveOrder[(liveOrder.indexOf(pub.currentTurnPlayerId) + 1) % liveOrder.length]
+      : null;
+  const around = phase === "play" && order.length >= 2 && order.length <= (AROUND_MAX[band] ?? 0);
 
-  // --- play submission flow (color wheel / exchange target as needed) ---
+  /* ---------- exchange target / colour / send ---------- */
+  const candidates = pub.players.filter((p) => p.playerId !== currentPlayerId && !p.finished && !p.bankrupt).map((p) => p.playerId);
+  const reasonFor = (seat: FrameSeat): string | undefined => {
+    if (seat.me) return undefined;
+    const gp = pubOf(seat.id);
+    return gp?.bankrupt ? t("allout.bankrupt") : gp?.finished ? t("allout.target.done") : undefined;
+  };
+  const doSend = (chosenColor?: AlloutColor, exchangeTargetId?: string) => {
+    lock();
+    sendAction(ALLOUT_ACTIONS.play, { cards: selected, chosenColor, exchangeTargetId });
+    setColorOpen(false);
+    setPicking(false);
+    setTarget(null);
+  };
   const submitPlay = () => {
-    if (selected.length === 0 || !firstSelected) return;
-    const kind = firstSelected.kind;
-    if (kind === "exchange" && !pendingTarget) {
-      setTargetOpen(true);
+    if (!first) return;
+    if (first.kind === "exchange" && !target) {
+      // a single candidate needs no picking
+      if (candidates.length === 1) {
+        setTarget(candidates[0]!);
+        setColorOpen(true);
+      } else setPicking(true);
       return;
     }
-    if (isColorless(kind)) {
+    if (isColorless(first.kind)) {
       setColorOpen(true);
       return;
     }
-    doSend(undefined, pendingTarget ?? undefined);
+    doSend();
   };
-  const onTargetChosen = (id: string) => {
-    setPendingTarget(id);
-    setTargetOpen(false);
-    setColorOpen(true); // exchange also picks a color
+  const onPickTarget = (id: string) => {
+    setTarget(id);
+    setPicking(false);
+    setColorOpen(true); // an exchange also names the next colour
   };
-  const onColorChosen = (color: AlloutColor) => {
+  // backing out of the colour also drops the target, or a replay would reuse it
+  const cancelDecision = () => {
     setColorOpen(false);
-    doSend(color, pendingTarget ?? undefined);
-  };
-  // Backing out of the color wheel must also drop the target, or an exchange replay
-  // skips the target modal and reuses the stale pick.
-  const onColorCancel = () => {
-    setColorOpen(false);
-    setPendingTarget(null);
-  };
-  const doSend = (chosenColor?: AlloutColor, exchangeTargetId?: string) => {
-    sendAction(ALLOUT_ACTIONS.play, { cards: selected, chosenColor, exchangeTargetId });
-    setSelected([]);
-    setPendingTarget(null);
+    setPicking(false);
+    setTarget(null);
   };
 
-  return (
-    <main className="scr scr--allout">
-      <Backdrop />
+  /* ---------- hand taps ---------- */
+  const colorName = t(`allout.color.${activeColor}`);
+  const topCard = pub.top?.card ?? null;
+  const topWord = !topCard
+    ? null
+    : topCard.kind === "number"
+      ? String(topCard.value)
+      : topCard.kind === "plus2"
+        ? "+2"
+        : topCard.kind === "reverse"
+          ? t("allout.card.reverse")
+          : null;
+  const need = topWord ? fmt(t("allout.s.needBoth"), { color: colorName, value: topWord }) : colorName;
+  const whyNot = (): string =>
+    drawn ? t("allout.lock.drawn") : underAttack ? t("allout.lock.attack") : fmt(t("allout.lock.match"), { need });
+  const opens = (card: TCard): boolean =>
+    drawn ? !!drawnCard && drawnPlayable && (card.id === drawnCard.id || compatible(card, drawnCard)) : startable(card);
+  const onTapCard = (card: TCard) => {
+    if (!acting || picking) return;
+    if (selected.includes(card.id)) {
+      setSelected(selected.filter((id) => id !== card.id));
+      setHint(null);
+      return;
+    }
+    if (first && compatible(card, first)) {
+      setSelected([...selected, card.id]);
+      setHint(null);
+      return;
+    }
+    if (opens(card)) {
+      // another number / kind starts a new set — say why the old one was dropped
+      setSelected([card.id]);
+      setHint(first ? t("allout.lock.multi") : null);
+      return;
+    }
+    setHint(whyNot());
+  };
+  // playable now = may open a play, or joins the set being built
+  const playable = (card: TCard): boolean => (first ? compatible(card, first) || opens(card) : opens(card));
+  // a drawn-card play must contain the drawn card
+  const setHasDrawn = !drawn || !drawnCard || selected.includes(drawnCard.id);
+  const canPlay = acting && selected.length > 0 && setHasDrawn && !picking;
 
-      <header className="topbar">
-        <div className="readout">
-          <div>ALL/OUT/80X-440</div>
-          <div>
-            <span className="readout__lbl">SECTOR_ID: </span>
-            <span className="hot">#{roomState.roomCode}</span>
-          </div>
-          <div>DECK: {pub.doubleDeck ? "×2 (160)" : "×1 (80)"}</div>
-        </div>
-        <div className="ao-round">
-          <span className="lbl">{t("allout.round")}</span>
-          <span className="val">
-            {String(pub.roundNumber).padStart(2, "0")}/{String(pub.totalRounds).padStart(2, "0")}
-          </span>
-        </div>
-        <div className="ao-toolbar">
-          <button className="btn btn--sm" type="button" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}>
-            <span>?</span>
-          </button>
-          <button className="btn btn--sm" type="button" aria-label={t("settings.title")} onClick={() => setSettingsOpen(true)}>
-            <span>⚙</span>
-          </button>
-          {amSeated && pub.phase !== "setup" && pub.phase !== "ended" && !voteOpen ? (
-            <button
-              className="btn btn--sm btn--danger"
-              type="button"
-              disabled={voteCooldown > 0}
-              onClick={() => sendAction(ALLOUT_ACTIONS.proposeEnd)}
-            >
-              <span>
-                ⏻ {voteCooldown > 0 ? fill(t("vote.cooldown"), { s: voteCooldown }) : t("allout.proposeEnd")}
-              </span>
-            </button>
-          ) : null}
-          {/* early-end vote — a small chip in the toolbar (where the propose button
-              was), deliberately NOT a modal so an open vote never blocks the table */}
-          {voteOpen ? (
-            <div className="ao-vote" role="status">
-              <span className="ao-vote__title">{t("allout.vote.title")}</span>
-              <span className="ao-vote__tally">
-                {fill(t("allout.vote.tally"), {
-                  // mirror the server's quorum: only CONNECTED seats count
-                  agree: Object.entries(pub.endVote!.votes).filter(
-                    ([id, v]) => v && roomState.players[id]?.connectionStatus === "online",
-                  ).length,
-                  total: pub.players.filter((p) => roomState.players[p.playerId]?.connectionStatus === "online")
-                    .length,
-                })}
-              </span>
-              {iVoted || !amSeated ? (
-                <span className="ao-vote__waiting">{t("allout.vote.waiting")}</span>
-              ) : (
-                <span className="ao-vote__row">
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--primary"
-                    onClick={() => sendAction(ALLOUT_ACTIONS.voteEnd, { agree: true })}
-                  >
-                    <span>{t("allout.vote.agree")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    onClick={() => sendAction(ALLOUT_ACTIONS.voteEnd, { agree: false })}
-                  >
-                    <span>{t("allout.vote.reject")}</span>
-                  </button>
-                </span>
-              )}
-            </div>
-          ) : null}
-        </div>
-      </header>
+  /* ---------- status ---------- */
+  const turnName = pub.currentTurnPlayerId ? nameOf(pub.currentTurnPlayerId) : "—";
+  let status: FrameStatus;
+  if (phase === "roundEnd") {
+    status = {
+      title: isFinal ? t("allout.result.finalTitle") : fmt(t("allout.result.title"), { n: pub.roundNumber }),
+      detail: t("allout.result.sub"),
+    };
+  } else if (phase === "ended") {
+    status = { title: t("allout.ended") };
+  } else if (picking) {
+    status = {
+      title: t("allout.s.pick"),
+      end: (
+        <Button size="sm" className="ao-cancel" onClick={cancelDecision}>
+          {t("allout.color.cancel")}
+        </Button>
+      ),
+    };
+  } else if (myTurn && covered) {
+    status = { title: t("allout.s.open") };
+  } else if (autoTaking) {
+    status = { title: t("allout.s.autoTake") };
+  } else if (autoPassing) {
+    status = { title: t("allout.s.autoPass") };
+  } else if (myTurn && drawn) {
+    status = { title: t("allout.s.drawn"), detail: hint ?? (selected.length > 0 && !setHasDrawn ? t("allout.lock.drawn") : null) };
+  } else if (myTurn && underAttack) {
+    status = { title: fmt(t("allout.s.attack"), { n: pending }), detail: hint };
+  } else if (myTurn) {
+    status = { title: fmt(t("allout.s.turn"), { need }), detail: hint };
+  } else {
+    status = { title: fmt(t("allout.s.turnOf"), { name: turnName }) };
+  }
+  if (phase === "play" && !picking) status = turnWait.status({ ...status, timerUntil: pub.turnDeadline });
 
-      <section className="ao-stage">
-        {pub.phase === "setup" ? (
-          <SetupView
-            isHost={isHost}
-            rounds={rounds}
-            setRounds={setRounds}
-            bankruptcyOn={bankruptcyOn}
-            setBankruptcyOn={setBankruptcyOn}
-            limit={limit}
-            setLimit={setLimit}
-            onStart={() =>
-              sendAction(ALLOUT_ACTIONS.configure, { totalRounds: rounds, bankruptcyOn, bankruptcyLimit: limit })
-            }
-            t={t}
-          />
-        ) : pub.phase === "play" ? (
-          <PlayView
-            pub={pub}
-            me={me}
-            currentPlayerId={currentPlayerId}
-            ringPlayers={ringPlayers}
-            meIndex={meIndex}
-            selected={selected}
-            firstSelected={firstSelected}
-            toggleCard={toggleCard}
-            onPlay={submitPlay}
-            onDraw={() => sendAction(ALLOUT_ACTIONS.draw)}
-            onPass={() => sendAction(ALLOUT_ACTIONS.pass)}
-            nameOf={nameOf}
-            t={t}
-          />
-        ) : pub.phase === "roundEnd" ? (
-          <RoundEndView pub={pub} canAdvance={amSeated} onNext={() => sendAction(ALLOUT_ACTIONS.nextRound)} nameOf={nameOf} t={t} />
+  /* ---------- dock ---------- */
+  let dock: ReactNode = null;
+  if (!seated) dock = null;
+  else if (phase === "roundEnd") {
+    dock = (
+      <ActionDock>
+        <Button kind="primary" size="lg" className="ao-next" loading={busy} onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.nextRound))}>
+          {isFinal ? t("allout.result.finish") : t("allout.roundEnd.next")}
+        </Button>
+      </ActionDock>
+    );
+  } else if (phase === "play" && acting && !covered) {
+    dock = (
+      <ActionDock>
+        {drawn ? (
+          <Button size="lg" className="ao-pass" disabled={busy || picking} onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.pass))}>
+            {t("allout.play.pass")}
+          </Button>
         ) : (
-          <div className="ao-panel">
-            <p className="ao-wait">{t("allout.ended")}</p>
-          </div>
+          <Button size="lg" className="ao-draw" disabled={busy || picking} onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.draw))}>
+            {underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")}
+          </Button>
         )}
-      </section>
-
-      {colorOpen ? (
-        <div className="modal-backdrop open" role="presentation">
-          <div className="modal ao-colormodal" role="dialog" aria-modal="true">
-            <div className="modal-head">
-              <h3>{t("allout.color.title")}</h3>
-            </div>
-            <div className="modal-body">
-              <div className="ao-wheel">
-                {ALLOUT_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    className="ao-wheel__seg"
-                    data-color={c}
-                    aria-label={t(`allout.color.${c}`)}
-                    onClick={() => onColorChosen(c)}
-                  >
-                    <span>{t(`allout.color.${c}`)}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn" onClick={onColorCancel}>
-                {t("allout.color.cancel")}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {targetOpen ? (
-        <div className="modal-backdrop open" role="presentation">
-          <div className="modal ao-targetmodal" role="dialog" aria-modal="true">
-            <div className="modal-head">
-              <h3>{t("allout.target.title")}</h3>
-            </div>
-            <div className="modal-body">
-              <div className="ao-targets">
-                {pub.players
-                  .filter((p) => p.playerId !== currentPlayerId && !p.finished)
-                  .map((p) => (
-                    <button key={p.playerId} type="button" className="ao-target" onClick={() => onTargetChosen(p.playerId)}>
-                      <AvatarImg avatarKey={roomState.players[p.playerId]?.avatarKey} themeId={roomState.players[p.playerId]?.themeId} />
-                      <span>{nameOf(p.playerId)}</span>
-                      <span className="ao-target__count">{p.handCount}</span>
-                    </button>
-                  ))}
-              </div>
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn" onClick={() => setTargetOpen(false)}>
-                {t("allout.target.cancel")}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <RulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        title={t("allout.rules.title")}
-        paragraphs={[
-          t("allout.rules.p1"),
-          t("allout.rules.p2"),
-          t("allout.rules.p3"),
-          t("allout.rules.p4"),
-          t("allout.rules.p5"),
-          t("allout.rules.p6"),
-          t("allout.rules.p7"),
-        ]}
-      />
-    </main>
-  );
-};
-
-type TFn = (key: string) => string;
-
-// ---------------------------------------------------------------- setup
-const SetupView = ({
-  isHost,
-  rounds,
-  setRounds,
-  bankruptcyOn,
-  setBankruptcyOn,
-  limit,
-  setLimit,
-  onStart,
-  t,
-}: {
-  isHost: boolean;
-  rounds: number;
-  setRounds: (fn: (n: number) => number) => void;
-  bankruptcyOn: boolean;
-  setBankruptcyOn: (v: boolean) => void;
-  limit: number;
-  setLimit: (fn: (n: number) => number) => void;
-  onStart: () => void;
-  t: TFn;
-}) => {
-  if (!isHost) {
-    return (
-      <div className="ao-panel ao-setup">
-        <h2 className="ao-h">{t("allout.setup.title")}</h2>
-        <p className="ao-wait">{t("allout.setup.waitingHost")}</p>
-      </div>
+        <Button kind="primary" size="lg" className="ao-play" disabled={!canPlay} loading={busy} onClick={submitPlay}>
+          {selected.length > 0 ? fmt(t("allout.play.playN"), { n: selected.length }) : t("allout.play.play")}
+        </Button>
+      </ActionDock>
     );
   }
-  return (
-    <div className="ao-panel ao-setup">
-      <h2 className="ao-h">{t("allout.setup.title")}</h2>
-      <div className="ao-field">
-        <span className="ao-field__label">{t("allout.setup.rounds")}</span>
-        <div className="ao-stepper">
-          <button type="button" className="btn btn--sm" onClick={() => setRounds((n) => Math.max(ALLOUT_ROUNDS_MIN, n - 1))}>
-            −
-          </button>
-          <span className="ao-stepper__v">{rounds}</span>
-          <button type="button" className="btn btn--sm" onClick={() => setRounds((n) => Math.min(ALLOUT_ROUNDS_MAX, n + 1))}>
-            ＋
-          </button>
-        </div>
-      </div>
-      <div className="ao-field">
-        <span className="ao-field__label">{t("allout.setup.bankruptcy")}</span>
-        <div className="ao-seg">
-          <button type="button" className={`ao-seg__btn${!bankruptcyOn ? " is-on" : ""}`} onClick={() => setBankruptcyOn(false)}>
-            {t("allout.setup.bankruptcyOff")}
-          </button>
-          <button type="button" className={`ao-seg__btn${bankruptcyOn ? " is-on" : ""}`} onClick={() => setBankruptcyOn(true)}>
-            {t("allout.setup.bankruptcyOn")}
-          </button>
-        </div>
-      </div>
-      {bankruptcyOn ? (
-        <>
-          <p className="ao-hint">{t("allout.setup.bankruptcyDesc")}</p>
-          <div className="ao-field">
-            <span className="ao-field__label">{t("allout.setup.limit")}</span>
-            <div className="ao-stepper">
-              <button type="button" className="btn btn--sm" onClick={() => setLimit((n) => Math.max(ALLOUT_BANKRUPT_MIN, n - 1))}>
-                −
-              </button>
-              <span className="ao-stepper__v">{limit}</span>
-              <button type="button" className="btn btn--sm" onClick={() => setLimit((n) => Math.min(ALLOUT_BANKRUPT_MAX, n + 1))}>
-                ＋
-              </button>
-            </div>
-          </div>
-        </>
-      ) : null}
-      <button type="button" className="btn btn--primary ao-cta" onClick={onStart}>
-        {t("allout.setup.start")}
-      </button>
-    </div>
-  );
-};
 
-// ---------------------------------------------------------------- play
-const PlayView = ({
-  pub,
-  me,
-  currentPlayerId,
-  ringPlayers,
-  meIndex,
-  selected,
-  firstSelected,
-  toggleCard,
-  onPlay,
-  onDraw,
-  onPass,
-  nameOf,
-  t,
-}: {
-  pub: AlloutPublicState;
-  me: AlloutPrivateState | null;
-  currentPlayerId: string | null;
-  ringPlayers: RingPlayer[];
-  meIndex: number;
-  selected: string[];
-  firstSelected: TCard | null;
-  toggleCard: (card: TCard) => void;
-  onPlay: () => void;
-  onDraw: () => void;
-  onPass: () => void;
-  nameOf: (id: string) => string;
-  t: TFn;
-}) => {
-  const myTurn = pub.currentTurnPlayerId === currentPlayerId;
-  const drawn = pub.drawnPendingPlayerId === currentPlayerId;
-  const drawnCard = drawn && me ? me.hand.find((c) => c.id === me.drawnCardId) : undefined;
-  const underAttack = pub.pendingAttack > 0;
-  const turnName = pub.currentTurnPlayerId ? nameOf(pub.currentTurnPlayerId) : "—";
-  const activeColor = pub.top?.color ?? "red";
-
-  // Under attack: do I hold any card that can respond? (mirror of server rules)
-  const hasResponse =
-    !me || !underAttack ? true : me.hand.some((c) => canStart(c, pub.top, activeColor, pub.pendingAttack));
-
-  // After drawing: can the drawn card lead a legal set? The played set must
-  // include the drawn card; a same-value/kind sibling can supply the color match.
-  const drawnPlayable = ((): boolean => {
-    if (!drawn || !drawnCard || !me || !pub.top) return true;
-    const k = drawnCard.kind;
-    if (k === "plus4" || k === "plus7" || k === "exchange" || k === "wild") return true;
-    if (k === "shield" || k === "reflect") return false;
-    const siblings = me.hand.filter((c) => compatible(c, drawnCard));
-    const colorMatch = siblings.some((c) => "color" in c && c.color === activeColor);
-    if (k === "number") {
-      return (pub.top.card.kind === "number" && pub.top.card.value === drawnCard.value) || colorMatch;
-    }
-    return pub.top.card.kind === k || colorMatch; // plus2 / reverse
-  })();
-
-  // No decision left for the player → act automatically after a short beat so
-  // they see WHY (banner + pile pulse) instead of a dead "받기/패스" button.
-  const autoTaking = myTurn && underAttack && !drawn && !hasResponse;
-  const autoPassing = myTurn && drawn && !drawnPlayable;
-  useEffect(() => {
-    if (!autoTaking && !autoPassing) return;
-    const timer = setTimeout(() => (autoTaking ? onDraw() : onPass()), autoTaking ? 1600 : 1300);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoTaking, autoPassing]);
-
-  const pickable = (card: TCard): boolean => {
-    if (!myTurn) return false;
-    if (selected.includes(card.id)) return true;
-    if (selected.length === 0) {
-      if (drawn) {
-        if (!drawnPlayable || !drawnCard) return false;
-        return card.id === me?.drawnCardId || compatible(card, drawnCard);
-      }
-      return canStart(card, pub.top, activeColor, pub.pendingAttack);
-    }
-    return firstSelected ? compatible(card, firstSelected) : false;
-  };
-  const glowing = (card: TCard): boolean =>
-    myTurn &&
-    selected.length === 0 &&
-    (drawn
-      ? drawnPlayable && card.id === me?.drawnCardId
-      : canStart(card, pub.top, activeColor, pub.pendingAttack));
-  const canStartAny = !me ? true : me.hand.some((c) => canStart(c, pub.top, activeColor, pub.pendingAttack));
-  const drawPulse = myTurn && !underAttack && !drawn && !canStartAny;
-
-  return (
-    <div className="ao-play">
-      <AlloutRing
-        players={ringPlayers}
-        meIndex={meIndex}
-        top={pub.top}
-        direction={pub.direction}
-        pendingAttack={pub.pendingAttack}
-        shaking={autoTaking}
-        lastPlay={pub.lastPlay}
-        lastDraw={pub.lastDraw}
-        youLabel={t("allout.you")}
-      />
-
-      <div className="ao-status">
-        {myTurn ? (
-          <span className="ao-status__turn">{t("allout.play.yourTurn")}</span>
-        ) : (
-          <span className="ao-status__wait">{fill(t("allout.play.turnOf"), { name: turnName })}</span>
-        )}
-        <span className="ao-status__hint">
-          {underAttack ? fill(t("allout.play.attackHint"), { n: pub.pendingAttack }) : t("allout.play.lead")}
-        </span>
-        <span className="ao-status__hint ao-status__hint--mute">{t("allout.play.multiHint")}</span>
-      </div>
-
-      <div className="ao-hand">
-        {(me?.hand ?? []).map((card) => {
-          const can = pickable(card);
-          return (
-            <AlloutCardFace
-              key={card.id}
-              card={card}
-              selected={selected.includes(card.id)}
-              glow={glowing(card)}
-              dim={(!myTurn || !can) && !selected.includes(card.id)}
-              onClick={can ? () => toggleCard(card) : undefined}
-            />
-          );
-        })}
-      </div>
-
-      {autoTaking || autoPassing ? (
-        <div className="ao-actions">
-          <span className="ao-autobanner" role="status">
-            {autoTaking ? fill(t("allout.play.autoTake"), { n: pub.pendingAttack }) : t("allout.play.autoPass")}
-          </span>
-        </div>
+  /* ---------- private zone ---------- */
+  const privateZone =
+    seated && phase === "play" && hand.length > 0 && !iAmOut ? (
+      covered ? (
+        <HandCover label={t("allout.cover")} onOpen={uncover} />
       ) : (
-        <div className="ao-actions">
-          <button type="button" className="btn btn--primary" disabled={!myTurn || selected.length === 0} onClick={onPlay}>
-            {selected.length > 1 ? fill(t("allout.play.playN"), { n: selected.length }) : t("allout.play.play")}
-          </button>
-          {drawn ? (
-            <button type="button" className="btn" disabled={!myTurn} onClick={onPass}>
-              {t("allout.play.pass")}
+        <AlloutHand
+          cards={hand}
+          selected={selected}
+          drawnId={drawn ? (mine?.drawnCardId ?? null) : null}
+          dimOf={(card) => acting && !selected.includes(card.id) && !playable(card)}
+          interactive={acting && !picking}
+          onTap={onTapCard}
+        />
+      )
+    ) : iAmOut ? (
+      myPub.bankrupt ? (
+        <HandNote title={t("allout.bankruptNote")} sub={fmt(t("allout.bankruptSub"), { n: pub.bankruptcyLimit })} />
+      ) : (
+        <HandNote title={fmt(t("allout.out"), { rank: rankLabel(lang, myPub.rank ?? 1) })} />
+      )
+    ) : undefined;
+
+  /* ---------- end vote ---------- */
+  const voteOpen = pub.endVote != null;
+  const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
+  const menu: FrameMenuItem[] =
+    seated && phase !== "ended" && !voteOpen
+      ? [
+          {
+            id: "endVote",
+            label: t("frame.menu.endVote"),
+            icon: "flag",
+            disabled: voteCooldown > 0,
+            sub: voteCooldown > 0 ? fmt(t("frame.vote.cooldown"), { s: voteCooldown }) : undefined,
+            onSelect: () => sendAction(ALLOUT_ACTIONS.proposeEnd),
+          },
+        ]
+      : [];
+
+  const auto = autoTaking ? "take" : autoPassing ? "pass" : undefined;
+  return (
+    <>
+      <GameFrame
+        {...frame}
+        round={{ current: pub.roundNumber, total: pub.totalRounds }}
+        spectator={!seated}
+        onSkipSeat={turnWait.onSkipSeat}
+        skippable={turnWait.skippable}
+        status={status}
+        players={{
+          display: around ? "stage" : "auto",
+          seats,
+          turnBased: phase === "play",
+          order: phase === "play" ? liveOrder : order,
+          select: picking && !around ? { candidates, onPick: onPickTarget, reasonFor } : null,
+        }}
+        privateZone={privateZone}
+        dock={dock}
+        menu={menu}
+        endVote={
+          voteOpen
+            ? {
+                agree: pub.endVote!.agreeCount,
+                connected: pub.endVote!.connectedCount,
+                needed: pub.endVote!.needed,
+                voted: iVoted,
+                onVote: seated ? (agree) => sendAction(ALLOUT_ACTIONS.voteEnd, { agree }) : undefined,
+              }
+            : null
+        }
+      >
+        {phase === "play" ? (
+          <div className={`ao-table${around ? " ao-table--around" : ""}${picking ? " is-picking" : ""}`} data-auto={auto} data-attack={pending} data-color={activeColor}>
+            {around
+              ? aroundSeats(order, seated ? currentPlayerId : null).map((pos) => {
+                  const seat = seats.find((s) => s.id === pos.id);
+                  if (!seat) return null;
+                  const pickable = candidates.includes(seat.id);
+                  return (
+                    <div
+                      className="ao-seat"
+                      key={seat.id}
+                      style={{ "--ao-x": pos.x, "--ao-y": pos.y } as CSSProperties}
+                    >
+                      <StageSeat
+                        seat={seat}
+                        shape="row"
+                        size="sm"
+                        sub={seat.id === nextId ? t("frame.seat.next") : undefined}
+                        onPress={picking && !seat.me ? () => onPickTarget(seat.id) : undefined}
+                        disabled={picking && !pickable}
+                        disabledReason={picking && !pickable ? reasonFor(seat) : undefined}
+                      />
+                    </div>
+                  );
+                })
+              : null}
+            <Center around={around} fitKey={`${band}|${drawn ? 1 : 0}|${underAttack ? 1 : 0}`}>
+              <StageFeed feed={feed} />
+              <div className="ao-center__cards">
+                <div className="ao-deck">
+                  <CardBack className="ao-card ao-card--table" />
+                  <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>
+                </div>
+                {topCard ? <AlloutCardFace key={topCard.id} card={topCard} size="table" className="ao-top" /> : null}
+              </div>
+              <div className="ao-chips">
+                <span className={`ui-chip ao-color ao-color--${activeColor}`}>
+                  <ColorShape color={activeColor} />
+                  <span>{fmt(t("allout.color.now"), { color: colorName })}</span>
+                </span>
+                <span
+                  className="ui-chip ao-dirchip"
+                  role="img"
+                  aria-label={t(pub.direction === 1 ? "allout.dir.cw" : "allout.dir.ccw")}
+                  title={t(pub.direction === 1 ? "allout.dir.cw" : "allout.dir.ccw")}
+                >
+                  <DirectionIcon clockwise={pub.direction === 1} />
+                </span>
+                {underAttack ? (
+                  <Chip kind="warning" icon="warning" className="ao-attack">
+                    {fmt(t("allout.attack"), { n: pending })}
+                  </Chip>
+                ) : null}
+              </div>
+              {drawn && drawnCard ? (
+                <div className="ao-drawn">
+                  <span className="ao-drawn__label">{t("allout.drawnLabel")}</span>
+                  <AlloutCardFace card={drawnCard} size="table" />
+                </div>
+              ) : null}
+            </Center>
+          </div>
+        ) : phase === "roundEnd" ? (
+          <AlloutRoundResult pub={pub} ranking={ranking} roomState={roomState} meId={currentPlayerId} />
+        ) : null}
+      </GameFrame>
+
+      {/* one person's decision, open on this device only: nobody else's status changes */}
+      <Sheet open={colorOpen} onClose={cancelDecision} title={t("allout.color.title")} variant="dialog" className="ao-colorsheet">
+        <div className="ao-colors">
+          {ALLOUT_COLORS.map((color) => (
+            <button
+              key={color}
+              type="button"
+              className={`ao-colorbtn ao-color--${color}`}
+              data-color={color}
+              onClick={() => doSend(color, target ?? undefined)}
+            >
+              <ColorShape color={color} />
+              <span>{t(`allout.color.${color}`)}</span>
             </button>
-          ) : underAttack ? (
-            <button type="button" className="btn btn--danger" disabled={!myTurn} onClick={onDraw}>
-              {fill(t("allout.play.take"), { n: pub.pendingAttack })}
-            </button>
-          ) : (
-            <button type="button" className={`btn${drawPulse ? " is-pulse" : ""}`} disabled={!myTurn} onClick={onDraw}>
-              {t("allout.play.draw")} · {pub.drawPileCount}
-            </button>
-          )}
+          ))}
         </div>
-      )}
+        <Button className="ao-colors__cancel" onClick={cancelDecision}>
+          {t("allout.color.cancel")}
+        </Button>
+      </Sheet>
+    </>
+  );
+};
+
+/** The middle of the table. Around a ring of seats it sits in the centre as it
+    is; alone on a phone it shrinks to fit before anything is cut off. */
+const Center = ({ around, fitKey, children }: { around: boolean; fitKey: string; children: ReactNode }) =>
+  around ? (
+    <div className="ao-center">{children}</div>
+  ) : (
+    <FitBox fitKey={fitKey} className="ao-fit">
+      <div className="ao-center">{children}</div>
+    </FitBox>
+  );
+
+/* ---------- hand ----------
+   Cards overlap just enough to fit and never show less than 44px each; past
+   that only this row scrolls sideways and a "+n" marker says how many more. */
+const AlloutHand = ({
+  cards,
+  selected,
+  drawnId,
+  dimOf,
+  interactive,
+  onTap,
+}: {
+  cards: TCard[];
+  selected: string[];
+  drawnId: string | null;
+  dimOf: (card: TCard) => boolean;
+  interactive: boolean;
+  onTap: (card: TCard) => void;
+}) => {
+  const t = useT();
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [box, setBox] = useState({ width: 0, card: 52, left: 0 });
+
+  useLayoutEffect(() => {
+    if (!el) return;
+    let raf = 0;
+    const measure = () => {
+      const card = el.querySelector<HTMLElement>(".ao-card")?.offsetWidth ?? 52;
+      setBox((prev) =>
+        prev.width === el.clientWidth && prev.card === card && prev.left === el.scrollLeft
+          ? prev
+          : { width: el.clientWidth, card, left: el.scrollLeft },
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
+    });
+    ro.observe(el);
+    el.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      el.removeEventListener("scroll", measure);
+    };
+  }, [el, cards.length]);
+
+  const step = box.width > 0 ? handStep(box.width - 4, box.card, cards.length) : box.card + 6;
+  const scrolls = box.width > 0 && box.card + step * (cards.length - 1) > box.width + 1;
+  // cards whose first 44px are still off to the right
+  const shown = box.width > 0 ? Math.floor((box.left + box.width - 44) / step) + 1 : cards.length;
+  const more = scrolls ? Math.max(0, cards.length - shown) : 0;
+
+  return (
+    <div className="ao-handwrap">
+      <div
+        ref={setEl}
+        className={`ao-hand${scrolls ? " is-scroll" : ""}`}
+        data-cards={cards.length}
+        data-step={Math.round(step)}
+        style={{ "--ao-step": `${step - box.card}px` } as CSSProperties}
+      >
+        {cards.map((card) => (
+          <AlloutCardFace
+            key={card.id}
+            card={card}
+            selected={selected.includes(card.id)}
+            state={dimOf(card) ? "dim" : "normal"}
+            drawn={card.id === drawnId}
+            onClick={interactive ? () => onTap(card) : undefined}
+          />
+        ))}
+      </div>
+      {more > 0 ? (
+        <span className="ao-hand__more" aria-hidden="true">
+          {fmt(t("allout.more"), { n: more })} →
+        </span>
+      ) : null}
     </div>
   );
 };
 
-// ---------------------------------------------------------------- round end
-const RoundEndView = ({
+/* ---------- round result ---------- */
+const AlloutRoundResult = ({
   pub,
-  canAdvance,
-  onNext,
-  nameOf,
-  t,
+  ranking,
+  roomState,
+  meId,
 }: {
   pub: AlloutPublicState;
-  canAdvance: boolean;
-  onNext: () => void;
-  nameOf: (id: string) => string;
-  t: TFn;
+  ranking: string[];
+  roomState: GameScreenProps["roomState"];
+  meId: string | null;
 }) => {
-  const ranking = pub.lastRoundRanking ?? pub.order;
-  const isFinal = pub.roundNumber >= pub.totalRounds;
-  return (
-    <div className="ao-panel ao-roundend">
-      <h2 className="ao-h">{fill(t("allout.roundEnd.title"), { n: pub.roundNumber })}</h2>
-      <div className="ao-table">
-        <div className="ao-table__head">
-          <span>{t("allout.roundEnd.rankCol")}</span>
-          <span />
-          <span>{t("allout.roundEnd.scoreCol")}</span>
-        </div>
-        {ranking.map((id, index) => {
-          const p = pub.players.find((x) => x.playerId === id);
-          return (
-            <div className="ao-table__row" key={id}>
-              <span className="ao-table__rank">{index + 1}</span>
-              <span className="ao-table__name">{nameOf(id)}</span>
-              <span className="ao-table__score">{p?.cumulativeScore ?? 0}</span>
-            </div>
-          );
-        })}
-      </div>
-      {canAdvance ? (
-        <button type="button" className="btn btn--primary ao-cta" onClick={onNext}>
-          {isFinal ? t("allout.roundEnd.finish") : t("allout.roundEnd.next")}
-        </button>
-      ) : null}
-    </div>
-  );
+  const t = useT();
+  const rows: ResultRowData[] = ranking.map((id, i) => {
+    const gp = pub.players.find((p) => p.playerId === id);
+    const total = gp?.cumulativeScore ?? 0;
+    const player = roomState.players[id];
+    return {
+      id,
+      rank: i + 1,
+      nickname: player?.nickname ?? "—",
+      avatarKey: player?.avatarKey,
+      me: id === meId,
+      offline: player ? player.connectionStatus !== "online" : false,
+      first: i === 0,
+      last: ranking.length > 2 && i === ranking.length - 1,
+      value: (
+        <span className="hk-score">
+          {gp?.bankrupt
+            ? fmt(t("allout.result.bankrupt"), { n: total })
+            : (gp?.handCount ?? 0) > 0
+              ? fmt(t("allout.result.left"), { k: gp!.handCount, n: total })
+              : fmt(t("allout.result.done"), { n: total })}
+        </span>
+      ),
+    };
+  });
+  return <RoundResult rows={rows} />;
 };

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { AVATARS, DEFAULT_AVATAR_ID } from "../design/avatars";
+import { AVATARS, DEFAULT_AVATAR_ID, resolveAvatar } from "../design/avatars";
 import { storage } from "./storage";
 
 /* local player identity (nickname + chosen avatar), persisted.
@@ -10,7 +10,12 @@ const AVATAR_KEY = "oneshot.avatar";
    first one — otherwise every new player at the table looks identical. */
 const initialAvatarId = (): string => {
   const stored = globalThis.localStorage?.getItem(AVATAR_KEY);
-  if (stored) return stored;
+  if (stored) {
+    // a key from the previous avatar set maps onto one of the new characters
+    const id = resolveAvatar(stored).id;
+    if (id !== stored) globalThis.localStorage?.setItem(AVATAR_KEY, id);
+    return id;
+  }
   const pick = AVATARS[Math.floor(Math.random() * AVATARS.length)]?.id ?? DEFAULT_AVATAR_ID;
   globalThis.localStorage?.setItem(AVATAR_KEY, pick);
   return pick;
