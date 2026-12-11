@@ -4,7 +4,10 @@
 실제 제품 코드는 **`apps/oneshot/`** 안에만 있다. 루트의 다른 폴더/프로토타입은 배포 대상이 아니다.
 
 > 이 문서는 **이 프로젝트의 규칙**이다. 새 화면·게임을 만들 때 반드시 따른다.
-> 특히 **"두 테마(cyber·cozy)와 두 언어(ko·en)가 항상 같이 동작해야 한다"** 는 게 핵심 불변식이다.
+> 특히 **"두 테마(pop·arcade)와 두 언어(ko·en)가 항상 같이 동작해야 한다"** 는 게 핵심 불변식이다.
+> 테마 id는 `pop`(밝음) · `arcade`(어둠) 둘뿐이다. 예전 `cyber`·`cozy`는 없어졌고, 저장된 값은 `cyber→arcade`, `cozy→pop`으로 옮겨진다.
+> 디자인 원본은 `product/인계.md`, `product/project.json`(토큰·화면 명세)이다.
+> 게임 화면은 전부 **게임 틀(`games/frame`)** 위에 있고(§4-D), 방 수준 기능(나가기·방장 넘기기·구경·이어하기·재촉/건너뛰기)은 **§9**에 있다.
 > QA는 화면 단위 렌더 검사(§5)로 끝나지 않는다 — **§6 유저 여정 QA**를 반드시 함께 돈다.
 > (화면 단위 QA만 반복하다 Enter=엉뚱한 버튼, URL≠실제 방, 초대 링크에 풀 홈 노출을 전부 놓친 전적이 있다.)
 
@@ -25,20 +28,33 @@ corepack pnpm -r typecheck
 corepack pnpm -r test                        # shared + client + server 유닛
 corepack pnpm --filter @oneshot/client build # 클라이언트는 빌드까지 통과시킨다
 
-# e2e (dev 서버 2개가 떠 있어야 한다) — 파일 단위로 나눠서 돌린다
+# e2e (서버 2개가 떠 있어야 한다) — 파일 단위로 나눠서 돌린다
 cd apps/oneshot/e2e && npx playwright test rummikub
+
+# e2e를 믿을 만하게 돌리는 법: 빌드본을 빈 포트에 띄운다 (HMR 흔들림 없음, dev 서버와 안 겹침)
+cd apps/oneshot/client && VITE_WS_URL=ws://127.0.0.1:2611 VITE_API_URL=http://127.0.0.1:2611 \
+  VITE_PUBLIC_ORIGIN=http://127.0.0.1:5211 npx vite build --outDir /tmp/oneshot-dist --emptyOutDir
+cd ../server && SERVER_PORT=2611 PUBLIC_ORIGIN=http://127.0.0.1:5211 npx tsx src/index.ts &
+cd ../client && npx vite preview --outDir /tmp/oneshot-dist --port 5211 --strictPort --host 127.0.0.1 &
+cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-host.spec.ts
 ```
 
 - pnpm은 `corepack pnpm`으로 호출한다(전역 pnpm 없을 수 있음).
 - **pnpm 명령은 `apps/oneshot/` 안에서 실행한다.** workspace 루트가 여기다(리포 루트 아님). 리포 루트에서 돌리면 `vitest: command not found`로 실패한다.
 - `.env`는 git-ignored다. `setup.sh`가 `*/.env.example`에서 생성한다.
-- **모든 상태/에러 페이지는 `/_states` 라우트에서 한눈에 미리볼 수 있다.**
+- **모든 상태/에러 페이지는 `/_states` 라우트에서 한눈에 미리볼 수 있다.** 게임 틀은 `/_frame?n=8&turn=1&host=1&wait=off…`로 가짜 플레이어와 함께 띄운다(`games/frame/README.md`).
+- `--outDir`을 따로 주는 이유: `client/dist`는 서버가 정적 서빙하는 배포 산출물이라, 테스트용 주소가 박힌 빌드로 덮지 않는다.
+- 서버 코드를 고쳤으면 `tsx src/index.ts`(watch 아님)를 다시 띄운다. 클라이언트를 고쳤으면 다시 빌드한다 — **e2e가 도는 중에 빌드하면 그 스펙이 깨진다.**
+- **토큰·아이콘은 손으로 치지 않고 생성한다.** `product/project.json`의 토큰이나 아이콘 목록이 바뀌면 `apps/oneshot/client`에서
+  `node scripts/gen-tokens.mjs`(→ `src/design/tokens.generated.css`) · `node scripts/gen-icons.mjs`(→ `src/ui/icons.generated.ts`)를 다시 돌린다.
+- **방 코드 길이는 서버 `ROOM_CODE_LENGTH`와 클라이언트 `VITE_ROOM_CODE_LENGTH`가 같아야 한다**(디자인 기준 4칸). 어긋나면 코드 칸에 코드를 다 넣을 수 없다.
+- 글꼴은 `@fontsource/*`로 직접 서빙한다(Do Hyeon · Gothic A1 · IBM Plex Sans KR · Archivo Black · Press Start 2P). 외부 글꼴 CDN을 쓰지 않는다.
 - **⚠️ e2e 전체를 한 번에 돌리지 마라.** 서버가 방 생성을 **분당 30개**로 제한하는데
   (`createRoomLimiter`, `server/src/index.ts`) 전체 스위트는 그보다 훨씬 많이 만든다 → 관계없는 스펙들이
   로비 대신 `SYS//ERR` 화면을 만나 무더기로 실패한다. env 우회 스위치는 없다.
   **파일 단위로, 사이에 ~70초를 두고** 돌려야 신뢰할 수 있는 신호가 나온다.
-- **`e2e/tests/cardux.spec.ts`는 깨끗한 체크아웃에서도 실패한다.** 소스에 없는 `.ao-colorchip`을 기다린다.
-  내 변경 탓으로 오해하지 말 것 — 의심되면 `git stash` 후 재현해 baseline과 대조한다.
+- e2e는 Pixel 7(`mobile-chrome`)과 데스크톱(`desktop-chrome`) 두 프로젝트로 돈다. 데스크톱 뷰포트(1280)는 **넓은 화면 구간**이라
+  로비 도크가 없고 플레이어가 레일·둘러앉기로 바뀐다 — 폰 전용 배치를 단언하는 여정은 컨텍스트에 뷰포트를 직접 준다.
 - 배포·환경변수·아키텍처 개요는 루트 [`README.md`](./README.md)에 있다.
 
 ---
@@ -47,51 +63,86 @@ cd apps/oneshot/e2e && npx playwright test rummikub
 
 | 영역 | 위치 |
 |---|---|
-| 디자인 토큰 + 공용 컴포넌트 CSS | `client/src/design/terminal.css` |
-| 화면별 레이아웃 CSS (`.scr--*`) | `client/src/app/app.css` |
-| 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`) |
-| 다국어 | `client/src/i18n/index.ts` (`useT`, `gameTitle`, `gameTagline`) |
-| 아바타 | `client/src/design/avatars.ts` + `public/themes/<theme>/avatars/` |
-| 게임 표시 메타 | `client/src/design/games.ts` (`GAME_META`, `GAME_ORDER`, `gameThumb`) |
-| **게임 화면 레지스트리** | `client/src/games/registry.tsx` (`GAME_SCREENS`, `GameScreenProps`) — 새 게임 화면은 여기 한 줄만 추가 |
-| 공용 React 컴포넌트 | `client/src/ui/terminal.tsx` (`Backdrop`, `AvatarImg`, `GameRail`, `SettingsModal`, `RulesModal`) |
+| 디자인 토큰(생성물) | `client/src/design/tokens.generated.css` ← `client/scripts/gen-tokens.mjs` ← `product/project.json` |
+| 토큰 파생값·문서 기본값·전역 리셋 | `client/src/design/base.css` (`--shadow-raised` 등 파생값, `body` 기본값, `box-sizing`, `.scr`·`.app-shell`) |
+| 공용 UI 키트(컴포넌트 + CSS) | `client/src/ui/kit.tsx` + `client/src/design/kit.css` (`Button`·`IconButton`·`Chip`·`TextField`·`CodeField`·`Stepper`·`Segmented`·`Toggle`·`Avatar`·`PlayerSeat`·`TopBar`·`GameCard`·`Sheet`·`ConfirmDialog`·`Toast`·`Banner`·`EmptyState`·`Icon`) |
+| UI 아이콘·게임 글리프(생성물) | `client/src/ui/icons.generated.ts` ← `client/scripts/gen-icons.mjs` (팝=Phosphor, 아케이드=Pixelarticons, 인라인 SVG) |
+| 허브 화면 레이아웃 CSS (`.scr--home/join/lobby/results/state`) | `client/src/app/hub.css` |
+| 허브 화면 | `client/src/lobby/HomeScreen.tsx`·`JoinScreen.tsx`(이어하기·구경 입장), `client/src/room/RoomScreen.tsx`(로비)·`GamePicker.tsx`·`GameDetailSheet.tsx`·`Invite.tsx`·`ResultsScreen.tsx`, 게임 표시 문구 헬퍼 `room/gameInfo.ts` |
+| **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`) — §9 |
+| 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 재연결 루프) · `client/src/transport/ColyseusRoomTransport.ts`(닫힘 코드 → 오류 이벤트) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API) |
+| 설정 시트 | `client/src/ui/SettingsSheet.tsx` (`SettingsModal`, 게임 화면도 이걸 쓴다) |
+| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`, CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **11개 게임 전부 이 틀 위에 있다** |
+| 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/upstage/handKit.tsx`, 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/chess/duel.tsx`(체스·오목) |
+| 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`, `normalizeThemeId`) |
+| 다국어 | `client/src/i18n/index.ts` (`useT`, `fmt`, `gameTitle`, `gameRules`) |
+| 아바타 | `client/src/design/avatars.ts`(캐릭터 01~10 + 빈자리 00, 옛 키 매핑) + `public/themes/<theme>/avatars/` |
+| 게임 표시 메타 | `client/src/design/games.ts` (`GAME_META`, `GAME_ORDER`, `ADULT_GAMES`, `gameThumb`, **`GAME_THUMB_IDS`** = 썸네일 PNG가 있는 게임 — §4-G) |
+| **게임 화면 레지스트리** | `client/src/games/registry.tsx` (`GAME_SCREENS`, `GameScreenProps`) — 새 게임 화면은 여기 한 줄만 추가. 시작 전 옵션 카드는 `GAME_LOBBY_SETUP`, 결과 문구는 `GAME_RESULT_VIEWS`, 결과 화면 전체를 직접 그리면 `GAME_RESULT_SCREENS` |
 | 전체화면 | `client/src/ui/useFullscreen.ts` (`useAutoFullscreen`, `useFullscreenPref`) — 터치 기기에서만 자동 진입 |
 | 스크롤 없는 레이아웃 fit | `client/src/games/rummikub/fit.ts` (`useFitTarget`, `useFitHand/Board/Rail`) — §8 |
-| 상태/에러 페이지 | `client/src/ui/states.tsx` (`StateScreen`, `StateKind`) |
-| 화면 라우팅 | `client/src/app/App.tsx` (게임 phase면 `GAME_SCREENS`에서 조회해 자동 렌더) |
-| 서버 게임 규칙 | `server/src/games/<id>/`, 계약은 `server/src/games/GameModule.ts`, 등록은 `server/src/games/registry.ts` |
-| 서버 진입점·보안 | `server/src/index.ts` (helmet·compression·rate-limit·CORS·정적 서빙), env는 `server/src/config/env.ts` |
+| 상태/에러 페이지 | `client/src/ui/states.tsx` (`StateScreen`, `StateKind`) + `ui/StatusScreen.tsx` |
+| 화면 켜두기 | `client/src/ui/useWakeLock.ts` (게임 중 Wake Lock, 미지원 기기는 설정 줄 자체가 없음) |
+| 화면 라우팅 | `client/src/app/App.tsx` (게임 phase면 `GAME_SCREENS`의 로더를 `useGameScreen`으로 받아 자동 렌더, 방에 들어오면 전부 미리 받음) |
+| 서버 게임 규칙 | `server/src/games/<id>/`, 계약은 `server/src/games/GameModule.ts`, 등록은 `server/src/games/registry.ts`, 종료 투표 공용 `server/src/games/endVote.ts` |
+| 서버 방(멤버·방장·관전·이어하기·건너뛰기) | `server/src/rooms/PartyRoomCore.ts`(규칙, 테스트 `server/tests/RoomFeatures.test.ts`·`TurnTimers.test.ts`) · `PartyRoom.ts`(Colyseus 접착) · `RoomRegistry.ts`(미리보기 요약) — §9 |
+| 프로토콜 | `shared/src/protocol/messages.ts`(메시지·`RoomNotice`·`CLOSE_CODES`) · `protocol/errors.ts`(`ErrorCode`) · `schema/domain.ts`(`PartyRoomState`·`StartBlock`·`TurnWait`·`AVATAR_IDS`) |
+| 서버 진입점·보안 | `server/src/index.ts` (helmet·**CSP**·compression·rate-limit·CORS·정적 서빙), env는 `server/src/config/env.ts`. CSP는 `self`만 허용한다 — 외부 스크립트·글꼴·이미지·API 호스트를 쓰려면 여기 지시어부터 고친다(안 고치면 운영에서만 조용히 막힌다) |
 | 게임 카탈로그 / 타입 | `shared/src/games/catalog.ts` (`gameCatalog`), `shared/src/schema/domain.ts` (`GameId`) |
 
-**테마는 최상위 개념이다.** 토큰은 `terminal.css`의 `:root`(= **CYBER** 기본) 와
-`[data-theme="cozy"]` 블록(= **COZY** 오버라이드)으로 정의된다. `<html data-theme="...">` 한 줄로 전체가 바뀐다.
+**테마는 최상위 개념이다.** 토큰은 `tokens.generated.css`의 `[data-theme="pop"]` · `[data-theme="arcade"]` 두 블록으로 정의된다
+(`pop.bg/default` → `[data-theme="pop"] { --bg-default: … }`, 접두어는 블록으로, `/`는 `-`로). `<html data-theme="...">` 한 줄로 전체가 바뀐다.
+두 테마는 **의미 토큰 이름·컴포넌트·DOM이 완전히 같고**, 원시 값과 아이콘 세트(팝=Phosphor, 아케이드=Pixelarticons)만 다르다.
+기본 테마는 `pop`이다.
+
+**화면은 전부 새 키트 위에 있다.** 허브 화면(홈·참여·로비·고르기·상세·설정·결과·상태)은 `ui/kit.tsx`(`.ui-*`)로,
+게임 화면 11개(왕게임·업스테이지·올아웃·타일·스도쿠·체스·오목·주사위·룰렛·라이어·바보 라이어)는 게임 틀(`games/frame`, `.gf-*`) 위에서
+무대와 내 비밀 칸만 직접 그린다. 예전 테마의 원자·토큰(`.btn`·`.modal`·`--ink` 등)은 지워졌다.
 
 ---
 
 ## 3. ⚠️ 테마·다국어 핵심 규칙 (모든 UI 코드에 적용)
 
-1. **색·폰트·간격·라운드를 하드코딩하지 않는다.** 항상 토큰을 쓴다.
-   - `color: var(--ink)` / `var(--ink-dim)` / `var(--accent)` / `var(--cyan)` / `var(--warn)` / `var(--gold)`
-   - `border-color: var(--line)` / `var(--line-bright)`
-   - `font-family: var(--font-display)` (제목) / `var(--font-mono)` (본문) / `var(--font-ko)`
-   - 간격은 `var(--frame-pad)`, 트래킹은 `var(--track-mid)` 등.
-   - ❌ `color: #ff8b8b` / `#1a1a1a` 같은 리터럴 금지. (테마 바꿔도 안 변함)
+1. **색·폰트·간격·라운드를 하드코딩하지 않는다.** 항상 생성된 의미 토큰을 쓴다.
+   - 색: `var(--text-primary)` / `--text-muted` / `--text-disabled` / `--bg-default` / `--bg-raised` / `--bg-subtle` /
+     `--accent-default` / `--highlight-default` / `--me-default` / `--status-error|warning|success`(+`-subtle`)
+   - 테두리: `var(--border-width) solid var(--border-default)` (팝의 버튼·차례 칸은 이 테두리가 대비를 만든다 — 빼면 기준 미달)
+   - 글꼴: `var(--type-display-family)`(제목) / `--type-body-family`(본문) / `--type-numeral-family`(숫자·방 코드)
+   - 간격·크기: `--space-inline|control|block|section`, `--space-page-sm|md|lg`, `--size-touch`(44), `--size-control-sm|md|lg`
+   - 그림자: `var(--shadow-raised)` / `--shadow-pressed` (팝=단단한 4px 그림자, 아케이드=파란 글로우. `base.css`가 토큰으로 조립)
+   - ❌ `color: #ff5da2` / `border-radius: 12px` 같은 리터럴 금지. 원시 토큰(`--color-pink-400`)도 화면 CSS에서 직접 쓰지 않는다
+     (테마마다 이름이 달라 한쪽에서 비어 버린다). `client/src/design/design.test.ts`가 색 리터럴과 정의 안 된 토큰을 잡는다.
+   - `text/disabled`(비활성 컨트롤)와 `text/dimmed`(낼 수 없는 카드, 4.5:1 이상)는 역할이 다르니 섞지 않는다.
 
 2. **화면 레이아웃은 고유 루트 클래스 `.scr--<name>` 로 스코프한다.** 화면은 한 번에 하나만 마운트되므로
    `.shell`, `.topbar` 같은 이름을 화면마다 다르게 쓰면 충돌한다 → 반드시 `.scr--foo .xxx` 식으로 감싼다.
-   공용 원자 컴포넌트(`.btn`, `.field`, `.glyph`, `.modal`, `.readout`, `.corner`, `.fx`)는 **그대로 재사용**한다.
+   공용 컴포넌트는 `ui/kit.tsx`의 것을 **그대로 재사용**한다(클래스는 `.ui-*`). 화면 CSS는 배치만 하고, 생김새는 키트와 토큰이 정한다.
+   게임 화면의 루트는 `GameFrame`이 그리고(`className="scr--foo"`를 넘긴다), 크기별 배치는 미디어쿼리 대신 `.gf[data-band="phone|landscape|tablet|wide"]`로 건다.
+   예전 원자(`.btn`, `.field`, `.glyph`, `.modal`, `.readout`)와 예전 토큰(`--ink`, `--line`, `--accent`)은 지워졌다 — 쓰면 스타일이 안 걸린다.
 
-3. **cyber↔cozy 구조 차이는 `[data-theme="cozy"]` 오버라이드로 처리한다.**
-   - 기본(`:root`/`app.css`) = **cyber**(다크 HUD: 코너·스캔라인·텔레메트리·각진 테두리).
-   - cozy는 보통: 텔레메트리/코너/스캔라인 숨김, 둥근 모서리 + 소프트 3D 그림자, 손글씨 제목, 원형 아바타.
-   - 새 화면을 만들면 **반드시 cyber·cozy 둘 다 스크린샷으로 확인**한다. cyber만 보고 끝내면 cozy가 깨진다.
+3. **두 테마는 같은 DOM·같은 CSS 규칙을 쓴다.** 차이는 토큰 값이 만든다(팝=둥근 모서리·검정 테두리·단단한 그림자,
+   아케이드=각진 모서리·파란 테두리·글로우·픽셀 아이콘). 테마별 셀렉터(`[data-theme="arcade"] .foo`)는
+   토큰으로 표현할 수 없는 것(예: `image-rendering: pixelated`)에만 쓴다.
+   - 새 화면을 만들면 **반드시 pop·arcade 둘 다 스크린샷으로 확인**한다. 한쪽만 보고 끝내면 다른 쪽이 깨진다.
+   - 한국어 줄바꿈은 `word-break: keep-all`(문서 기본값, `base.css`)이다. 글자 단위로 끊기게 덮어쓰지 않는다.
 
 4. **사용자 노출 텍스트를 JSX/마크업에 하드코딩하지 않는다.** `i18n/index.ts`의 `ko`/`en` dict에 키를 추가하고
-   `const t = useT(); t("my.key")` 로 쓴다. 게임 이름·태그라인은 `gameTitle(lang,id,fallback)` / `gameTagline(lang,id)`.
-   - 단, **HUD "시스템" 영문 플레이버**(예: `SECTOR_ACCESS_CODE`, `BR-K/S/61X-081`)는 의도적으로 영어 고정이라 번역하지 않는다.
+   `const t = useT(); t("my.key")` 로 쓴다. 게임 이름은 `gameTitle(lang,id,fallback)`, 카드 문구는 `room/gameInfo.ts`(`gameStyle`·`gameHowto` 등)가 `gamestyle.<id>`·`gametag.<id>`·`gamedesc.<id>` 키를 읽는다.
+   - 값이 들어가는 문구는 `fmt(t("lobby.players"), { n })`처럼 `{이름}` 자리표시를 쓴다. 한국어 조사(은/는)는 `topicParticle()`.
+   - **문구는 적을수록 좋다**(`product/_work/copy/rules.md`): 화면이 이미 보여 주는 걸 말로 반복하는 캡션, 사용법·안심 문구,
+     마케팅 문장은 넣지 않는다. 잠긴 이유·오류와 해결 방법·되돌릴 수 없는 결과는 남긴다.
+   - HUD 영문 플레이버 같은 장식 문구는 만들지 않는다.
+   - **서버가 보내는 문장을 화면에 그대로 쓰지 않는다 — 한국어뿐이다.** 오류는 `error.<CODE>` 키로(`useRoomStore`의 `errorText`),
+     방 알림은 `notice.*` 키로, 결과 문구는 게임의 `GAME_RESULT_VIEWS`가 공개 상태에서 직접 만든다. 서버의 `result.summary`는 화면에 쓰지 않는다.
+   - 조사는 `topicParticle()`(은/는) · `subjectParticle()`(이/가)로 붙인다. 영어에서는 빈 문자열이 되게 쓴다.
 
-5. **플레이어 아이콘은 `<AvatarImg avatarKey={p.avatarKey} themeId={p.themeId} />` 로 그린다.**
-   각 플레이어는 자기 테마로 렌더된다(내 테마 ≠ 남의 테마 가능). 직접 `<img>` 하드코딩 금지.
+5. **플레이어 아이콘은 `<Avatar avatarKey={p.avatarKey} />`(키트) 로 그린다.** 게임 좌석은 틀의 `Seat`가 그린다.
+   캐릭터는 10종(`01`~`10`) + 빈자리(`00`)이고 **보는 사람의 테마**로 그려진다(팝=스티커, 아케이드=32px 픽셀 + `image-rendering: pixelated`).
+   캐릭터 뒤는 중립 바탕이고 캐릭터 색이 곧 그 사람 색이다. 직접 `<img>` 하드코딩 금지.
+   - **방장 표시는 깃발**이다(`PlayerSeat`의 `host`). 임시 방장은 깃발 + '임시'. 왕관은 왕게임의 왕에게만 쓴다.
+   - **한 방 안에서 캐릭터는 겹치지 않는다(10명까지).** 서버가 입장 때 배정한다(`PartyRoomCore.assignAvatarKey`):
+     고른 캐릭터가 비어 있으면 그것, 아니면 남은 것. 11명째부터만 겹친다. 그래서 **화면은 `identity.avatarId`가 아니라
+     방 상태의 `avatarKey`를 그린다.** 설정 시트는 남이 쓰는 캐릭터를 비활성으로 보여 준다. 빈자리는 `<Avatar empty />`(00).
 
 6. **에러/상태 화면은 새로 만들지 말고 `states.tsx`를 쓴다.** 새 상태가 필요하면 `StateKind`에 추가하고
    `PRESETS`에 한 항목(아이콘/색/i18n 키/액션)만 넣는다. 자동으로 두 테마·`/_states`에 반영된다.
@@ -99,37 +150,48 @@ cd apps/oneshot/e2e && npx playwright test rummikub
 7. **게임은 테마 위에 "얹는다".** 테마는 배경·셸·디자인 토큰을 제공하고, 게임은 그 위에서 토큰만 써서 그린다.
    → **게임을 테마별로 두 번 만들지 않는다.** 한 번 만들고 토큰/오버라이드로 두 테마가 따라오게 한다.
 
-8. **모달은 공용 `.modal`만 쓴다(직접 만들지 않는다).** `terminal.css`의 `.modal`은 `max-height: 92svh` + 본문(`.modal-body`)만 스크롤 + 머리/꼬리(`.modal-head`/`.modal-foot`) 고정이 내장돼 있다. 직접 모달을 짜면 **모바일에서 내용이 길 때 저장/확인 버튼이 화면 밖으로 나간다**(실제로 설정 모달에서 터졌던 버그). 게임 도움말은 `RulesModal`, 그 외엔 `.modal-backdrop > .modal > (.modal-head/.modal-body/.modal-foot)` 구조를 그대로 쓴다.
+8. **모달은 키트의 `Sheet`/`ConfirmDialog`만 쓴다(직접 만들지 않는다).** `Sheet`는 폰에서 아래 시트, 600px부터 가운데 모달,
+   `variant="side"`는 1180px부터 오른쪽 패널이다. `max-height: 92svh` + 본문만 스크롤 + 머리/꼬리 고정이 내장돼 있어
+   **내용이 길어도 확인 버튼이 화면 밖으로 나가지 않는다**(직접 짠 모달에서 실제로 터졌던 버그). Esc로 닫힌다.
+   게임 화면의 룰·설정·전체 목록·좌석 메뉴·나가기 확인은 틀이 이미 `Sheet`로 갖고 있다 — 게임이 다시 만들지 않는다.
    - **그리고 "무엇을 모달로 만들지"가 더 중요하다: 여러 사람의 응답을 기다리는 상태(투표·대기)는 모달 금지.**
      모달은 "지금 이 사람의 결정"에만 쓴다(색 고르기·추방 확인). 투표를 모달로 덮으면 **무응답자 한 명이
-     전원의 보드를 잠근다** — 실제로 올아웃·업스테이지 종료투표가 그랬고, 논블로킹 칩(타일 `.rk-vote` 선례)으로
-     전환했다. 열려 있는 동안 보드가 조작 가능한지 `elementFromPoint`로 확인한다.
+     전원의 보드를 잠근다** — 실제로 올아웃·업스테이지 종료투표가 그랬고, 논블로킹 칩으로 전환했다.
+     지금은 틀의 `endVote` 밴드(`.gf-vote`)와 `offer` 슬롯(무승부·무르기 제안)이 그 자리다. 열려 있는 동안 보드가 조작 가능한지 `elementFromPoint`로 확인한다.
 
 9. **모바일/태블릿도 완료 기준이다.** 데스크톱만 보고 끝내지 않는다.
-   - 화면 루트는 `100svh`(주소창 대응). 게임 화면은 `≤720px`에서 `height:auto; overflow:visible`로 풀어 페이지 스크롤을 허용한다.
-   - **게임 상단바(`grid-template-columns: 1fr auto 1fr`)는 `≤560px`에서 1열로 접는다**(미디어쿼리). 안 접으면 좌우 컬럼이 콘텐츠보다 좁아져 가로로 넘친다.
-   - **터치 타깃 ≥ 44px**(버튼·토글·`lang-dot`·스텝퍼 등). 9px 같은 초소형 글자 지양.
-   - **스코프된 툴바 안에 `position:fixed` 요소를 넣지 않는다.** 부모 밖으로 튀어나가 다른 버튼과 겹친다(예전 `LangToggle` 오버랩). 언어 전환은 `SettingsModal`로 통일.
-   - **길게 늘어나는 영역(손패 등)은 그 영역만 스크롤시키고 1차 액션 버튼은 고정**한다. 손패를 그냥 흘려보내면 Play/Pass가 화면 밖으로 밀린다(§4-D 패턴 참고).
+   - **크기 구간**(`games/frame/layout.ts`의 `bandFor`): 세로 폰 < 600 · 가로 폰(높이 < 500) · 태블릿 600~1199 · 넓은 화면 ≥ 1200
+     (로비의 고르기 인라인만 1180부터). 넓은 화면은 폰을 늘린 배치가 아니라 열을 다시 놓는다.
+   - 화면 루트는 `100svh`(주소창 대응). **허브 화면은 페이지가 세로로 스크롤해도 되고, 게임 화면은 스크롤하지 않는다(§8).**
+   - **터치 타깃 ≥ 44px**(`--size-touch`). 예외는 타일·스도쿠·오목 보드 칸뿐이고, 대신 탭으로 고르기를 둔다.
+     줄여서 44px 밑으로 내려가느니 **시트로 옮긴다**(왕게임 가로 폰 12명 이상의 번호 키패드 시트 `king-pad`가 선례).
+   - **스코프된 툴바 안에 `position:fixed` 요소를 넣지 않는다.** 부모 밖으로 튀어나가 다른 버튼과 겹친다. 언어·테마 전환은 설정 시트 하나로 통일.
+   - **1차 액션은 틀의 도크(`ActionDock`)에 둔다.** 손패가 길어져도 도크는 밀리지 않는다. 내 행동이 없으면 도크를 `null`로 접고 이유는 상태 줄이 말한다.
+   - **한 줄에 몇 개 들어가는지는 재서 정한다.** 업스테이지 손패는 "한 줄 7묶음"을 가정했다가 2열 레일 옆(가로 폰 8명)에서 58px 넘쳐
+     옆으로 스크롤됐다. 지금은 손패 폭을 `ResizeObserver`로 재서 줄당 묶음 수를 정한다(`UpstageCards.tsx`의 `HandStacks`).
    - **보조 트리거(설정 등)는 긴 라벨 대신 통용 아이콘 하나**로 둔다(설정=톱니바퀴). 라벨은 `aria-label`/`title`로 남기고
      버튼은 44px 이상. 라벨 텍스트에 의존하면 언어·테마마다 폭이 달라져 레이아웃이 흔들린다.
 
-10. **게임마다 인게임 `?` 도움말(`RulesModal`)을 단다.** 처음 보는 사람이 룰을 모른다 — 온보딩은 "완료"의 일부다. 상단바에 `?` 버튼 + `RulesModal`을 두고, 룰 문단을 `i18n`(ko·en)으로 채운다. 핵심 반(反)직관 규칙(예: "낮은 숫자가 강함")은 도움말뿐 아니라 플레이 화면 힌트에도 상시 노출한다.
+10. **게임마다 인게임 `?` 도움말이 있다 — 틀이 단다.** `GameFrame`의 상단바 `?`가 룰 시트를 열고, 내용은 i18n의
+    `howto.<id>.1~3`(3줄 요약) + `gamehint.<id>`(반직관 규칙 한 줄) + `<id>.rules.p1..pN`(전체)에서 읽는다. 게임은 **문구만 ko·en으로 채운다.**
+    핵심 반(反)직관 규칙(예: "낮은 숫자가 강함")은 도움말뿐 아니라 플레이 화면에도 상시 노출한다.
 
 11. **⚠️ 테마는 "겉"만 바꾼다 — 기능은 두 테마가 항상 동일하다.** 디자인·이팩트·배치는 달라도 되지만
-    **기능·정보·인터랙션은 완전히 같아야 한다.** 실제로 cozy에서 홈 게임 라이브러리 전체가 `display:none`이라
-    "cozy 유저는 어떤 게임이 있는지 볼 수조차 없는" 상태로 배포된 적이 있다.
-    - ❌ **한 테마에서 기능 블록을 통째로 `display: none` 하지 않는다.** cozy 오버라이드에서 `display:none`은
-      **순수 장식**(스캔라인·코너·텔레메트리·글리치)에만 허용된다. 정보·버튼·목록에 쓰면 그건 기능 삭제다.
+    **기능·정보·인터랙션은 완전히 같아야 한다.** 실제로 예전 밝은 테마에서 홈 게임 라이브러리 전체가 `display:none`이라
+    "그 테마 유저는 어떤 게임이 있는지 볼 수조차 없는" 상태로 배포된 적이 있다.
+    - ❌ **한 테마에서 기능 블록을 통째로 `display: none` 하지 않는다.** 테마 오버라이드의 `display:none`은
+      **순수 장식**에만 허용된다. 정보·버튼·목록에 쓰면 그건 기능 삭제다. 새 키트·허브 CSS에는 테마별 `display:none`이 하나도 없다.
     - 레이아웃이 안 맞으면 **숨기지 말고 옮긴다** — 위치·크기·스타일을 바꿔 그 테마에 맞게 다시 배치한다.
     - 반대 방향도 같다: 한 테마에만 있는 버튼/정보를 새로 만들지 않는다. 새 기능은 **양쪽 테마에 동시에** 들어간다.
-    - 테마별로 달라도 되는 것: 색·폰트·라운드·그림자·애니메이션 종류(cyber=글리치/스캔라인, cozy=퐁 튀는 스프링)·아이콘 모양.
-    - 셀프 체크: `grep -n 'display: *none' client/src/design/terminal.css` → cozy 블록의 각 히트가
-      **장식인지 기능인지** 하나씩 확인한다.
-    - **블록 단위로 숨기지 말고 행/라벨 단위로 갈라낸다.** 실제로 6개 게임이 cozy에서 상단 `.readout`을
+    - 테마별로 달라도 되는 것: 색·폰트·라운드·그림자·움직임(`--motion-easing`: 팝=스프링, 아케이드=`steps(4)`)·아이콘 세트.
+    - 셀프 체크: `grep -n 'display: *none' client/src/design/*.css client/src/app/*.css` → `[data-theme=…]`가 붙은 각 히트가
+      **장식인지 기능인지** 하나씩 확인한다. 그리고 두 테마에서 요소 개수를 세어 비교한다(아래 QA 레시피).
+    - **블록 단위로 숨기지 말고 행/라벨 단위로 갈라낸다.** 실제로 6개 게임이 밝은 테마에서 상단 `.readout`을
       통째로 숨겼는데, 그 안에 **방 코드와 게임 정보(라이어 수·덱 구성)** 가 같이 들어 있었다.
       장식 플레이버 행만 숨기고 정보 행은 남긴다. HUD 라벨(`SECTOR_ID:` 등)은 `.readout__lbl`로
-      감싸져 있어 cozy가 라벨만 숨기고 값(`#CODE`)은 보여준다 — 새 readout도 이 구조를 따른다.
+      감싸져 있어 라벨만 숨기고 값(`#CODE`)은 보여 줬다. 지금은 틀의 상단바가 방 코드·라운드·19+ 칩을 어떤 크기에서도 남긴다.
+    - **크기 때문에 줄이는 것도 같은 규칙이다.** 폰에서 방장의 설정 단계는 룰 3줄 미리보기를 접지만(옵션이 무대를 다 쓴다),
+      한 탭 거리의 [룰 전체 보기]는 남긴다. 접을 때는 **그 정보로 가는 길**을 반드시 남긴다.
 
 12. **"눌릴 것처럼 생긴 건 실제로 눌려야 한다"(죽은 UI 금지).** 목록·카드·토글이 선택 가능해 보이면 실제 상태를 가져야 한다.
     - **기본 선택을 하드코딩하지 않는다.** `i === 0 ? "is-active" : ""` 같은 장식용 활성 표시는 금지 —
@@ -137,13 +199,15 @@ cd apps/oneshot/e2e && npx playwright test rummikub
     - 선택 가능한 행은 `<div>`가 아니라 `<button>`으로 만들고 `aria-expanded`/`aria-pressed`를 준다.
     - 펼침 패널은 오버레이가 아니라 **흐름(in-flow)** 에 넣어 아래 항목이 밀리게 한다(모바일에서 잘리지 않는다).
 
-13. **장식은 클릭을 먹지 않는다 — `pointer-events: none` 필수.** `Backdrop`의 코너 브래킷·스캔라인·비네트·글로우처럼
+13. **장식은 클릭을 먹지 않는다 — `pointer-events: none` 필수.** 예전 테마의 코너 브래킷·스캔라인·비네트·글로우처럼
     `position: fixed/absolute`로 화면 위에 덮이는 요소는 **전부** `pointer-events: none`이어야 한다.
+    (지금 테마에는 전체 화면 장식이 없다. 규칙은 새 장식을 만들 때 그대로 적용된다.)
     실제로 `.corner`에 이게 빠져 있어 **네 모서리 42×42 영역이 모든 화면에서 클릭을 삼켰고**, 그 자리에 놓인
     타일 게임의 덱 버튼이 아예 안 눌렸다.
     - 화면 **모서리·가장자리에 1차 액션**(뽑기·확인·나가기)을 두면 반드시 **실제로 눌리는지** 확인한다.
     - 증상: Playwright 클릭 로그에 `<span class="corner…"> intercepts pointer events`. 눈으로는 절대 안 보인다.
-    - 셀프 체크: `grep -n 'position: *fixed' client/src/design/terminal.css` → 각 히트에 `pointer-events: none`이 있는지.
+    - 셀프 체크: `grep -n 'position: *fixed' client/src/design/*.css client/src/app/*.css` → 장식인 히트에 `pointer-events: none`이 있는지
+      (스크림·토스트처럼 눌려야 하는 것은 예외).
 
 14. **기기 게이트(회전 안내 등)에는 반드시 탈출구를 둔다.** `(orientation: portrait)` 하나만 보고 화면을 덮으면
     **세로로 긴 데스크톱 창이 통째로 잠긴다** — 데스크톱 유저는 회전할 방법이 없다(실제로 타일에서 터졌다).
@@ -159,16 +223,16 @@ cd apps/oneshot/e2e && npx playwright test rummikub
 // apps/oneshot/e2e/_shot.mjs  — 확인 후 반드시 삭제한다(리포에 남기지 않음)
 import { chromium } from "@playwright/test";
 const b = await chromium.launch();
-for (const theme of ["cyber", "cozy"]) for (const lang of ["ko", "en"]) {
+for (const theme of ["pop", "arcade"]) for (const lang of ["ko", "en"]) {
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript(([t, l]) => {
-    localStorage.setItem("oneshot.theme", t);   // 평문: "cyber" | "cozy"
+    localStorage.setItem("oneshot.theme", t);   // 평문: "pop" | "arcade"
     localStorage.setItem("oneshot.lang", l);    // 평문: "ko" | "en"
   }, [theme, lang]);
   const p = await ctx.newPage();
   await p.goto("http://127.0.0.1:5173/");
   // 렌더만 보지 말고 기능 동등성을 수치로 뽑는다: 두 테마의 숫자가 같아야 한다
-  console.log(theme, lang, await p.locator(".scr--home .game-row").count(),
+  console.log(theme, lang, await p.locator(".scr--home .ui-gamecard").count(),
     await p.evaluate(() => document.documentElement.scrollWidth > innerWidth));  // 가로 넘침
   await p.screenshot({ path: `/tmp/home-${theme}-${lang}.png` });
   await ctx.close();
@@ -177,7 +241,10 @@ await b.close();
 ```
 
 > dev 서버가 5173을 못 잡고 5174/5175로 올라갈 수 있으니 **실제 출력된 포트**를 쓴다.
-> 스크린샷만 보지 말고 **요소 개수·`is-active` 개수·가로 넘침을 두 테마에서 비교**한다 — 그래야 "cozy에서 안 보임"류를 잡는다.
+> 스크린샷만 보지 말고 **요소 개수·`is-me`/`is-selected` 개수·가로 넘침을 두 테마에서 비교**한다 — 그래야 "한 테마에서 안 보임"류를 잡는다.
+> 디자인 목표 화면은 `product/_work/final/pop|arcade/SCR-*_<폭>.png`(390·820·1180·1440)이고, 구현 스크린샷은 같은 폭으로 찍어 나란히 본다.
+> **조합을 바꿀 때 방을 새로 만들지 않는다.** 게임을 한 번 띄워 놓고 `localStorage`의 테마·언어를 바꾼 뒤 `page.reload()` 하면
+> 토큰으로 같은 자리에 재접속한다(방 1개로 4조합 × 여러 폭). 방 생성 제한(분당 30개)을 아끼는 방법이기도 하다.
 
 ---
 
@@ -196,9 +263,8 @@ await b.close();
 | `id` | kebab-case 식별자 (예: `"liar"`) | `domain.ts` `GameId`, 전체 |
 | 이름 ko / en | 표시 이름 | i18n `game.<id>` (ko·en) + catalog `title`(ko fallback) |
 | 태그라인 ko / en | 한 줄 설명 | i18n `gametag.<id>` (ko·en) |
-| `glyph` | 유니코드 1자 아이콘 (예: `♔`) | `GAME_META` |
-| `accent` | `"red"｜"cyan"｜"gold"｜"gray"` | `GAME_META` |
-| `minPlayers` / `maxPlayers` | 인원(무제한이면 `null`) | catalog (+ `GAME_META` min/max는 홈 fallback) |
+| `glyph` | 유니코드 1자 아이콘 (예: `♔`) — 썸네일·글리프 SVG가 없을 때의 대체 글자 | `GAME_META` |
+| `minPlayers` / `maxPlayers` | 인원(무제한이면 `null`) | catalog |
 | `complexity` | `1｜2｜3` | catalog |
 | `supportsJoinInProgress` | 진행 중 입장 허용? | catalog |
 | `defaultOptions` | 게임 옵션 기본값(없으면 `{}`) | catalog (+ 필요 시 shared 타입) |
@@ -243,76 +309,93 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
 5. `server/tests/`에 봇 테스트 추가(2~10명이 한 판을 끝까지 도는지). **추방/재접속 엣지를 반드시 포함**한다: phase 도중(특히 액션 대기 phase) 주체 추방 → 정지하지 않고 진행하는지, 끊김 중 투표가 데드락하지 않는지 회귀 테스트로 박는다.
 
 ### (C) 클라이언트 표시 메타 + 다국어
-6. `client/src/design/games.ts` — `GAME_META`에 `foo: { glyph, accent, min, max }` + `GAME_ORDER`에 추가.
-7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, `gametag.foo` 추가.
+6. `client/src/design/games.ts` — `GAME_META`에 `foo: { glyph }` + `GAME_ORDER`에 추가.
+7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, `gametag.foo`, 그리고 고르기 카드·상세 시트가 읽는
+   `gametime.foo`(대략 시간) · `gamestyle.foo`(짧은 꼬리표) · `howto.foo.1`~`3`(이렇게 놀아요 3줄) 추가.
+   3줄 중 반직관 규칙이 몇 번째인지는 `room/gameInfo.ts`의 `KEY_LINE`에 적는다(굵게 표시). 19+ 게임은 `ADULT_GAMES`에 넣는다.
 
-### (D) 게임 화면 (테마-세이프)
+### (D) 게임 화면 — 게임 틀 위에 (테마-세이프)
+
+**게임은 무대(Stage)와 내 비밀 칸(PrivateZone)만 그리고, 나머지는 `GameFrame`에 데이터로 넘긴다.**
+상단바·`?`·설정·⋯ 메뉴·플레이어 표시·상태 줄·도크·종료 투표 칩·재연결 배너·방 나가기 확인·방장 좌석 메뉴는 틀이 한다.
+전체 계약은 `client/src/games/frame/README.md`, 선례는 `games/dice`(동시 진행)·`games/upstage`(차례·손패)·`games/chess`(1:1).
+
 8. `client/src/games/foo/FooGameScreen.tsx`:
 ```tsx
-import { useT } from "../../i18n";
-import { Backdrop, AvatarImg } from "../../ui/terminal";
+import { ActionDock, GameFrame, seatsFromRoom } from "../frame";
+import { isActingHost } from "../../room/members";
 import type { GameScreenProps } from "../registry";
 
-export const FooGameScreen = ({
-  roomState,
-  privateState,
-  currentPlayerId,
-}: GameScreenProps) => {
+export const FooGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
-  const players = Object.values(roomState.players).sort((a, b) => a.seatIndex - b.seatIndex);
+  const pub = roomState.activeGame?.publicState as FooPublicState | undefined;
+  const mine = privateState as FooPrivateState | null;      // 관전자는 null이다
+  const isHost = isActingHost(roomState, currentPlayerId);  // 관전 중인 방장도 true
+  const frame = { gameId: "foo" as const, roomState, currentPlayerId, className: "scr--foo" };
+  if (!pub) return <GameFrame {...frame} status={{ title: "" }} loading />;
+
   return (
-    <main className="scr scr--foo">
-      <Backdrop />
-      {/* 텍스트는 t(), 색/폰트는 토큰, 플레이어는 AvatarImg */}
-      <header className="topbar">{/* ... */}</header>
-      <section className="foo-board">
-        {players.map((p) => (
-          <div className="foo-player" key={p.id}>
-            <AvatarImg avatarKey={p.avatarKey} themeId={p.themeId} />
-            <span>{p.nickname}</span>
-          </div>
-        ))}
-      </section>
-    </main>
+    <GameFrame
+      {...frame}
+      round={{ current: pub.round, total: pub.totalRounds }}
+      status={{ title: whoseTurnText, detail: lockReason, timerUntil: pub.turnDeadline }}
+      players={{
+        turnBased: true,
+        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({
+          state: p.id === pub.turnId ? "turn" : null,   // "turn"은 한 명만
+          count: `${pub.handSizes[p.id]}장`,
+        })),
+      }}
+      privateZone={mine ? <FooHand hand={mine.hand} /> : undefined}
+      dock={myTurn ? (
+        <ActionDock>
+          <Button size="lg">{t("foo.pass")}</Button>
+          <Button kind="primary" size="lg" disabled={!canPlay}>{t("foo.play")}</Button>
+        </ActionDock>
+      ) : null}
+    >
+      <FooTable />
+    </GameFrame>
   );
 };
 ```
-9. `client/src/app/app.css` — **CYBER(기본)** 레이아웃을 `.scr--foo` 스코프로:
+   - **설정 단계**가 있으면 공개 상태의 `phase`를 `"setup"`으로 두고 `<SetupStage gameId isHost summary>` 안에 `SetupRow`/`ChoiceGroup`을 넣는다.
+     그러면 틀이 방장에게 [다른 게임](setup에서 `room:returnToLobby`)을 무대와 ⋯ 메뉴에 달아 준다. 시작 버튼은 `dock`에.
+   - **관전자**(늦게 온 사람·'이번 판은 구경')는 `roomState.players`에 없고 비밀 상태도 못 받는다. 틀이 '관전 중' 칩을 달고
+     비밀 칸·도크를 떼지만, **게임 코드가 `privateState`가 `null`이어도 죽지 않아야 한다.** 방장 여부는 `isActingHost()`로 본다
+     (`roomState.players[id]?.isHost`로 보면 관전 중인 방장의 설정 화면이 사라진다).
+   - **무대에 좌석을 직접 그리면**(`players.display: "stage"` — 주사위 격자·룰렛 조각·올아웃 둘러앉기) `Seat` 대신 `StageSeat`를 쓴다.
+     그래야 방장의 좌석 메뉴(재촉·건너뛰기·내보내기)가 사라지지 않는다.
+   - **손패 게임**은 `useHandCover()` + `HandCover`로 앱 복귀 시 손패를 가린다(`secret_covered`). 손패를 언마운트하면 안 되는 게임(드래그 상태·fit)은
+     `privateCover`로 덮는다(타일).
+   - **차례 시간이 없는 대기**(무제한·왕게임)에서 방장의 재촉·건너뛰기는 틀이 `roomState.turnWait`로 단다. 게임이 자기 건너뛰기를 가지면 `hostWait={false}`.
+9. 게임 CSS — `games/foo/foo.css`에 `.scr--foo …` 스코프로, **생성된 의미 토큰만** 써서 한 번만 쓴다. `main.tsx`의 `frame.css` 아래에 import하고
+   `design/design.test.ts`의 `GAME_CSS`에 넣는다(색 리터럴·없는 토큰을 잡아 준다).
 ```css
-.scr--foo { height: 100svh; padding: var(--frame-pad); display: grid; grid-template-rows: auto 1fr auto; }
-.scr--foo .foo-board { border: 1px solid var(--line); color: var(--ink); }
+.scr--foo .foo-table { display: grid; place-items: center; gap: var(--space-block); }
+.gf[data-band="landscape"].scr--foo .foo-table { gap: var(--space-inline); }   /* 크기별 배치는 data-band로 */
 ```
-10. `client/src/design/terminal.css` — **COZY 오버라이드**를 cozy 블록 안에 추가:
+10. 테마별 규칙은 **토큰으로 표현할 수 없는 차이에만** 쓴다(대부분의 게임은 한 줄도 필요 없다):
 ```css
-[data-theme="cozy"] .scr--foo .foo-board { border-radius: 18px; box-shadow: 0 6px 0 rgb(0 0 0 / 0.04); }
+[data-theme="arcade"] .scr--foo .foo-piece img { image-rendering: pixelated; }
 ```
 11. `client/src/games/registry.tsx` — `GAME_SCREENS` 맵에 한 줄 추가. (App.tsx는 이 맵을 보고 자동 렌더하므로 라우팅 분기를 직접 손대지 않는다.)
 ```tsx
-export const GAME_SCREENS: Partial<Record<GameId, ComponentType<GameScreenProps>>> = {
-  kinggame: KingGameScreen,
-  foo: FooGameScreen, // ← import 후 한 줄 추가
+export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
+  kinggame: () => import("./kinggame/KingGameScreen").then((m) => m.KingGameScreen),
+  foo: () => import("./foo/FooGameScreen").then((m) => m.FooGameScreen), // ← 한 줄 추가 (정적 import 금지)
 };
 ```
+   - 게임 화면은 **게임별 청크**로 나뉜다(홈 화면이 게임 11개 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
+     전부 미리 받아 두고, 받은 화면은 `useGameScreen`이 동기로 그린다. 여기서 게임 화면을 정적 import 하면 그 게임이 다시 본 번들에 들어간다.
+   - 결과 화면: 순위가 있는 게임은 공용 `ResultsScreen`이 그린다. 문구를 바꿔야 하면 `GAME_RESULT_VIEWS`에 뷰를 넣는다
+     (협동 게임은 `hideChampion: true` → 트로피·꼴찌·순위 없음, "완성!/실패" + 기여도. 스도쿠 `games/sudoku/results.ts`가 선례).
+     결과 버튼 규칙은 §9-6.
 
-**도움말(`?`) 모달 — 게임마다 필수(§3-10).** 상단바에 `?` 버튼 + `RulesModal`을 단다. 룰 문단은 i18n(ko·en)에 `foo.rules.title`·`foo.rules.p1..pN` + 공용 `rules.help`/`rules.close`로.
-```tsx
-import { Backdrop, AvatarImg, SettingsModal, RulesModal } from "../../ui/terminal";
-const [rulesOpen, setRulesOpen] = useState(false);
-// 상단바 툴바:  <button className="btn btn--sm" aria-label={t("rules.help")} onClick={() => setRulesOpen(true)}><span>?</span></button>
-<RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)}
-  title={t("foo.rules.title")} paragraphs={[t("foo.rules.p1"), t("foo.rules.p2")]} />
-```
+**룰 문구.** `howto.foo.1~3` · `gamehint.foo` · `foo.rules.p1..pN`을 ko·en으로 채우면 틀의 룰 시트와 설정 단계 미리보기가 읽는다(§3-10).
 
-**모바일-세이프 플레이 레이아웃(§3-9).** 손패처럼 길어지는 영역을 스크롤 행으로 두고 1차 액션을 고정한다. 안 그러면 카드가 많을 때 Play/Pass가 화면 밖으로 밀린다.
-```css
-/* 손패가 늘어나도 버튼이 안 밀리게: 손패만 스크롤, 액션은 마지막 고정 행 */
-.scr--foo .foo-play { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; min-height: 0; }
-.scr--foo .foo-play .foo-hand { min-height: 0; overflow-y: auto; align-content: start; }
-@media (max-width: 720px) { .scr--foo .foo-play { height: auto; } .scr--foo .foo-play .foo-hand { max-height: 38vh; } }
-@media (max-width: 560px) { /* 상단바 1열 접기 */
-  .scr--foo .topbar { grid-template-columns: 1fr; gap: 10px; justify-items: center; }
-}
-```
+**스크롤 없는 무대(§8).** 무대는 `overflow: hidden`이다. 넘칠 수 있는 내용은 `<FitBox fitKey={…}>`로 감싸 필요한 만큼만 줄인다.
+공개 연출 동안 결과를 숨기려면 `useRevealHold(until)`.
 
 ### (F) 보안·권위 서버 체크리스트 (필수 — 매 게임 검증)
 
@@ -327,40 +410,53 @@ const [rulesOpen, setRulesOpen] = useState(false);
 - [ ] 새 HTTP 엔드포인트를 추가했다면 rate-limit를 검토한다(`server/src/index.ts`의 `createRoomLimiter` 패턴). 게임 액션은 HTTP가 아니라 WS로.
 - [ ] 사용자 입력 텍스트(커스텀 콘텐츠 등)는 길이 제한을 두고, 콘텐츠 정책은 UX로 안내한다.
 
-### (G) 테마별 자산(썸네일) — 규격 + 생성 프롬프트
+### (G) 테마별 자산(썸네일·글리프) — 규격 + 생성 프롬프트
 
-게임 썸네일은 **선택**이다(현재 로비는 `GAME_META.glyph` 아이콘을 쓴다). 쓰려면 두 테마 모두 만든다.
+게임 카드·상세·고른 게임 칸은 **썸네일 PNG**(48px 이상)를, 작은 자리는 **인라인 글리프 SVG**를 쓴다. 둘 다 두 테마 모두 만든다.
+**썸네일이 있는 게임은 `design/games.ts`의 `GAME_THUMB_IDS`에 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
+글리프도 없으면 `GAME_META.glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
+지금 비어 있는 자리: **스도쿠·체스·오목** (`public/themes/{pop,arcade}/games/{sudoku,chess,gomoku}.png`). 두 테마 PNG를 넣고 id를
+`GAME_THUMB_IDS`에 추가하면 끝이다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
 
-- **경로**: `client/public/themes/cyber/games/<id>.png` · `client/public/themes/cozy/games/<id>.png`
-- **규격**: **512×512 PNG, 풀블리드 정사각**(투명 아님), 중앙 단순·고대비 실루엣(32px로 줄여도 식별). 헬퍼 `gameThumb(id, theme)`가 경로를 만든다.
-- **생성**: `visual-image-create` 스킬을 **게임당 2회**(테마별) 호출. 아래 템플릿의 `{GAME_CONCEPT}`만 그 게임을 상징하는 오브젝트로 바꾼다. **두 장은 같은 피사체·같은 구도로, 스타일만 다르게**(favicon에서 검증된 톤). 생성 후 512×512로 리사이즈해 위 경로에 저장.
+- **썸네일 경로**: `client/public/themes/pop/games/<id>.png` · `client/public/themes/arcade/games/<id>.png`
+- **썸네일 규격**: **512×512 불투명 PNG, 풀블리드 정사각**, 중앙 단순·고대비 실루엣. 헬퍼 `gameThumb(id, theme)`가 경로를 만든다.
+  - 팝: 배경 정확히 `#E6E0FF`, 검정 `#111111` 외곽선 + 오른쪽 아래 단단한 그림자, 밝은 스티커/장난감 느낌, 그라데이션 없음.
+  - 아케이드: 배경 정확히 `#07071A`, **실제 32×32 픽셀 원본을 nearest-neighbor로 512까지 확대**(블록 16px, 보간색 없음).
+    코인 노랑 `#FFE14D`·미로 파랑 `#2D5BFF`·시안·분홍. 화면에서는 `image-rendering: pixelated`.
+- **글리프**: `product/_work/codex/icons2/<id>-glyph-pop.svg`(viewBox 48, 채움 도형) · `<id>-glyph-arcade.svg`(viewBox 24, 1×1 rect).
+  채움은 `currentColor` 또는 `var(--icon-accent, currentColor)`. `client/scripts/gen-icons.mjs`의 `GAMES`에 id를 넣고 다시 돌리면 인라인으로 들어간다.
+- **생성**: `visual-image-create` 스킬을 **게임당 2회**(테마별) 호출. 아래 템플릿의 `{GAME_CONCEPT}`만 그 게임을 상징하는 오브젝트로 바꾼다.
+  **두 장은 같은 피사체·같은 구도로, 스타일만 다르게.** 팝 결과를 아케이드의 구도 참조로 쓴다. 선례와 제작 기록: `product/_work/codex/icons2/notes.md`.
 
 `{GAME_CONCEPT}` 예: 왕게임=`a crown`, 라이어=`a theatrical mask`, 사칙연산=`plus minus multiply divide symbols`.
 
-**CYBER 프롬프트**
+**POP 프롬프트**
 ```
-A single square game thumbnail icon, 1024x1024, full-bleed background (not transparent), no text.
-Subject: {GAME_CONCEPT}. CYBERPUNK style: dark near-black deep-purple background (#0a0710),
-glowing neon cyan and magenta rim light, angular HUD/glitch accents, sharp electric edges.
-Bold simple high-contrast centered silhouette that stays recognizable at 32px. Flat iconographic vector app-icon style.
-```
-
-**COZY 프롬프트**
-```
-A single square game thumbnail icon, 1024x1024, full-bleed background (not transparent), no text.
-Subject: {GAME_CONCEPT}. COZY style: warm cream/beige background, soft amber and orange tones,
-rounded hand-drawn storybook texture, gentle warm shadow.
-Bold simple high-contrast centered silhouette that stays recognizable at 32px. Flat iconographic vector app-icon style.
+A single square game thumbnail icon, 1024x1024, full-bleed flat background exactly #E6E0FF (not transparent), no text.
+Subject: {GAME_CONCEPT}. POP sticker style: thick solid black (#111111) outline, hard offset drop shadow to the lower right
+(no blur), bright flat toy colors (yellow, pink, blue), no gradients, no texture.
+Bold simple high-contrast centered subject filling about 80% of the canvas. Flat vector sticker / toy icon style.
 ```
 
-> 같은 톤 규칙이 favicon/OG에도 적용된다: **cyber = 다크+네온 시안/마젠타+HUD, cozy = 크림+앰버+손그림**. 새 브랜드 이미지를 만들 땐 이 대비를 유지한다.
+**ARCADE 프롬프트**
+```
+A single square game thumbnail icon, true 32x32 pixel art scaled up with nearest-neighbor, full-bleed flat background
+exactly #07071A (not transparent), no text. Subject: {GAME_CONCEPT}, same subject and composition as the reference.
+ARCADE style: coin yellow #FFE14D, maze blue #2D5BFF, cyan and pink accents, bright pixels with a blue edge instead of
+blur or glow, crisp square pixels, no anti-aliasing, no gradients. Retro arcade cabinet sprite.
+```
+
+> 같은 톤 규칙이 아바타·favicon·OG에도 적용된다: **pop = 연보라 바탕 + 검정 외곽선 스티커, arcade = 남색 바탕 + 32px 픽셀**.
+> 아바타 선례: `product/_work/codex/avatars/`(512×512 투명 PNG, 아케이드는 32×32 원본 확대). favicon·OG 이미지는 팝 톤이다(`client/public/favicon.svg`가 원본 — 연보라 바탕·검정 외곽선 잔 마크, PNG·ICO·`og-image.png`는 거기서 뽑는다).
 
 ### (E) 검증
 12. `corepack pnpm -r typecheck` + 서버 테스트 (`apps/oneshot` 안에서). 클라이언트는 `pnpm --filter @oneshot/client build`로 빌드까지 통과시킨다.
-13. 실제로 한 판 돌려 **cyber·cozy × ko·en** 4조합 + `/_states` + **모바일 폭**(창 좁히기/실기기)을 확인한다. 깨지는 곳은 §3 규칙 위반이다.
+13. 실제로 한 판 돌려 **pop·arcade × ko·en** 4조합 + `/_states` + **모바일 폭**(창 좁히기/실기기)을 확인한다. 깨지는 곳은 §3 규칙 위반이다.
 14. **여정 e2e 스펙(`e2e/tests/<id>.spec.ts`)을 함께 만든다 — 이제 모든 게임이 갖고 있고, 새 게임도 예외가 아니다.**
     최소 세트: 시작→핵심 액션→진행이 서버에 반영되는가 + **비밀 정보 격리**(역할/패/제시어가 다른 플레이어
-    화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`.
+    화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`·`sudoku`·`chess`·`gomoku`.
+15. **관전자로도 한 번 들어가 본다.** 게임이 도는 중에 다른 컨텍스트로 `/r/CODE`에 들어가 [구경하며 기다리기] →
+    `.gf[data-watching="1"]`, 나 표시 0개, 도크·비밀 칸 0개, 콘솔 오류 없음. (`privateState`가 `null`인 경로는 여기서만 밟힌다.)
 
 **로컬 멀티플레이(3인) 테스트 요령** — 한 브라우저 프로필에서도 3명을 앉힐 수 있다(이전 "불가" 추정은 틀렸다):
 - 식별은 `localStorage`의 `oneshot.reconnectToken` 하나로 결정된다. 앱은 부팅 시 그 토큰으로 자동 `reconnect()`하므로, 새 탭이 같은 토큰을 읽으면 **같은 플레이어로 합류**해버린다.
@@ -372,16 +468,19 @@ Bold simple high-contrast centered silhouette that stays recognizable at 32px. F
 
 ## 5. 완료 체크리스트 (PR 전)
 
-- [ ] 색/폰트/간격을 토큰으로만 썼는가? (하드코딩 hex/px 없음)
+- [ ] 색/폰트/간격을 **생성된 의미 토큰**으로만 썼는가? (하드코딩 hex 없음, 원시 토큰 직접 사용 없음)
 - [ ] 레이아웃을 `.scr--<name>`로 스코프했는가?
-- [ ] **cozy 오버라이드**를 넣고 cozy에서 직접 확인했는가?
-- [ ] **테마 기능 동등성**: 두 테마에 같은 기능·정보·인터랙션이 다 있는가? cozy에서 `display:none`으로 **기능 블록을 숨기지** 않았는가(장식만 허용)? (§3-11)
+- [ ] **pop·arcade 둘 다**에서 직접 확인했는가? 테마별 셀렉터를 토큰으로 대신할 수 없었는가?
+- [ ] **테마 기능 동등성**: 두 테마에 같은 기능·정보·인터랙션이 다 있는가? 한 테마에서 `display:none`으로 **기능 블록을 숨기지** 않았는가(장식만 허용)? (§3-11)
 - [ ] **죽은 UI 없음**: 선택 가능해 보이는 요소가 실제로 눌리는가? 기본 선택을 하드코딩(`i===0`)하지 않았는가? (§3-12)
 - [ ] 사용자 텍스트가 i18n(ko·en) 양쪽에 있는가?
-- [ ] 플레이어 아이콘에 `AvatarImg`(themeId 전달)를 썼는가?
-- [ ] 새 에러/상태가 필요하면 `states.tsx`에 kind로 추가했는가? 모달은 공용 `.modal`/`RulesModal`을 썼는가(직접 모달 X)?
-- [ ] **인게임 `?` 도움말(`RulesModal`)을 달고 룰을 ko·en으로 채웠는가?** (§3-10)
-- [ ] **모바일 확인**: 상단바 `≤560px` 1열 접힘 · 가로 넘침 없음 · 터치 타깃 44px · 긴 영역만 스크롤하고 액션 버튼 고정?
+- [ ] 플레이어 아이콘에 키트의 `Avatar`를 썼는가? 방장은 깃발(왕관은 왕게임 전용)인가?
+- [ ] 새 에러/상태가 필요하면 `states.tsx`에 kind로 추가했는가? 모달은 키트의 `Sheet`/`ConfirmDialog`를 썼는가(직접 모달 X)?
+- [ ] **게임 화면을 `GameFrame` 위에 올렸는가?** 상단바·룰 시트·나가기 확인·좌석 메뉴를 게임이 다시 만들지 않았는가? (§4-D)
+- [ ] **룰 문구(`howto.<id>.1~3`·`gamehint.<id>`·`<id>.rules.pN`)를 ko·en으로 채웠는가?** (§3-10)
+- [ ] **관전자 경로**: `privateState`가 `null`이어도 화면이 뜨는가? 방장 여부를 `isActingHost()`로 보는가? 무대에 그린 좌석은 `StageSeat`인가? (§4-D, §9)
+- [ ] **서버 문장을 그대로 쓰지 않았는가?** 오류·알림·결과 문구가 i18n 키에서 나오는가(영어 화면에 한국어가 안 섞이는가)? (§3-4)
+- [ ] **모바일 확인**: 가로 넘침 없음 · 터치 타깃 44px(안 되면 시트로) · 1차 액션은 도크에 고정?
 - [ ] **장식이 클릭을 안 먹는가**: 새로 덮은 오버레이에 `pointer-events: none`? 화면 모서리·가장자리의 1차 액션이 실제로 눌리는가? (§3-13)
 - [ ] **기기 게이트에 탈출구**: 화면을 덮는 안내(회전 등)가 터치+폭 조건까지 보고, "계속하기"가 있는가? (§3-14)
 - [ ] **게임 화면이면 §8**: 어느 영역도 스크롤하지 않는가(`overflow` 전수 확인) · 늦게 마운트되는 노드에 `useRef`+`useLayoutEffect` 조합을 쓰지 않았는가 · 플로팅 스택이 인셋 폭 안에 들어가고 1차 버튼이 `elementFromPoint`로 도달 가능한가 · **8인 × 568×320**에서 확인했는가?
@@ -409,11 +508,21 @@ Bold simple high-contrast centered silhouette that stays recognizable at 32px. F
 - [ ] **URL 불변식**: 주소창 == 실제로 앉아 있는 방. 방 생성/참여/이동 후 `page.url()`을 방 코드와 대조한다. 새로고침·주소 공유가 항상 "지금 그 방"으로 이어져야 한다.
 - [ ] **클립보드 불변식**: 복사 버튼은 **라벨 그대로**를 복사한다(코드 버튼=코드, 링크 버튼=URL). e2e에서 `navigator.clipboard.readText()`로 실제 내용을 검증한다.
 - [ ] **중간 이탈/복귀**: 게임 중 새로고침(reconnect) · 뒤로가기 · 방장 나감 · 추방당한 사람의 URL — 각각 유령 상태 없이 합리적인 화면에 떨어지는가?
+- [ ] **나가기는 두 가지다**: ⋯ 메뉴의 [방 나가기]는 자리를 버린다(`room:leave` → 홈, URL `/`, 새로고침해도 안 돌아옴).
+      재연결 배너의 [기다리지 않고 홈으로]는 자리를 남긴다(같은 이름으로 **이어하기** 가능). 둘을 섞지 않았는가?
+- [ ] **이어하기**: 끊긴 자리와 같은 이름을 치면 참여 화면이 [이어하기](1차) / [새로 참여]를 묻는가? Enter는 1차를 누르는가?
+      이어받은 뒤 **옛 기기**가 돌아오면 '다른 기기에서 이어하고 있어요' 페이지에 떨어지는가(자리를 되뺏지 않는가)?
+- [ ] **게임 중 입장**: 참여 화면이 [구경하며 기다리기]를 1차로 내고, 들어가면 관전 화면인가? 다음 게임에는 좌석이 생기는가?
+- [ ] **인원 초과**: 시작 버튼이 잠긴 이유와 푸는 방법("3명이 구경해야 시작돼요")이 방장·참가자 모두에게 보이고, [이번 판은 구경]이 그 자리에 있는가?
 - [ ] **처음 보는 사람 시점**: 지금 화면에서 "다음에 뭘 해야 하는지"가 안내 없이 보이는가? 죽은 선택지(눌러도 의미 없는 버튼)가 없는가?
 
 **작성 규칙:**
 - 여정 e2e는 버튼 클릭 헬퍼만 재사용하지 말고 **Enter 경로·URL 대조·클립보드 읽기**를 섞는다. 같은 헬퍼만 돌리면 사각지대가 모든 스펙에 복제된다.
 - 여정 버그를 고치면 그 여정을 **e2e로 박제**한다(`e2e/tests/home-enter.spec.ts`, `lobby-copy.spec.ts`가 선례).
+- 방 수준 여정의 선례: `room-host.spec.ts`(나가기·방장 넘기기) · `room-spectators.spec.ts`(구경·시작 잠금·게임 중 입장) ·
+  `room-resume.spec.ts`(이어하기·옛 기기·재촉·건너뛰기). 공용 헬퍼는 `e2e/tests/helpers/room.ts`.
+- **"연결이 끊긴 사람"은 `page.goto("about:blank")`로 만든다.** `context.setOffline(true)`는 이미 열린 웹소켓을 끊지 않는다.
+- 시간 유예가 있는 여정(건너뛰기 10초, 재촉 60초)은 `test.setTimeout`을 늘리고 실제로 기다린다 — 서버 시계를 속이는 스위치는 없다.
 
 ---
 
@@ -502,13 +611,14 @@ console.log("ghost:", await page.$$eval(".rk-ghost .rk-tile", (e) => e.length));
 
 - **숫자로 확인한다.** "되는 것 같다"가 아니라 `0 → 2 → 3 → 4`, 릴리즈 후 `0`, 드래그 후 동결 같은 수열로.
 - 고친 제스처는 **e2e로 박제**한다(`e2e/tests/rummikub.spec.ts`가 선례 — 누적·드래그 동결·스냅백·회전 게이트).
-- **테마별로도 돌린다.** 제스처는 CSS 히트 영역에 걸리므로 cozy/cyber 양쪽에서 같은 수열이 나와야 한다.
+- **테마별로도 돌린다.** 제스처는 CSS 히트 영역에 걸리므로 pop/arcade 양쪽에서 같은 수열이 나와야 한다.
 
 ---
 
 ## 8. 스크롤 없는 게임 레이아웃 (fit-to-fit)
 
 > 타일(Rummikub)이 이 방식의 기준 구현이다. `client/src/games/rummikub/fit.ts` 참고.
+> 다른 게임은 틀의 `FitBox`(`games/frame/FitBox.tsx`)로 무대 내용을 필요한 만큼만 줄인다. 원칙은 같다.
 > **게임 화면은 스크롤하지 않는다.** 스크롤해야 보이는 타일은 없는 타일이고, 스크롤 제스처는
 > 그 타일을 내는 드래그 제스처와 정면으로 싸운다.
 
@@ -588,6 +698,10 @@ const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2
   손패 줄 수 · 타일 폭 · 가로 넘침 · 1차 버튼 도달 가능 여부.
 - **말줄임(`…`)은 넘침이 아니다.** `scrollable: false`면 스크롤바가 생길 수 없으니 오탐으로 걸러낸다.
 - 극단값을 반드시 넣는다: **최대 인원(8인) × 최소 화면**, **손패를 계속 뽑아 키운 상태**.
+- **"내 차례인 사람"의 화면도 잰다.** 도크가 있을 때만 무대·손패가 좁아진다 — 차례가 아닌 자리만 재면 넘침을 놓친다
+  (업스테이지 8인 가로 폰이 그랬다: 8자리 중 차례인 1자리만 58px 넘쳤다).
+- **예외로 둔 스크롤**: 설정 단계 무대(`.gf-setup`, 가로 폰에서 옵션이 많을 때) · 시트 본문(`.ui-sheet__body`) · 허브 화면의 페이지 스크롤.
+  플레이 화면에는 예외가 없다.
 
 ### 8-7. 미디어쿼리에서 `display: none`으로 도망가지 마라
 
@@ -612,3 +726,96 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 **단언은 "우연"이 아니라 "불변식"에 건다.** 예: "타일이 줄어든다"는 넓은 화면에서 **줄일 필요가 없어서 틀린다.**
 올바른 불변식은 *"넓은 폭보다 좁은 폭에서 타일이 더 작다 + 항상 2줄 + 스크롤 0"* 이다.
 "필요한 만큼만"이 요구사항이면 테스트도 그렇게 써야 한다.
+
+---
+
+## 9. 방 수준 기능 — 나가기·방장·구경·이어하기·재촉/건너뛰기
+
+> 규칙은 전부 서버(`server/src/rooms/PartyRoomCore.ts`)에 있고 `server/tests/RoomFeatures.test.ts`가 박제한다.
+> 클라이언트는 `roomState`의 필드를 **읽어서 그릴 뿐** 같은 판단을 다시 하지 않는다(시작 가능 여부·건너뛰기 가능 시각을 직접 계산하지 않는다).
+
+### 9-1. 멤버는 두 군데에 있다
+
+| 어디 | 누구 | 받는 것 |
+|---|---|---|
+| `roomState.players` | 게임 중에는 **그 판의 좌석**만. 로비·결과에서는 모든 멤버 | 공개 + 자기 비밀 상태 |
+| `roomState.spectators` | 게임 중의 관전자: 늦게 온 사람 + '이번 판은 구경'(`sittingOut`) | 공개 상태만 |
+
+- 게임이 끝나면(결과·로비) 관전자는 다시 `players`로 돌아온다. 늦게 온 사람은 **다음 게임 시작 때** 좌석을 받는다.
+- 멤버 전체가 필요하면 `allMembers(roomState)`, 내 기록은 `memberOf()`, 관전 여부는 `isWatching()`, 방장 여부는 `isActingHost()`를 쓴다
+  (`client/src/room/members.ts`). **`roomState.players[id]`만 보면 관전 중인 사람(특히 방장)을 놓친다.**
+- 관전 중인 방장도 방장 권한(설정·다음 라운드·다른 게임)은 그대로다. 서버가 그 액션을 받는다.
+
+### 9-2. 나가기 두 가지
+
+| 동작 | 메시지 | 자리 | 화면 |
+|---|---|---|---|
+| **방 나가기**(⋯ 메뉴, 결과 화면, 게임 틀) | `room:leave` → 서버가 `room:left` + 닫힘 코드 4009 | 없어진다(영구) | 홈, URL `/`, 토큰 삭제 |
+| **기다리지 않고 홈으로**(재연결 배너) · 탭 닫기 · 네트워크 끊김 | 소켓만 닫힘 | 남는다(끊김 상태) | 같은 이름으로 **이어하기** 가능 |
+
+- 스토어는 `leaveRoom()`(영구)과 `leave()`(소켓만)로 나뉜다. 헷갈리게 섞지 않는다.
+- 방장이 나가면 **들어온 순서로 다음 사람**이 방장이 된다(`successorOf()`). 확인 창이 "진행은 ○○에게 넘어가요"라고 미리 말한다.
+- 마지막 사람이 나가면 방이 닫힌다.
+
+### 9-3. 방장
+
+- `hostPlayerId`(진짜 방장) · `temporaryHostPlayerId`(방장이 끊긴 동안 대신하는 사람). 화면에서 권한은 `player.isHost`(= 지금 진행하는 사람)로 본다.
+- **방장 넘기기**(`room:transferHost`)는 진짜 방장만, 로비·결과에서만, 접속 중인 사람에게만 된다. 메뉴는 그 조건이 안 맞으면 항목 자체를 안 보인다.
+- 좌석 표시: 방장 = 깃발, 임시 방장 = 깃발 + '임시'. '임시' 글자는 아바타 위에 얹어서 **손패 수 같은 다른 표시를 밀어내지 않는다.**
+- 방장이 바뀌면 서버가 `room:notice`(`host_changed`)를 보내고 토스트가 뜬다("민수 연결이 끊겨서 지우가 대신 진행해요" 등).
+
+### 9-4. 구경과 시작 잠금
+
+- `room:sitOut`으로 다음 판을 쉰다(자기 자리, 방장은 남의 자리도). 로비·결과에서만 바꿀 수 있다.
+- **시작 가능 여부는 `roomState.startBlock`이 말한다**(`null`이면 시작 가능). `NOT_ENOUGH_PLAYERS` / `TOO_MANY_PLAYERS`와
+  `seated`·`minPlayers`·`maxPlayers`가 온다. 로비는 이유 + 푸는 방법을 **방장과 참가자 모두에게** 보여 준다:
+  "타일은 8명까지 · 지금 11명 / 3명이 구경해야 시작돼요" + `구경 n / 3명` + [이번 판은 구경] 토글.
+- 구경 중인 사람은 로비 좌석에 눈 표시가 붙고(좌석 배치가 바뀌어 상태 글자가 안 보여도 남는다), 참가자 제목 옆에 "구경 중 n명"이 뜬다.
+- 1:1 게임(체스·오목)은 로비 카드에서 방장이 두 사람을 고른다(`games/chess/duel.tsx`의 `LobbySetupCard`). 같은 `room:sitOut`을 쓴다.
+
+### 9-5. 게임 중 입장과 이어하기 (참여 화면)
+
+- 참여 화면은 `GET /api/rooms/:code/summary?nickname=`으로 방을 미리 본다: `hostNickname`("지은님의 방") · `phase` · `playerCount` ·
+  `spectatorCount` · `joinsAsSpectator` · `resumeCandidate`.
+- **게임 중이면** 1차 버튼이 [구경하며 기다리기]가 되고 "다음 게임부터 같이 해요"를 말한다. 들어가면 관전 화면이다.
+- **친 이름이 끊긴 자리와 같으면**(`resumeCandidate`) 카드가 묻는다: [이어하기](1차, Enter) / [새로 참여](2차, "새로 들어오면 민수2로 앉아요").
+  이어하기는 `join`에 `resume: true`를 붙인다. 홈의 코드 칸으로 들어와도 같은 이름이면 참여 화면으로 보내 같은 질문을 한다.
+- 이어받으면 **옛 기기의 토큰은 무효**가 된다. 옛 기기는 `room:takenOver` 이벤트(소켓이 살아 있을 때) 또는 재접속 거절(닫힘 코드 4008)로
+  `SEAT_TAKEN_OVER` 상태 페이지('다른 기기에서 이어하고 있어요')에 떨어진다. 자리를 되뺏는 재연결 루프를 돌리지 않는다.
+- **⚠️ 서버가 `onJoin`에서 거절한 입장은 오류 이벤트가 클라이언트에 도착하지 않는다**(핸드셰이크가 끝나기 전에 닫힌다).
+  닫힘 코드만 온다 → `ColyseusRoomTransport.joinOrExplain`이 코드(4000·4008)를 오류 이벤트로 되돌린다. 새 거절 사유를 만들면 닫힘 코드도 같이 만든다.
+
+### 9-6. 결과 화면 버튼
+
+- **방장만** 다음 행동을 고른다: [다른 게임] + **[한 판 더](1차)**, 그 아래 [고르지 않고 로비로]. [한 판 더]는 `startBlock`이 있으면 잠긴다.
+- 참가자는 "방장이 고르는 중" 한 줄 + [방 나가기]. ⋯ 메뉴는 로비와 같다(`RoomMenu`).
+- 협동 게임(스도쿠)은 트로피·꼴찌·순위가 없다: "완성!" / "실패" + 시간·실수 + 각자 채운 칸.
+- 1:1 게임은 자기 결과 화면(`DuelResult`)을 그리되 같은 버튼 규칙을 따른다.
+
+### 9-7. 재촉·건너뛰기 (`roomState.turnWait`)
+
+- 서버가 "지금 누구를 기다리는지"를 준다: `actorId` · `since` · `disconnectedSince` · `timed` · `skipAllowedAt` · `nudgeAllowedAt`.
+- **차례 시간이 도는 대기(`timed`)에는 방장 버튼이 없다** — 시간이 지나면 서버가 알아서 넘긴다. 무제한 설정과 왕게임만 해당한다.
+- 유예: 끊긴 사람은 10초 뒤 건너뛰기, 접속 중인데 가만히 있는 사람은 60초 뒤 재촉·건너뛰기(`SKIP_*_GRACE_MS`, 서버 강제).
+- 틀이 방장에게만 그린다: 상태 줄에 "민수 끊김" + `끊김 0:07` 시계 → 유예가 지나면 [건너뛰기], 접속 중이면 [재촉하기](+[건너뛰기]).
+  좌석 메뉴에는 두 버튼이 **잠긴 채로 남은 시간과 함께** 먼저 보인다("건너뛰기 · 0:42") — 왜 지금 못 누르는지 말한다(§7-5).
+- 재촉(`room:nudge`)은 그 사람에게만 간다: 진동 + 토스트 "내 차례예요 · 방장이 기다려요". 건너뛰면 전원에게 `turn_auto` 알림이 간다.
+
+### 9-8. 늦은 탭은 조용히 삼킨다 (`STALE_ACTION`)
+
+- 서버가 시간 초과로 대신 처리한 직후의 내 탭, 같은 `clientActionId`의 두 번째 전송은 `STALE_ACTION`으로 돌아온다.
+  **토스트도 오류 화면도 없다.** 다만 `errorSeq`는 올라가서 전송 중 잠금(busy)이 풀린다(§7-5).
+- 액션에 `basedOnSeq: roomState.activeGame.actionSeq`를 실어 보내면 서버가 "옛 상태를 보고 누른 탭"을 가려낸다.
+
+### 9-9. 알림 토스트 (`room:notice`)
+
+| kind | 문구(i18n `notice.*`) |
+|---|---|
+| `host_changed` | 끊김→임시 / 돌아옴 / 넘김·나감. 내가 대상이면 "내가…"로 바꿔 말한다 |
+| `seat_resumed` | "민수가 다른 기기에서 이어해요"(본인에게는 안 뜬다) |
+| `player_left` | "민수가 방에서 나갔어요" |
+| `turn_auto`(skip) | "민수 차례를 건너뛰었어요" / 본인에게 "방장이 내 차례를 건너뛰었어요" |
+
+- 알림은 id만 싣고 온다. 이름은 가진 방 상태에서 찾는다. **내 입장 과정에서 온 알림은 버린다**(새로고침할 때마다 자기 복귀 토스트가 뜨지 않게).
+- 비밀은 절대 싣지 않는다(서버 규칙). 시간 초과 자동 처리는 알림이 아니라 게임 공개 상태의 `lastAuto`로 읽는다.
+

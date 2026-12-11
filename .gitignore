@@ -36,6 +36,11 @@ pnpm-debug.log*
 # Test / coverage
 coverage/
 .nyc_output/
+test-results/
+playwright-report/
+
+# Design working files (renders, briefs, scratch) — only product/*.md|json ship
+product/_work/
 
 # Misc
 *.tsbuildinfo
