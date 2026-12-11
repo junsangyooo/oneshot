@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { HomeScreen } from "../lobby/HomeScreen";
 import { JoinScreen } from "../lobby/JoinScreen";
 import { RoomScreen } from "../room/RoomScreen";
@@ -8,6 +8,7 @@ import { FrameGallery } from "../games/frame/FrameGallery";
 import { Toast } from "../ui/kit";
 import { useWakeLock } from "../ui/useWakeLock";
 import { StateScreen, StatesGallery, kindForCode } from "../ui/states";
+import { storage } from "./storage";
 import { useRoomStore } from "./useRoomStore";
 
 export const App = () => {
@@ -32,8 +33,16 @@ export const App = () => {
   useEffect(() => {
     if (!currentRoomCode) return;
     const want = `/r/${currentRoomCode}`;
-    if (window.location.pathname !== want) window.history.replaceState(null, "", want);
+    if (window.location.pathname !== want) window.history.replaceState(window.history.state, "", want);
   }, [currentRoomCode]);
+
+  // Back / Forward change the address without a reload: re-read the route.
+  const [, setHistoryTick] = useState(0);
+  useEffect(() => {
+    const onPop = () => setHistoryTick((n) => n + 1);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   // Game screens are separate chunks. Fetch them all as soon as this device is
   // in a room (or shortly after the home screen settles), so starting a game
@@ -79,8 +88,13 @@ export const App = () => {
       <StateScreen
         kind={kind}
         message={kind === "generic" ? screenError.message : undefined}
-        onHome={() => clearScreenError()}
-        onRetry={() => clearScreenError()}
+        onHome={goHome}
+        onRetry={() => {
+          // "continue here": deliberately take the seat back from the other tab
+          if (kind === "takenOver" && storage.getReconnectToken()) void reconnect({ force: true });
+          else if (kind === "takenOver") goHome();
+          else clearScreenError();
+        }}
       />
     );
   } else if (!roomState && reconnecting) {

@@ -109,8 +109,6 @@
    of the stage, so the stage hands it that strip — nothing ends up underneath */
 .scr--rummikub.has-vote[data-band="landscape"] .rk-stage { padding-top: calc(var(--size-touch) + var(--space-tight)); }
 /* host "skip" in the status line: a full touch target that does not stretch the strip */
-.scr--rummikub .rk-skip { box-shadow: none; }
-.scr--rummikub[data-band="landscape"] .rk-skip { margin-block: calc(var(--space-snug) * -1); }
 
 /* ---------- sets ---------- */
 .scr--rummikub .rk-meld {

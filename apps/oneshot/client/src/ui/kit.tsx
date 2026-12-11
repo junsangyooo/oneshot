@@ -350,7 +350,14 @@ export const Avatar = ({
   const id = empty ? EMPTY_SEAT_ID : resolveAvatar(avatarKey).id;
   return (
     <span className={cx("ui-avatar", `ui-avatar--${size}`, empty && "is-empty", className)}>
-      <img src={avatarSrc(id, theme)} alt={empty ? "" : t(`avatar.${id}`)} draggable={false} />
+      <img
+        src={avatarSrc(id, theme)}
+        alt={empty ? "" : t(`avatar.${id}`)}
+        width={AVATAR_ART_PX}
+        height={AVATAR_ART_PX}
+        decoding="async"
+        draggable={false}
+      />
     </span>
   );
 };
@@ -455,10 +462,25 @@ export const TopBar = ({
   </header>
 );
 
+/* Intrinsic sizes of the theme art (scripts/optimize-images.mjs). Given as
+   width/height so the box is reserved before the file arrives; CSS sets the
+   drawn size. */
+const AVATAR_ART_PX = 192;
+const THUMB_ART_PX = 256;
+
 /* ---------- Game art ---------- */
 /* Thumbnail for 48px and up. Only games listed in GAME_THUMB_IDS have a PNG;
    the rest draw their inline glyph (or the glyph character) and request nothing. */
-export const GameThumb = ({ id, className }: { id: GameId; className?: string }) => {
+export const GameThumb = ({
+  id,
+  className,
+  lazy = false,
+}: {
+  id: GameId;
+  className?: string;
+  /** below the fold (game lists): fetch only when it scrolls near */
+  lazy?: boolean;
+}) => {
   const theme = useTheme((s) => s.theme);
   const hasArt = GAME_THUMB_IDS.has(id);
   const [failed, setFailed] = useState(false);
@@ -468,7 +490,16 @@ export const GameThumb = ({ id, className }: { id: GameId; className?: string })
       {failed || !hasArt ? (
         <GameGlyph id={id} className="ui-thumb__glyph" />
       ) : (
-        <img src={gameThumb(id, theme)} alt="" draggable={false} onError={() => setFailed(true)} />
+        <img
+          src={gameThumb(id, theme)}
+          alt=""
+          width={THUMB_ART_PX}
+          height={THUMB_ART_PX}
+          loading={lazy ? "lazy" : undefined}
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
       )}
     </span>
   );
@@ -520,7 +551,7 @@ export const GameCard = ({
   const body = (
     <>
       <span className="ui-gamecard__art">
-        <GameThumb id={id} />
+        <GameThumb id={id} lazy />
         {selected ? (
           <span className="ui-gamecard__check">
             <Icon name="check" />

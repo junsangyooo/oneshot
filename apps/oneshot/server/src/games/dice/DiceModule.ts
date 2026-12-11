@@ -99,18 +99,18 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
       case DICE_ACTIONS.voteEnd:
         return this.voteEnd(playerId, action.payload);
       default:
-        return fail("INVALID_ACTION", "지원하지 않는 행동입니다.");
+        return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 
   // ---- host: configure (setup -> round 1) ----
   private configure(isHost: boolean, payload: unknown): ActionResult {
-    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 게임이 시작됐습니다.");
-    if (!isHost) return fail("HOST_ONLY", "방장만 게임을 설정할 수 있습니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정이 올바르지 않습니다.");
+    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 시작된 게임");
+    if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
     const totalRounds = (payload as { totalRounds?: unknown }).totalRounds;
     if (typeof totalRounds !== "number" || !Number.isInteger(totalRounds)) {
-      return fail("INVALID_ACTION", "라운드 수가 올바르지 않습니다.");
+      return fail("INVALID_ACTION", "라운드 수 오류");
     }
     this.totalRounds = Math.min(DICE_ROUNDS_MAX, Math.max(DICE_ROUNDS_MIN, totalRounds));
     this.beginRound();
@@ -119,9 +119,9 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
 
   // ---- throw my two dice ----
   private roll(playerId: string): ActionResult {
-    if (this.phase !== "rolling") return fail("INVALID_ACTION", "지금은 주사위를 굴릴 수 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
-    if (this.rolls.has(playerId)) return fail("INVALID_ACTION", "이미 주사위를 굴렸습니다.");
+    if (this.phase !== "rolling") return fail("INVALID_ACTION", "지금은 굴리기 불가");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    if (this.rolls.has(playerId)) return fail("INVALID_ACTION", "이미 굴림", { key: "dice.alreadyRolled" });
     this.rolls.set(playerId, this.makeRoll(false));
     this.checkRoundComplete();
     return ok();
@@ -129,8 +129,8 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
 
   // ---- anyone: roundEnd -> next round (or finish after the last) ----
   private nextRound(playerId: string): ActionResult {
-    if (this.phase !== "roundEnd") return fail("INVALID_ACTION", "지금은 다음 라운드로 넘어갈 수 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (this.phase !== "roundEnd") return fail("INVALID_ACTION", "지금은 다음 라운드 불가");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     if (this.roundNumber >= this.totalRounds) {
       this.finish("모든 라운드가 끝났어요.");
       return ok();
@@ -141,13 +141,13 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
 
   // ---- anyone: early-end vote (from round 2 on; rejected votes start a cooldown) ----
   private proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의할 수 없습니다.");
-    if (this.roundNumber < 2) return fail("INVALID_ACTION", "2라운드부터 종료 투표를 열 수 있습니다.");
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
+    if (this.roundNumber < 2) return fail("INVALID_ACTION", "종료 투표는 2라운드부터", { key: "dice.voteFromRound2" });
+    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+      return fail("INVALID_ACTION", `부결 직후 · ${s}초 뒤 재발의 가능`, {
         key: "voteCooldown",
         params: { seconds: s },
       });
@@ -158,10 +158,10 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
   }
 
   private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표가 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표가 올바르지 않습니다.");
+    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
     this.endVote.votes.set(playerId, agree);
     this.resolveEndVote();
     return ok();

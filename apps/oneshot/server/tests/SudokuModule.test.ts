@@ -192,7 +192,8 @@ describe("SudokuModule", () => {
     const pub = module.getPublicState();
     expect(pub.phase).toBe("play");
     expect(pub.difficulty).toBe("medium");
-    expect(pub.mistakeLimit).toBe(0);
+    // QA#25: an out-of-range limit is the default (3), not "unlimited"
+    expect(pub.mistakeLimit).toBe(3);
     expect(pub.hintsLeft).toBe(9);
     expect(pub.showTimer).toBe(true);
     expect(pub.givens).toHaveLength(81);
@@ -357,8 +358,12 @@ describe("SudokuModule", () => {
     expect(result.ranking.map((r) => r.playerId)).toEqual(["player-1", "player-2"]);
     expect(result.ranking.map((r) => r.scoreDelta)).toEqual([-1, -2]);
     // Nothing is accepted after the end.
-    expect(place(module, "player-1", b!, solution[b!]!).ok).toBe(false);
-    expect(act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(b!), value: 1 }).ok).toBe(false);
+    // QA#17: a late input is stale (clients swallow it), not an error toast
+    expect(place(module, "player-1", b!, solution[b!]!)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(b!), value: 1 })).toMatchObject({
+      ok: false,
+      code: "STALE_ACTION",
+    });
   });
 
   it("mistakeLimit 0 is unlimited", () => {
@@ -512,5 +517,16 @@ describe("SudokuModule", () => {
     for (let i = 2; i <= 8; i += 1) module.onPlayerRemoved(`player-${i}`);
     for (const index of emptyCells(module)) place(module, "player-1", index, solution[index]!);
     expect(module.isOver()!.winnerPlayerIds).toEqual(["player-1"]);
+  });
+});
+
+describe("Sudoku — QA#25 mistake limit out of range", () => {
+  it("a negative or oversized mistakeLimit falls back to the default instead of unlimited / the cap", () => {
+    for (const mistakeLimit of [-1, -4, 11, 999, 2.5]) {
+      const { module } = startGame(1, { mistakeLimit });
+      expect(module.getPublicState().mistakeLimit, String(mistakeLimit)).toBe(defaultSudokuOptions.mistakeLimit);
+    }
+    expect(startGame(1, { mistakeLimit: 0 }).module.getPublicState().mistakeLimit).toBe(0);
+    expect(startGame(1, { mistakeLimit: 10 }).module.getPublicState().mistakeLimit).toBe(10);
   });
 });

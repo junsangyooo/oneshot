@@ -24,6 +24,7 @@ import { fmt, useLangStore, useT } from "../../i18n";
 import { Button, Chip, Sheet, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
 import { useLatest } from "../../ui/useLatest";
+import { resultMarks } from "../resultMarks";
 import {
   ActionDock,
   FitBox,
@@ -157,7 +158,8 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         auto.reason === "skip"
           ? t("hand.auto.skipped")
           : auto.reason === "timeout"
-            ? t("allout.toast.timeout")
+            ? // an away seat is moved on without drawing
+              t(auto.kind === "pass" ? "hand.auto.timeout" : "allout.toast.timeout")
             : auto.kind === "take"
               ? t("allout.toast.autoTake")
               : t("allout.toast.autoPass"),
@@ -382,7 +384,8 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   if (phase === "roundEnd") {
     status = {
       title: isFinal ? t("allout.result.finalTitle") : fmt(t("allout.result.title"), { n: pub.roundNumber }),
-      detail: t("allout.result.sub"),
+      // a stalled round (nobody could play, nothing to draw) says so
+      detail: t(pub.roundEndReason === "stall" ? "allout.result.stall" : "allout.result.sub"),
     };
   } else if (phase === "ended") {
     status = { title: t("allout.ended") };
@@ -711,19 +714,22 @@ const AlloutRoundResult = ({
   meId: string | null;
 }) => {
   const t = useT();
+  // a stalled round ranks by hand count, so seats can share a place
+  const rankOf = (id: string, i: number): number => pub.players.find((p) => p.playerId === id)?.rank ?? i + 1;
+  const marks = resultMarks(ranking.map((id, i) => ({ playerId: id, rank: rankOf(id, i) })));
   const rows: ResultRowData[] = ranking.map((id, i) => {
     const gp = pub.players.find((p) => p.playerId === id);
     const total = gp?.cumulativeScore ?? 0;
     const player = roomState.players[id];
     return {
       id,
-      rank: i + 1,
+      rank: rankOf(id, i),
       nickname: player?.nickname ?? "—",
       avatarKey: player?.avatarKey,
       me: id === meId,
       offline: player ? player.connectionStatus !== "online" : false,
-      first: i === 0,
-      last: ranking.length > 2 && i === ranking.length - 1,
+      first: marks.first.has(id),
+      last: marks.last.has(id),
       value: (
         <span className="hk-score">
           {gp?.bankrupt

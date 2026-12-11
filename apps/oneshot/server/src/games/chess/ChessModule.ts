@@ -193,7 +193,7 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     const { playerId, action } = input;
     const type = action.type;
     if (!(Object.values(CHESS_ACTIONS) as string[]).includes(type)) {
-      return fail("INVALID_ACTION", "지원하지 않는 행동입니다.");
+      return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
 
     // `flag` is a pure nudge from any client (spectators too): settle the
@@ -203,9 +203,10 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
       return ok();
     }
 
-    if (this.result) return fail("INVALID_ACTION", "이미 끝난 게임입니다.");
+    // A late input that crossed the end of the game: stale, not an error.
+    if (this.result) return fail("STALE_ACTION", "이미 끝난 게임");
     const color = this.colorOf(playerId);
-    if (!color) return fail("INVALID_ACTION", "관전 중에는 할 수 없습니다.");
+    if (!color) return fail("INVALID_ACTION", "관전 중 불가", { key: "watching" });
 
     // The flag may already have fallen before this action arrived. That ends
     // the game; returning ok lets the room sweep the result out to everyone.
@@ -220,11 +221,11 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
       case CHESS_ACTIONS.offerDraw:
         return this.offerDraw(color);
       case CHESS_ACTIONS.acceptDraw:
-        if (this.drawOffer !== chessOpponent(color)) return fail("INVALID_ACTION", "받은 무승부 제안이 없습니다.");
+        if (this.drawOffer !== chessOpponent(color)) return fail("INVALID_ACTION", "받은 무승부 제안 없음", { key: "duel.noDrawOffer" });
         this.finish(null, "agreement");
         return ok();
       case CHESS_ACTIONS.declineDraw:
-        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안이 없습니다.");
+        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안 없음", { key: "duel.noDrawOffer" });
         this.drawOffer = null;
         return ok();
       case CHESS_ACTIONS.requestTakeback:
@@ -232,26 +233,26 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
       case CHESS_ACTIONS.acceptTakeback:
         return this.acceptTakeback(color);
       case CHESS_ACTIONS.declineTakeback:
-        if (!this.takebackRequest) return fail("INVALID_ACTION", "무르기 요청이 없습니다.");
+        if (!this.takebackRequest) return fail("INVALID_ACTION", "무르기 요청 없음", { key: "duel.noTakeback" });
         this.takebackRequest = null;
         return ok();
       case CHESS_ACTIONS.claimWin:
         return this.claimWin(color);
       default:
-        return fail("INVALID_ACTION", "지원하지 않는 행동입니다.");
+        return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 
   private move(color: ChessColor, payload: unknown): ActionResult {
     const position = this.position;
-    if (position.turn !== color) return fail("NOT_YOUR_TURN", "상대 차례입니다.");
+    if (position.turn !== color) return fail("NOT_YOUR_TURN", "상대 차례");
     const { from, to, promotion } = (payload ?? {}) as { from?: unknown; to?: unknown; promotion?: unknown };
-    if (!isChessSquare(from) || !isChessSquare(to)) return fail("INVALID_ACTION", "잘못된 칸입니다.");
+    if (!isChessSquare(from) || !isChessSquare(to)) return fail("INVALID_ACTION", "칸 오류");
     if (promotion !== undefined && promotion !== null && !["q", "r", "b", "n"].includes(promotion as string)) {
-      return fail("INVALID_ACTION", "잘못된 승급 기물입니다.");
+      return fail("INVALID_ACTION", "승급 기물 오류");
     }
     const played = playChessMove(position, { from, to, promotion: (promotion ?? null) as ChessPromotion | null });
-    if (!played) return fail("INVALID_ACTION", "둘 수 없는 수입니다.");
+    if (!played) return fail("INVALID_ACTION", "둘 수 없는 수", { key: "chess.illegal" });
 
     // Clock: checkFlag() already proved the mover still has time.
     if (this.clocks) {
@@ -296,14 +297,14 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
   }
 
   private offerDraw(color: ChessColor): ActionResult {
-    if (this.drawOffer === color) return fail("INVALID_ACTION", "이미 무승부를 제안했습니다.");
+    if (this.drawOffer === color) return fail("INVALID_ACTION", "이미 무승부 제안함", { key: "duel.drawOpen" });
     if (this.drawOffer === chessOpponent(color)) {
       // Both sides want it — that is an agreement.
       this.finish(null, "agreement");
       return ok();
     }
     if (this.lastDrawOfferPly[color] === this.records.length) {
-      return fail("INVALID_ACTION", "한 수를 둔 뒤에 다시 제안할 수 있습니다.");
+      return fail("INVALID_ACTION", "한 수 둔 뒤 다시 제안 가능", { key: "duel.drawOnce" });
     }
     this.drawOffer = color;
     this.lastDrawOfferPly[color] = this.records.length;
@@ -311,14 +312,14 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
   }
 
   private requestTakeback(color: ChessColor): ActionResult {
-    if (this.takebackRequest) return fail("INVALID_ACTION", "이미 무르기 요청이 있습니다.");
+    if (this.takebackRequest) return fail("INVALID_ACTION", "이미 무르기 요청 있음", { key: "duel.takebackOpen" });
     // Back to the requester's own last move: one ply if they just moved, two
     // if the opponent has already replied.
     const last = this.records[this.records.length - 1];
     const plies: 1 | 2 = last?.color === color ? 1 : 2;
-    if (this.records.length < plies) return fail("INVALID_ACTION", "무를 수가 없습니다.");
+    if (this.records.length < plies) return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
     if (this.lastTakebackPly[color] === this.records.length) {
-      return fail("INVALID_ACTION", "한 수를 둔 뒤에 다시 요청할 수 있습니다.");
+      return fail("INVALID_ACTION", "한 수 둔 뒤 다시 요청 가능", { key: "duel.takebackOnce" });
     }
     this.takebackRequest = { by: color, plies };
     this.lastTakebackPly[color] = this.records.length;
@@ -327,10 +328,10 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
 
   private acceptTakeback(color: ChessColor): ActionResult {
     const request = this.takebackRequest;
-    if (!request || request.by === color) return fail("INVALID_ACTION", "받은 무르기 요청이 없습니다.");
+    if (!request || request.by === color) return fail("INVALID_ACTION", "받은 무르기 요청 없음", { key: "duel.noTakeback" });
     if (this.records.length < request.plies) {
       this.takebackRequest = null;
-      return fail("INVALID_ACTION", "무를 수가 없습니다.");
+      return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
     }
     this.records.length -= request.plies;
     this.positions.length -= request.plies;
@@ -352,12 +353,12 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
   }
 
   private claimWin(color: ChessColor): ActionResult {
-    if (this.clocks) return fail("INVALID_ACTION", "시간 제한이 있는 게임은 시간 초과로 끝납니다.");
+    if (this.clocks) return fail("INVALID_ACTION", "시간제 대국은 시간 초과로 종료", { key: "duel.claimTimed" });
     const since = this.disconnectedSince[chessOpponent(color)];
-    if (since === null) return fail("INVALID_ACTION", "상대가 접속 중입니다.");
+    if (since === null) return fail("INVALID_ACTION", "상대 접속 중", { key: "duel.opponentOnline" });
     const left = CHESS_CLAIM_AFTER_MS - (Date.now() - since);
     if (left > 0) {
-      return fail("INVALID_ACTION", "상대가 60초 이상 끊겨 있어야 합니다.", {
+      return fail("INVALID_ACTION", `${Math.ceil(left / 1000)}초 뒤 승리 선언 가능`, {
         key: "claimWait",
         params: { seconds: Math.ceil(left / 1000) },
       });

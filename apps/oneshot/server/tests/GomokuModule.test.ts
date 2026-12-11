@@ -136,7 +136,8 @@ describe("GomokuModule — placing", () => {
         { playerId: W, rank: 2 },
       ],
     });
-    expect(place(m, W, 0, 0)).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+    // QA#17: an input that crosses the end of the game is stale, not an error toast
+    expect(place(m, W, 0, 0)).toMatchObject({ ok: false, code: "STALE_ACTION" });
   });
 
   it("renju: publishes forbidden points on black's turn and rejects them", () => {
@@ -277,12 +278,15 @@ describe("GomokuModule — takeback", () => {
     expect(pub(m).takebackRequest).toBeNull();
     expect(act(m, W, GOMOKU_ACTIONS.declineTakeback).ok).toBe(false);
 
-    act(m, B, GOMOKU_ACTIONS.requestTakeback);
-    expect(act(m, B, GOMOKU_ACTIONS.declineTakeback).ok).toBe(true); // withdraw
-    act(m, B, GOMOKU_ACTIONS.requestTakeback);
+    // one request per position (QA#24): each further request needs a new stone
     expect(place(m, W, 8, 8).ok).toBe(true);
+    expect(act(m, B, GOMOKU_ACTIONS.requestTakeback).ok).toBe(true);
+    expect(act(m, B, GOMOKU_ACTIONS.declineTakeback).ok).toBe(true); // withdraw
+    expect(place(m, B, 9, 9).ok).toBe(true);
+    expect(act(m, B, GOMOKU_ACTIONS.requestTakeback).ok).toBe(true);
+    expect(place(m, W, 10, 10).ok).toBe(true); // playing on drops it
     expect(pub(m).takebackRequest).toBeNull();
-    expect(pub(m).moves).toHaveLength(2);
+    expect(pub(m).moves).toHaveLength(4);
   });
 });
 
@@ -450,5 +454,36 @@ describe("GomokuModule — disconnects and kicks", () => {
     expect(pub(m).result).toEqual({ winner: "black", reason: "resign" });
     expect(JSON.stringify(m.isOver())).not.toContain(W);
     expect(m.isOver()?.winnerPlayerIds).toEqual([B]);
+  });
+});
+
+describe("GomokuModule — QA#24 one draw offer / takeback request per move", () => {
+  it("a declined draw offer cannot be repeated until a stone is placed", () => {
+    const m = start();
+    play(m, [[7, 7]]);
+    expect(act(m, B, GOMOKU_ACTIONS.offerDraw).ok).toBe(true);
+    expect(act(m, W, GOMOKU_ACTIONS.declineDraw).ok).toBe(true);
+    for (let i = 0; i < 5; i += 1) {
+      expect(act(m, B, GOMOKU_ACTIONS.offerDraw)).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+      expect(pub(m).drawOffer).toBeNull();
+    }
+    // the other side still has its own offer for this position
+    expect(act(m, W, GOMOKU_ACTIONS.offerDraw).ok).toBe(true);
+    expect(act(m, B, GOMOKU_ACTIONS.declineDraw).ok).toBe(true);
+    expect(place(m, W, 8, 8).ok).toBe(true);
+    expect(act(m, B, GOMOKU_ACTIONS.offerDraw).ok).toBe(true);
+  });
+
+  it("a declined takeback request cannot be repeated until a stone is placed", () => {
+    const m = start();
+    play(m, [[7, 7]]);
+    expect(act(m, B, GOMOKU_ACTIONS.requestTakeback).ok).toBe(true);
+    expect(act(m, W, GOMOKU_ACTIONS.declineTakeback).ok).toBe(true);
+    for (let i = 0; i < 5; i += 1) {
+      expect(act(m, B, GOMOKU_ACTIONS.requestTakeback)).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+      expect(pub(m).takebackRequest).toBeNull();
+    }
+    expect(place(m, W, 8, 8).ok).toBe(true);
+    expect(act(m, B, GOMOKU_ACTIONS.requestTakeback).ok).toBe(true);
   });
 });

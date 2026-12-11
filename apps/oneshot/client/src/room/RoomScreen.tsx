@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { GameCatalogItem, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
+import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
 import { GameLobbySetup } from "../games/registry";
 import { fmt, topicParticle, useLangStore, useT } from "../i18n";
@@ -57,7 +58,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
   const me = memberOf(roomState, currentPlayerId);
   const isHost = me?.isHost ?? false;
   const host = roomState.players[roomState.hostPlayerId] ?? players.find((p) => p.isHost) ?? players[0];
-  const selectedGame = roomState.catalog.find((g) => g.id === roomState.selectedGameId) ?? null;
+  const selectedGame = gameCatalog.find((g) => g.id === roomState.selectedGameId) ?? null;
   const offlineCount = players.filter((p) => p.connectionStatus !== "online").length;
   const alone = players.length <= 1;
   const layout = seatLayoutFor(players.length);
@@ -135,7 +136,8 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
   ) : null;
 
   const seat = (p: PublicPlayerState, seatLayout: SeatLayout) => {
-    const kickable = isHost && p.id !== currentPlayerId;
+    // a stand-in host cannot remove the real (dropped) host — the server refuses it
+    const kickable = isHost && p.id !== currentPlayerId && p.id !== roomState.hostPlayerId;
     return (
       <PlayerSeat
         key={p.id}
@@ -187,7 +189,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
 
   const picker = (
     <GamePicker
-      catalog={roomState.catalog}
+      catalog={gameCatalog}
       playerCount={players.length}
       selectedId={roomState.selectedGameId}
       onOpen={openDetail}

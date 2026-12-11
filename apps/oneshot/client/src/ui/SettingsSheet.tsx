@@ -3,6 +3,7 @@ import { LANGS, LANG_LABEL, useLangStore, useT } from "../i18n";
 import type { Lang } from "../i18n";
 import { THEMES, THEME_LABEL_KEY, useTheme } from "../theme";
 import type { ThemeId } from "../theme";
+import { loadThemeFonts } from "../theme/fonts";
 import { AVATARS, resolveAvatar } from "../design/avatars";
 import { useIdentity } from "../app/identity";
 import { useRoomStore } from "../app/useRoomStore";
@@ -39,6 +40,11 @@ export const SettingsModal = ({
   const [nickname, setNickname] = useState(identity.nickname);
   const [nickError, setNickError] = useState<string | null>(null);
 
+  // The theme switch lives here: have the other theme's fonts ready before
+  // it is tapped, so switching does not flash the fallback face.
+  useEffect(() => {
+    if (open) for (const id of THEMES) loadThemeFonts(id);
+  }, [open]);
   // re-seed only when the sheet opens (not while typing, when the saved name moves)
   const savedNickname = useLatest(identity.nickname);
   useEffect(() => {

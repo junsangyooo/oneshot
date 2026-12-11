@@ -248,7 +248,8 @@ describe("chess endings", () => {
       ],
     });
     for (const type of [CHESS_ACTIONS.move, CHESS_ACTIONS.resign, CHESS_ACTIONS.offerDraw, CHESS_ACTIONS.requestTakeback]) {
-      expect(act(module, W, type, { from: "a2", to: "a3" }).ok).toBe(false);
+      // QA#17: an input that crosses the end is stale (clients swallow it), not an error toast
+      expect(act(module, W, type, { from: "a2", to: "a3" })).toMatchObject({ ok: false, code: "STALE_ACTION" });
     }
     expect(act(module, W, CHESS_ACTIONS.flag).ok).toBe(true); // idempotent nudge
     expect(module.getPublicState().result).toEqual({ winner: "b", reason: "checkmate" });

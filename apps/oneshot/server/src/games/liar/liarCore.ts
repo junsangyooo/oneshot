@@ -63,10 +63,10 @@ export class LiarCore {
 
   configure(isHost: boolean, payload: unknown): ActionResult {
     if (this.phase !== "setup") {
-      return { ok: false, code: "INVALID_ACTION", message: "이미 게임이 시작됐습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "이미 시작된 게임" };
     }
     if (!isHost) {
-      return { ok: false, code: "HOST_ONLY", message: "방장만 게임을 설정할 수 있습니다." };
+      return { ok: false, code: "HOST_ONLY", message: "방장만 설정 가능" };
     }
     const parsed = this.parseConfigure(payload);
     if (!parsed.ok) {
@@ -81,7 +81,7 @@ export class LiarCore {
 
   endGame(isHost: boolean): ActionResult {
     if (!isHost) {
-      return { ok: false, code: "HOST_ONLY", message: "방장만 게임을 종료할 수 있습니다." };
+      return { ok: false, code: "HOST_ONLY", message: "방장만 종료 가능" };
     }
     // No scoring/winner — an empty ranking renders the clean end screen, then the
     // room returns to the lobby (answer & liars stay secret, as designed).
@@ -154,24 +154,24 @@ export class LiarCore {
     | { ok: true; categoryId: LiarCategoryId; liarCount: number }
     | { ok: false; code: "INVALID_ACTION"; message: string } {
     if (typeof payload !== "object" || payload === null) {
-      return { ok: false, code: "INVALID_ACTION", message: "설정이 올바르지 않습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "설정 오류" };
     }
     const record = payload as { categoryId?: unknown; liarCount?: unknown };
 
     if (!isLiarCategoryId(record.categoryId)) {
-      return { ok: false, code: "INVALID_ACTION", message: "알 수 없는 카테고리입니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "없는 카테고리" };
     }
 
     const liarCount = record.liarCount;
     if (typeof liarCount !== "number" || !Number.isInteger(liarCount)) {
-      return { ok: false, code: "INVALID_ACTION", message: "라이어 수가 올바르지 않습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "라이어 수 오류" };
     }
     const max = maxLiarsFor(this.players.length);
     if (liarCount < 1 || liarCount > max) {
       return {
         ok: false,
         code: "INVALID_ACTION",
-        message: `라이어 수는 1명에서 ${max}명 사이여야 합니다.`,
+        message: `라이어는 1~${max}명`,
       };
     }
 

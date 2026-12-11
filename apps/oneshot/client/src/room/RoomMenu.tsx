@@ -4,6 +4,7 @@ import { useRoomStore } from "../app/useRoomStore";
 import { fmt, useT } from "../i18n";
 import { Avatar, Button, ConfirmDialog, Icon, Sheet } from "../ui/kit";
 import type { IconName } from "../ui/kit";
+import { useBackGuard } from "../ui/useBackGuard";
 import { allMembers, memberOf, successorOf } from "./members";
 
 /* The room's ⋯ menu (SCR-LOBBY menu-host / menu-guest), shared by the lobby
@@ -68,10 +69,12 @@ export const RoomMenu = ({
   const [transferOpen, setTransferOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // Browser Back in the lobby / on the results asks first, like in a game.
+  useBackGuard(() => setLeaveOpen(true));
 
   const me = memberOf(roomState, currentPlayerId);
   const isHost = me?.isHost ?? false;
-  // only the real host may hand the room over (a stand-in cannot)
+  // only the real host may hand the room over or close it (a stand-in cannot)
   const ownsRoom = !!me && roomState.hostPlayerId === me.id;
   const others = allMembers(roomState).filter((p) => p.id !== currentPlayerId);
   const next = successorOf(roomState, currentPlayerId);
@@ -86,7 +89,7 @@ export const RoomMenu = ({
         {ownsRoom && others.length > 0 ? (
           <MenuItem id="transfer" icon="crown" name={t("menu.transfer")} onSelect={then(() => setTransferOpen(true))} />
         ) : null}
-        {isHost ? (
+        {ownsRoom ? (
           <MenuItem
             id="close"
             icon="close"

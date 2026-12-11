@@ -42,9 +42,9 @@ const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionRes
 });
 
 const FORBIDDEN_MESSAGES = {
-  "double-three": "흑은 삼삼(3-3)을 둘 수 없습니다.",
-  "double-four": "흑은 사사(4-4)를 둘 수 없습니다.",
-  overline: "흑은 장목(6목 이상)을 둘 수 없습니다.",
+  "double-three": "흑은 삼삼(3-3) 금지",
+  "double-four": "흑은 사사(4-4) 금지",
+  overline: "흑은 장목(6목 이상) 금지",
 } as const;
 
 const sanitizeOptions = (raw: unknown): GomokuOptions => {
@@ -83,6 +83,10 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
   private winLine: GomokuPoint[] | null = null;
   private takebackRequest: { from: GomokuColor } | null = null;
   private drawOffer: { from: GomokuColor } | null = null;
+  // One draw offer / takeback request per side per position (move count), as
+  // in chess: a declined one cannot be re-sent until a stone is placed.
+  private lastDrawOfferAt: Record<GomokuColor, number> = { black: -1, white: -1 };
+  private lastTakebackAt: Record<GomokuColor, number> = { black: -1, white: -1 };
   private disconnectedSince: Record<GomokuColor, number | null> = { black: null, white: null };
   private result: GomokuResult | null = null;
 
@@ -91,7 +95,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     const players = [...input.players].sort((a, b) => a.seatIndex - b.seatIndex);
     const host = players.find((p) => p.isHost) ?? players[0];
     const guest = players.find((p) => p.id !== host?.id);
-    if (!host || !guest) throw new Error("오목은 2명이 필요합니다.");
+    if (!host || !guest) throw new Error("Gomoku requires 2 players");
 
     const hostIsBlack =
       this.options.black === "host"
@@ -114,6 +118,8 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     this.winLine = null;
     this.takebackRequest = null;
     this.drawOffer = null;
+    this.lastDrawOfferAt = { black: -1, white: -1 };
+    this.lastTakebackAt = { black: -1, white: -1 };
     this.result = null;
     this.resetDeadline();
   }
@@ -122,7 +128,8 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     const { playerId, action } = input;
     const isTimeout = action.type === GOMOKU_ACTIONS.timeout;
     if (this.result) {
-      return isTimeout ? ok() : fail("INVALID_ACTION", "이미 끝난 대국입니다.");
+      // A late input that crossed the end of the game: stale, not an error.
+      return isTimeout ? ok() : fail("STALE_ACTION", "이미 끝난 게임");
     }
     if (isTimeout) return this.timeout(action.payload);
     // The clock already ran out: whatever arrived late, the game is over.
@@ -130,7 +137,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     if (this.expireIfLate()) return ok();
 
     const color = this.colorOf(playerId);
-    if (!color) return fail("INVALID_ACTION", "관전자는 둘 수 없습니다.");
+    if (!color) return fail("INVALID_ACTION", "관전 중 불가", { key: "watching" });
 
     switch (action.type) {
       case GOMOKU_ACTIONS.place:
@@ -143,26 +150,30 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
       case GOMOKU_ACTIONS.acceptTakeback:
         return this.acceptTakeback(color);
       case GOMOKU_ACTIONS.declineTakeback:
-        if (!this.takebackRequest) return fail("INVALID_ACTION", "무르기 요청이 없습니다.");
+        if (!this.takebackRequest) return fail("INVALID_ACTION", "무르기 요청 없음", { key: "duel.noTakeback" });
         this.takebackRequest = null; // opponent declines / requester withdraws
         return ok();
       case GOMOKU_ACTIONS.offerDraw:
-        if (this.drawOffer) return fail("INVALID_ACTION", "이미 무승부 제안이 있습니다.");
+        if (this.drawOffer) return fail("INVALID_ACTION", "이미 무승부 제안 있음", { key: "duel.drawOpen" });
+        if (this.lastDrawOfferAt[color] === this.moves.length) {
+          return fail("INVALID_ACTION", "한 수 둔 뒤 다시 제안 가능", { key: "duel.drawOnce" });
+        }
         this.drawOffer = { from: color };
+        this.lastDrawOfferAt[color] = this.moves.length;
         return ok();
       case GOMOKU_ACTIONS.acceptDraw:
-        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안이 없습니다.");
-        if (this.drawOffer.from === color) return fail("INVALID_ACTION", "상대의 응답을 기다리는 중입니다.");
+        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안 없음", { key: "duel.noDrawOffer" });
+        if (this.drawOffer.from === color) return fail("INVALID_ACTION", "상대 응답 대기 중", { key: "duel.waiting" });
         this.end(null, "draw-agreed");
         return ok();
       case GOMOKU_ACTIONS.declineDraw:
-        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안이 없습니다.");
+        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안 없음", { key: "duel.noDrawOffer" });
         this.drawOffer = null; // opponent declines / offerer withdraws
         return ok();
       case GOMOKU_ACTIONS.claimWin:
         return this.claimWin(color);
       default:
-        return fail("INVALID_ACTION", "지원하지 않는 행동입니다.");
+        return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 
@@ -253,10 +264,10 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
   // ------------------------------------------------------------ actions
 
   private place(color: GomokuColor, payload: unknown): ActionResult {
-    if (color !== this.turn) return fail("NOT_YOUR_TURN", "당신 차례가 아닙니다.");
+    if (color !== this.turn) return fail("NOT_YOUR_TURN", "내 차례 아님");
     const { x, y } = (payload ?? {}) as { x?: unknown; y?: unknown };
     if (typeof x !== "number" || typeof y !== "number") {
-      return fail("INVALID_ACTION", "좌표가 올바르지 않습니다.");
+      return fail("INVALID_ACTION", "좌표 오류");
     }
     const check = checkGomokuMove(this.board, x, y, color, this.options.rule);
     if (!check.ok) {
@@ -265,10 +276,9 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
           key: `gomoku.forbidden.${check.forbidden}`,
         });
       }
-      return fail(
-        "INVALID_ACTION",
-        check.reason === "occupied" ? "이미 돌이 놓인 자리입니다." : "판 밖에는 둘 수 없습니다.",
-      );
+      return check.reason === "occupied"
+        ? fail("INVALID_ACTION", "이미 돌이 있는 자리", { key: "gomoku.occupied" })
+        : fail("INVALID_ACTION", "판 밖은 불가");
     }
 
     this.board[gomokuIndex(x, y)] = gomokuCellOf(color);
@@ -291,16 +301,20 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
   }
 
   private requestTakeback(color: GomokuColor): ActionResult {
-    if (this.takebackRequest) return fail("INVALID_ACTION", "이미 무르기 요청이 있습니다.");
-    if (!this.moves.some((m) => m.color === color)) return fail("INVALID_ACTION", "무를 수가 없습니다.");
+    if (this.takebackRequest) return fail("INVALID_ACTION", "이미 무르기 요청 있음", { key: "duel.takebackOpen" });
+    if (!this.moves.some((m) => m.color === color)) return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
+    if (this.lastTakebackAt[color] === this.moves.length) {
+      return fail("INVALID_ACTION", "한 수 둔 뒤 다시 요청 가능", { key: "duel.takebackOnce" });
+    }
     this.takebackRequest = { from: color };
+    this.lastTakebackAt[color] = this.moves.length;
     return ok();
   }
 
   private acceptTakeback(color: GomokuColor): ActionResult {
     const request = this.takebackRequest;
-    if (!request) return fail("INVALID_ACTION", "무르기 요청이 없습니다.");
-    if (request.from === color) return fail("INVALID_ACTION", "상대의 응답을 기다리는 중입니다.");
+    if (!request) return fail("INVALID_ACTION", "무르기 요청 없음", { key: "duel.noTakeback" });
+    if (request.from === color) return fail("INVALID_ACTION", "상대 응답 대기 중", { key: "duel.waiting" });
     // Rewind until the requester is to move again: their own last stone, plus
     // the reply to it when the opponent has already answered.
     const count = this.turn === request.from ? 2 : 1;
@@ -316,11 +330,11 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
 
   private claimWin(color: GomokuColor): ActionResult {
     const since = this.disconnectedSince[gomokuOpponent(color)];
-    if (since === null) return fail("INVALID_ACTION", "상대가 접속 중입니다.");
+    if (since === null) return fail("INVALID_ACTION", "상대 접속 중", { key: "duel.opponentOnline" });
     const left = GOMOKU_CLAIM_AFTER_MS - (Date.now() - since);
     if (left > 0) {
       const seconds = Math.ceil(left / 1000);
-      return fail("INVALID_ACTION", `${seconds}초 후에 승리를 선언할 수 있습니다.`, {
+      return fail("INVALID_ACTION", `${seconds}초 뒤 승리 선언 가능`, {
         key: "claimWait",
         params: { seconds },
       });

@@ -2,7 +2,7 @@ import type { ThemeId } from "../theme";
 
 /* =========================================================
    Avatars — 10 characters (+ "00", the empty seat).
-   Files: /public/themes/<theme>/avatars/<id>.png
+   Files: /public/themes/<theme>/avatars/<id>.webp
    (pop = sticker illustration, arcade = 32×32 pixel art
    scaled with image-rendering: pixelated).
    The character's own colour IS that player's colour; the
@@ -65,4 +65,4 @@ export const resolveAvatar = (avatarKey: string | undefined | null): Avatar => {
 
 /** themed avatar image. Pass EMPTY_SEAT_ID for the empty-seat art. */
 export const avatarSrc = (id: string | undefined, theme: ThemeId): string =>
-  `/themes/${theme}/avatars/${id === EMPTY_SEAT_ID ? EMPTY_SEAT_ID : resolveAvatar(id).id}.png`;
+  `/themes/${theme}/avatars/${id === EMPTY_SEAT_ID ? EMPTY_SEAT_ID : resolveAvatar(id).id}.webp`;

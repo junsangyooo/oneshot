@@ -1,4 +1,5 @@
 import type {
+  ErrorDetail,
   GameAction,
   GameResult,
   KingGameCommand,
@@ -73,17 +74,21 @@ export class KingGameModule
   }
 
   handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult {
+    if (this.result) {
+      // The game is over (results screen): a late tap changes nothing.
+      return { ok: false, code: "STALE_ACTION", message: "이미 끝난 게임" };
+    }
     switch (input.action.type) {
       case KING_ACTIONS.configure:
         return this.configure(input.isHost, input.action.payload);
       case KING_ACTIONS.reveal:
         return this.reveal(input.playerId, input.action.payload);
       case KING_ACTIONS.nextTurn:
-        return this.nextTurn(input.playerId, input.isHost);
+        return this.nextTurn(input.playerId, input.isHost, input.action.payload);
       case KING_ACTIONS.endGame:
         return this.endGame(input.isHost);
       default:
-        return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 왕게임 행동입니다." };
+        return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 동작" };
     }
   }
 
@@ -169,7 +174,21 @@ export class KingGameModule
   // The king is the only actor, and only while a mission is waiting to be
   // issued ("command"). King game has no turn timer, so the host skip applies.
   getCurrentActorId(): string | null {
-    return this.phase === "command" ? this.kingPlayerId : null;
+    if (this.phase !== "command") {
+      return null;
+    }
+    // A king with no mission to issue (random modes, nobody left to target)
+    // cannot act — the table is not waiting on them.
+    if (this.mode != null && RANDOM_MODES.has(this.mode) && this.pendingMission == null) {
+      return null;
+    }
+    return this.kingPlayerId;
+  }
+
+  /** Identifies the turn: the room restarts its wait clock (skip / nudge
+   * grace) whenever this changes, even when the same player is king again. */
+  getTurnKey(): number | null {
+    return this.phase === "setup" ? null : this.round;
   }
 
   isTurnTimed(): boolean {
@@ -178,7 +197,7 @@ export class KingGameModule
 
   skipActor(): ActionResult {
     if (this.phase !== "command") {
-      return { ok: false, code: "INVALID_ACTION", message: "지금은 넘길 차례가 없습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "건너뛸 차례 없음" };
     }
     this.beginTurn(this.round + 1);
     return { ok: true };
@@ -192,10 +211,10 @@ export class KingGameModule
 
   private configure(isHost: boolean, payload: unknown): ActionResult {
     if (this.phase !== "setup") {
-      return { ok: false, code: "INVALID_ACTION", message: "이미 게임이 설정됐습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "이미 설정된 게임" };
     }
     if (!isHost) {
-      return { ok: false, code: "HOST_ONLY", message: "방장만 모드를 정할 수 있습니다." };
+      return { ok: false, code: "HOST_ONLY", message: "방장만 모드 선택 가능" };
     }
 
     const parsed = this.parseConfigure(payload);
@@ -211,16 +230,16 @@ export class KingGameModule
 
   private reveal(playerId: string, payload: unknown): ActionResult {
     if (this.phase !== "command") {
-      return { ok: false, code: "INVALID_ACTION", message: "지금은 미션을 공개할 수 없습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "지금은 공개 불가" };
     }
     if (this.mode == null || !RANDOM_MODES.has(this.mode)) {
-      return { ok: false, code: "INVALID_ACTION", message: "자유 모드에는 공개할 미션이 없습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "자유 모드는 미션 없음" };
     }
     if (playerId !== this.kingPlayerId) {
-      return { ok: false, code: "NOT_YOUR_TURN", message: "왕만 미션을 공개할 수 있습니다." };
+      return { ok: false, code: "NOT_YOUR_TURN", message: "왕만 공개 가능", detail: { key: "king.kingOnly" } };
     }
     if (this.pendingMission == null) {
-      return { ok: false, code: "INVALID_ACTION", message: "공개할 미션이 없습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "공개할 미션 없음", detail: { key: "king.noMission" } };
     }
 
     const parsed = this.parseReveal(payload, this.pendingMission.slots);
@@ -244,12 +263,25 @@ export class KingGameModule
     return { ok: true };
   }
 
-  private nextTurn(playerId: string, isHost: boolean): ActionResult {
+  private nextTurn(playerId: string, isHost: boolean, payload: unknown): ActionResult {
+    // The sender says which turn it is closing. Two people pressing "next turn"
+    // on the same turn (king + host) must advance it once: the second press is
+    // aimed at a turn that is already over → STALE_ACTION (clients swallow it).
+    // A payload without `round` is an older client and is taken as-is.
+    if (typeof payload === "object" && payload !== null && "round" in payload) {
+      const round: unknown = payload.round;
+      if (typeof round !== "number" || !Number.isInteger(round) || round < 1) {
+        return { ok: false, code: "INVALID_ACTION", message: "턴 번호 오류" };
+      }
+      if (round !== this.round) {
+        return { ok: false, code: "STALE_ACTION", message: "이미 넘어간 턴" };
+      }
+    }
     if (playerId !== this.kingPlayerId && !isHost) {
-      return { ok: false, code: "NOT_YOUR_TURN", message: "왕 또는 방장만 다음 턴으로 넘길 수 있습니다." };
+      return { ok: false, code: "NOT_YOUR_TURN", message: "왕이나 방장만 가능", detail: { key: "king.nextOnly" } };
     }
     if (this.phase === "setup") {
-      return { ok: false, code: "INVALID_ACTION", message: "아직 게임이 시작되지 않았습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "시작 전" };
     }
     // Free mode advances from "command"; random modes advance from "revealed".
     // The host may also skip a stalled "command" turn (recovery).
@@ -257,7 +289,7 @@ export class KingGameModule
     const revealedAdvance = this.phase === "revealed";
     const hostSkip = isHost && this.phase === "command";
     if (!freeAdvance && !revealedAdvance && !hostSkip) {
-      return { ok: false, code: "INVALID_ACTION", message: "먼저 미션을 공개하세요." };
+      return { ok: false, code: "INVALID_ACTION", message: "미션 공개 먼저", detail: { key: "king.revealFirst" } };
     }
 
     this.beginTurn(this.round + 1);
@@ -266,7 +298,7 @@ export class KingGameModule
 
   private endGame(isHost: boolean): ActionResult {
     if (!isHost) {
-      return { ok: false, code: "HOST_ONLY", message: "방장만 게임을 종료할 수 있습니다." };
+      return { ok: false, code: "HOST_ONLY", message: "방장만 종료 가능" };
     }
     // King Game has no scoring/winner — emit a neutral result so the room moves
     // to the results phase (an empty ranking renders as a clean end screen).
@@ -317,10 +349,26 @@ export class KingGameModule
       (candidate) => candidate.slots <= this.availableNumbers.length,
     );
     if (pool.length === 0) {
-      return null;
+      return this.fallbackMission();
     }
     const picked = this.randomizer.pick(pool);
     return { missionId: picked.missionId, missionRaw: picked.missionRaw, slots: picked.slots };
+  }
+
+  // The custom pool fit the table when it was configured, but people left and
+  // nothing in it fits the numbers that remain (e.g. only 2-target missions and
+  // one subject). Keep the game going with a mild 1-target preset instead of
+  // dealing turn after turn with nothing to issue.
+  private fallbackMission(): KingGamePendingMission | null {
+    if (this.availableNumbers.length === 0) {
+      return null;
+    }
+    const mild = missionsBySpice("mild").filter((mission) => mission.slots === 1);
+    if (mild.length === 0) {
+      return null;
+    }
+    const picked = this.randomizer.pick(mild);
+    return { missionId: picked.id, missionRaw: undefined, slots: picked.slots };
   }
 
   private candidatePool(): MissionCandidate[] {
@@ -337,13 +385,13 @@ export class KingGameModule
     payload: unknown,
   ):
     | { ok: true; mode: KingGameMode; candidates: MissionCandidate[] }
-    | { ok: false; code: "INVALID_ACTION"; message: string } {
+    | { ok: false; code: "INVALID_ACTION"; message: string; detail?: ErrorDetail } {
     if (typeof payload !== "object" || payload === null || !("mode" in payload)) {
-      return { ok: false, code: "INVALID_ACTION", message: "모드 설정이 올바르지 않습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "모드 설정 오류" };
     }
     const mode = payload.mode;
     if (mode !== "free" && mode !== "mild" && mode !== "spicy" && mode !== "custom") {
-      return { ok: false, code: "INVALID_ACTION", message: "알 수 없는 모드입니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "없는 모드" };
     }
     if (mode !== "custom") {
       return { ok: true, mode, candidates: [] };
@@ -351,17 +399,19 @@ export class KingGameModule
 
     const rawList = (payload as { customMissions?: unknown }).customMissions;
     if (!Array.isArray(rawList) || rawList.length === 0) {
-      return { ok: false, code: "INVALID_ACTION", message: "커스텀 미션을 한 개 이상 추가해주세요." };
+      return { ok: false, code: "INVALID_ACTION", message: "커스텀 미션 1개 이상 필요", detail: { key: "king.customNeedOne" } };
     }
     if (rawList.length > KING_CUSTOM_POOL_MAX) {
-      return { ok: false, code: "INVALID_ACTION", message: `커스텀 미션은 최대 ${KING_CUSTOM_POOL_MAX}개까지예요.` };
+      return { ok: false, code: "INVALID_ACTION", message: `커스텀 미션은 ${KING_CUSTOM_POOL_MAX}개까지`,
+        detail: { key: "king.customMax", params: { max: KING_CUSTOM_POOL_MAX } },
+      };
     }
 
     const candidates: MissionCandidate[] = [];
     for (const rawEntry of rawList) {
       const entry: unknown = rawEntry;
       if (entry === null || typeof entry !== "object" || !("kind" in entry)) {
-        return { ok: false, code: "INVALID_ACTION", message: "커스텀 미션 형식이 올바르지 않습니다." };
+        return { ok: false, code: "INVALID_ACTION", message: "커스텀 미션 형식 오류" };
       }
       const record = entry as {
         kind: unknown;
@@ -373,7 +423,7 @@ export class KingGameModule
         const preset =
           typeof record.missionId === "string" ? missionById(record.missionId) : undefined;
         if (!preset) {
-          return { ok: false, code: "INVALID_ACTION", message: "없는 프리셋 미션입니다." };
+          return { ok: false, code: "INVALID_ACTION", message: "없는 프리셋 미션" };
         }
         candidates.push({ missionId: preset.id, slots: preset.slots });
       } else if (record.kind === "custom") {
@@ -382,15 +432,16 @@ export class KingGameModule
           return {
             ok: false,
             code: "INVALID_ACTION",
-            message: `미션은 ${KING_CUSTOM_TEXT_MIN}-${KING_CUSTOM_TEXT_MAX}자로 입력해주세요.`,
+            message: `미션은 ${KING_CUSTOM_TEXT_MIN}~${KING_CUSTOM_TEXT_MAX}자`,
+            detail: { key: "king.customText", params: { min: KING_CUSTOM_TEXT_MIN, max: KING_CUSTOM_TEXT_MAX } },
           };
         }
         if (record.slots !== 1 && record.slots !== 2) {
-          return { ok: false, code: "INVALID_ACTION", message: "대상 인원은 1명 또는 2명이어야 합니다." };
+          return { ok: false, code: "INVALID_ACTION", message: "대상은 1명 또는 2명" };
         }
         candidates.push({ missionRaw: text, slots: record.slots });
       } else {
-        return { ok: false, code: "INVALID_ACTION", message: "커스텀 미션 형식이 올바르지 않습니다." };
+        return { ok: false, code: "INVALID_ACTION", message: "커스텀 미션 형식 오류" };
       }
     }
 
@@ -401,7 +452,8 @@ export class KingGameModule
       return {
         ok: false,
         code: "INVALID_ACTION",
-        message: "현재 인원에서 진행할 수 있는 1인 대상 미션이 최소 한 개 필요해요.",
+        message: "지금 인원은 대상 1명 미션 필요",
+        detail: { key: "king.needSolo" },
       };
     }
 
@@ -413,26 +465,27 @@ export class KingGameModule
     slots: number,
   ):
     | { ok: true; targetNumbers: number[] }
-    | { ok: false; code: "INVALID_ACTION"; message: string } {
+    | { ok: false; code: "INVALID_ACTION"; message: string; detail?: ErrorDetail } {
     if (typeof payload !== "object" || payload === null || !("targetNumbers" in payload)) {
-      return { ok: false, code: "INVALID_ACTION", message: "대상 입력이 올바르지 않습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "대상 입력 오류" };
     }
     const raw = payload.targetNumbers;
     if (!Array.isArray(raw)) {
-      return { ok: false, code: "INVALID_ACTION", message: "대상 입력이 올바르지 않습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "대상 입력 오류" };
     }
     // Reject (not coerce) non-integer entries so the payload matches its number[] contract.
-    const targetNumbers = raw.filter(
-      (value): value is number => typeof value === "number" && Number.isInteger(value),
-    );
+    if (!raw.every((value): value is number => typeof value === "number" && Number.isInteger(value))) {
+      return { ok: false, code: "INVALID_ACTION", message: "대상 입력 오류" };
+    }
+    const targetNumbers: number[] = raw;
     if (targetNumbers.length !== slots) {
-      return { ok: false, code: "INVALID_ACTION", message: `대상 ${slots}명을 정해주세요.` };
+      return { ok: false, code: "INVALID_ACTION", message: `대상 ${slots}명 선택 필요`, detail: { key: "king.targetCount", params: { n: slots } } };
     }
     if (targetNumbers.some((number) => !this.availableNumbers.includes(number))) {
-      return { ok: false, code: "INVALID_ACTION", message: "없는 번호가 포함됐습니다." };
+      return { ok: false, code: "INVALID_ACTION", message: "없는 번호 포함", detail: { key: "king.unknownNumber" } };
     }
     if (new Set(targetNumbers).size !== targetNumbers.length) {
-      return { ok: false, code: "INVALID_ACTION", message: "서로 다른 번호를 골라주세요." };
+      return { ok: false, code: "INVALID_ACTION", message: "서로 다른 번호 선택 필요", detail: { key: "king.distinct" } };
     }
     return { ok: true, targetNumbers };
   }

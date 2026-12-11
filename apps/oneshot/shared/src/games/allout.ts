@@ -109,6 +109,9 @@ export type AlloutPublicState = {
   autoActAt: number | null;
   autoActKind: "take" | "pass" | null;
   lastAuto: AlloutLastAuto | null;
+  /** Why the last round ended, when it was not the usual way: "stall" =
+   * nobody could play and nothing was left to draw (ranked by hand count). */
+  roundEndReason?: "stall" | null;
 };
 
 export type AlloutPrivateState = {

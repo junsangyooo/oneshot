@@ -95,6 +95,10 @@ export const CLOSE_CODES = {
   left: 4009,
 } as const;
 
+/** Sent as `protocol` in the join options. 2 = "I bundle the game catalog;
+ * leave it out of room:state". Absent / 1 = legacy client (gets the catalog). */
+export const ROOM_PROTOCOL_VERSION = 2;
+
 export const MESSAGE_CHANNEL = {
   clientToServer: "message",
   hello: "hello",

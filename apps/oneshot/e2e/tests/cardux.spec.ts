@@ -83,8 +83,14 @@ test.describe("allout card UX", () => {
     await expect(active.locator(".ao-draw")).toBeEnabled();
     const playable = active.locator(".ao-hand button.ao-card:not(.is-dim)");
     if ((await playable.count()) > 0) {
-      await playable.first().click();
-      await expect(playable.first()).toHaveClass(/is-sel/);
+      // Pin the card by id: once it is picked, same-number cards that were dim
+      // become playable companions, so "the first playable card" may now be a
+      // different (unpicked) one further left in the hand.
+      const cardId = await playable.first().getAttribute("data-card");
+      const picked = active.locator(`.ao-hand .ao-card[data-card="${cardId}"]`);
+      await picked.click();
+      await expect(picked).toHaveClass(/is-sel/);
+      await expect(picked).toHaveAttribute("aria-pressed", "true");
       await expect(active.locator(".ao-play")).toBeEnabled();
     }
 

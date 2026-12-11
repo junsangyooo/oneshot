@@ -7,7 +7,12 @@ import type {
   RoomTransport,
   ServerEvent,
 } from "@oneshot/shared";
-import { CLOSE_CODES, MESSAGE_CHANNEL, readRoomCodeFromReconnectToken } from "@oneshot/shared";
+import {
+  CLOSE_CODES,
+  MESSAGE_CHANNEL,
+  readRoomCodeFromReconnectToken,
+  ROOM_PROTOCOL_VERSION,
+} from "@oneshot/shared";
 import { clientConfig } from "../config/env";
 
 type EventHandler = (event: ServerEvent) => void;
@@ -102,7 +107,9 @@ export class ColyseusRoomTransport implements RoomTransport {
      for this kind of join. */
   private async joinOrExplain(options: Record<string, unknown>, refusedAs: ErrorCode): Promise<Room> {
     try {
-      return await this.client.join("party", options);
+      // protocol 2: the catalog ships in the bundle, so the server leaves it
+      // out of every room:state.
+      return await this.client.join("party", { ...options, protocol: ROOM_PROTOCOL_VERSION });
     } catch (error) {
       const closeCode = (error as { code?: unknown } | null)?.code;
       const code: ErrorCode | null =
@@ -142,7 +149,12 @@ export class ColyseusRoomTransport implements RoomTransport {
   private bindAndWaitForJoin(room: Room): Promise<JoinResult> {
     this.room = room;
     this.lastJoinResult = null;
+    // A transport that joins again replaces its room. Whatever the replaced
+    // socket still says (the server closes it as "taken over" when the same
+    // token comes back on a new socket) is not about the current seat.
+    const current = () => this.room === room;
     room.onMessage(MESSAGE_CHANNEL.event, (event: ServerEvent) => {
+      if (!current()) return;
       if (event.type === "room:joined") {
         this.lastJoinResult = event.result;
         for (const resolve of this.joinResolvers) {
@@ -156,6 +168,7 @@ export class ColyseusRoomTransport implements RoomTransport {
       }
     });
     room.onLeave((code: number) => {
+      if (!current()) return;
       // 1000 = normal close (our own consented leave); we unsubscribe before
       // leaving, so only involuntary leaves (kick / server drop) reach here.
       // closed before the join was confirmed: whoever awaits it must not hang

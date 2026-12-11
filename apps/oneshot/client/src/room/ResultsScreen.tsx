@@ -1,8 +1,10 @@
 import { useState } from "react";
 import type { PartyRoomState } from "@oneshot/shared";
+import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
 import { fmt, gameTitle, useLangStore, useT } from "../i18n";
 import { ResultRow } from "../games/frame/phase";
+import { resultMarks } from "../games/resultMarks";
 import { GAME_RESULT_VIEWS } from "../games/registry";
 import { Avatar, Button, ConfirmDialog, Icon, IconButton, TopBar } from "../ui/kit";
 import { allMembers, memberOf } from "./members";
@@ -31,23 +33,24 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
   const isHost = me?.isHost ?? false;
   const result = roomState.activeGame?.result;
   const gameId = roomState.activeGame?.gameId ?? roomState.selectedGameId;
-  const game = roomState.catalog.find((g) => g.id === gameId);
+  const game = gameCatalog.find((g) => g.id === gameId);
   const players = allMembers(roomState);
 
-  const ranking = [...(result?.ranking ?? [])].sort((a, b) => a.rank - b.rank);
-  // "last" is called out only when exactly one of three or more players holds the bottom rank
-  const bottomRank = ranking.length > 2 ? ranking[ranking.length - 1]!.rank : null;
-  const lastRank =
-    bottomRank !== null && ranking.filter((row) => row.rank === bottomRank).length === 1 ? bottomRank : null;
+  // tied players share a rank: every co-winner is first, and "last" is called
+  // out only for one player alone at the bottom (never a winner)
+  const marks = resultMarks(result?.ranking ?? [], result?.winnerPlayerIds ?? []);
+  const ranking = marks.ordered;
   const winners = (result?.winnerPlayerIds ?? [])
     .map((id) => roomState.players[id]?.nickname)
     .filter((name): name is string => !!name);
-  const champion = ranking[0] ? roomState.players[ranking[0].playerId] : null;
+  const top = ranking[0] ? roomState.players[ranking[0].playerId] : null;
+  // the hero card shows ONE winner; co-winners are all named in the headline
+  const champion = marks.first.size === 1 ? top : null;
   const headline =
     winners.length > 0
       ? fmt(t("results.winner"), { name: winners.join(", ") })
-      : champion
-        ? fmt(t("results.winner"), { name: champion.nickname })
+      : top
+        ? fmt(t("results.winner"), { name: top.nickname })
         : t("results.over");
 
   // a game may bring its own copy (co-op games have no winner line)
@@ -114,8 +117,8 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
               {ranking.map((row) => {
                 const p = roomState.players[row.playerId];
                 // co-op: nobody is first or last
-                const first = !coop && row.rank === ranking[0]!.rank;
-                const last = !coop && lastRank !== null && row.rank === lastRank && !first;
+                const first = !coop && marks.first.has(row.playerId);
+                const last = !coop && marks.last.has(row.playerId);
                 return (
                   <ResultRow
                     key={row.playerId}

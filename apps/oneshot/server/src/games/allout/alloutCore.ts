@@ -73,7 +73,7 @@ const sortHand = (cards: AlloutCard[]): AlloutCard[] =>
 
 type ParsedSet =
   | { ok: true; kind: AlloutKind; value: number | null; count: number; lastColor: AlloutColor | null }
-  | { ok: false; message: string };
+  | { ok: false; message: string; key: string };
 
 // ALL OUT rules engine. Authoritative; hands (and the just-drawn card) leave only
 // through getStateFor(). All randomness flows through the injected seed.
@@ -106,6 +106,11 @@ export class AlloutCore {
   private roundRank = new Map<string, number>();
   private cumulative = new Map<string, number>();
   private lastRoundRanking: string[] | null = null;
+  // Turns in a row that ended with no card moved while nothing could be drawn
+  // (draw pile empty, discard not reshufflable). Once every active seat has
+  // passed like that the round cannot progress → it ends by hand count.
+  private stallPasses = 0;
+  private roundEndReason: "stall" | null = null;
 
   private disconnected = new Set<string>();
   private endVote: { proposedBy: string; votes: Map<string, boolean> } | null = null;
@@ -165,9 +170,9 @@ export class AlloutCore {
 
   // ---- host: configure (setup -> play round 1) ----
   configure(isHost: boolean, payload: unknown): ActionResult {
-    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 게임이 시작됐습니다.");
-    if (!isHost) return fail("HOST_ONLY", "방장만 게임을 설정할 수 있습니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정이 올바르지 않습니다.");
+    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 시작된 게임");
+    if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
     const rec = payload as {
       totalRounds?: unknown;
       bankruptcyOn?: unknown;
@@ -175,16 +180,16 @@ export class AlloutCore {
       turnSeconds?: unknown;
     };
     if (typeof rec.totalRounds !== "number" || !Number.isInteger(rec.totalRounds)) {
-      return fail("INVALID_ACTION", "판 수가 올바르지 않습니다.");
+      return fail("INVALID_ACTION", "판 수 오류");
     }
-    if (typeof rec.bankruptcyOn !== "boolean") return fail("INVALID_ACTION", "파산 설정이 올바르지 않습니다.");
+    if (typeof rec.bankruptcyOn !== "boolean") return fail("INVALID_ACTION", "파산 설정 오류");
     if (typeof rec.bankruptcyLimit !== "number" || !Number.isInteger(rec.bankruptcyLimit)) {
-      return fail("INVALID_ACTION", "파산 한도가 올바르지 않습니다.");
+      return fail("INVALID_ACTION", "파산 한도 오류");
     }
     // turnSeconds is optional (older clients): omitted = the 60s default.
     if (rec.turnSeconds !== undefined) {
       if (typeof rec.turnSeconds !== "number" || !TURN_SECONDS_OPTIONS.includes(rec.turnSeconds as TurnSecondsOption)) {
-        return fail("INVALID_ACTION", "제한 시간이 올바르지 않습니다.");
+        return fail("INVALID_ACTION", "제한 시간 오류");
       }
       this.turnSeconds = rec.turnSeconds as TurnSecondsOption;
     }
@@ -197,50 +202,50 @@ export class AlloutCore {
 
   // ---- play a set ----
   play(playerId: string, payload: unknown): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 카드를 낼 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "낼 카드가 올바르지 않습니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 내기 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "카드 선택 오류");
     const rec = payload as { cards?: unknown; chosenColor?: unknown; exchangeTargetId?: unknown };
     const ids = rec.cards;
     if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === "string")) {
-      return fail("INVALID_ACTION", "낼 카드를 골라주세요.");
+      return fail("INVALID_ACTION", "낼 카드 선택 필요", { key: "cards.pick" });
     }
     const hand = this.hands.get(playerId) ?? [];
     const chosen: AlloutCard[] = [];
     for (const id of ids) {
       const card = hand.find((c) => c.id === id && !chosen.includes(c));
-      if (!card) return fail("INVALID_ACTION", "보유하지 않은 카드입니다.");
+      if (!card) return fail("INVALID_ACTION", "없는 카드");
       chosen.push(card);
     }
 
     // After drawing, the play must include the just-drawn card.
     if (this.drawnPending?.playerId === playerId) {
       if (!chosen.some((c) => c.id === this.drawnPending!.cardId)) {
-        return fail("INVALID_ACTION", "뽑은 카드를 포함해서 내야 합니다.");
+        return fail("INVALID_ACTION", "뽑은 카드 포함 필수", { key: "allout.needDrawn" });
       }
     }
 
     const parsed = this.parseSet(chosen);
-    if (!parsed.ok) return fail("INVALID_ACTION", parsed.message);
+    if (!parsed.ok) return fail("INVALID_ACTION", parsed.message, { key: parsed.key });
 
     const kind = parsed.kind;
     const chosenColor = ALLOUT_COLORS.includes(rec.chosenColor as AlloutColor)
       ? (rec.chosenColor as AlloutColor)
       : null;
     if (isColorless(kind) && kind !== "reflect" && chosenColor === null) {
-      return fail("INVALID_ACTION", "색을 골라야 합니다.");
+      return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
     }
-    if (kind === "reflect" && chosenColor === null) return fail("INVALID_ACTION", "색을 골라야 합니다.");
+    if (kind === "reflect" && chosenColor === null) return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
 
     const legal = this.checkLegal(parsed, chosen);
-    if (!legal.ok) return fail("INVALID_ACTION", legal.message);
+    if (!legal.ok) return fail("INVALID_ACTION", legal.message, { key: legal.key });
 
     // exchange target validation
     let target: string | null = null;
     if (kind === "exchange") {
       const tid = rec.exchangeTargetId;
       if (typeof tid !== "string" || tid === playerId || !this.players.some((p) => p.id === tid) || !this.isActive(tid)) {
-        return fail("INVALID_ACTION", "교환할 상대를 골라야 합니다.");
+        return fail("INVALID_ACTION", "교환 상대 선택 필요", { key: "allout.pickTarget" });
       }
       target = tid;
     }
@@ -253,6 +258,7 @@ export class AlloutCore {
     for (const c of chosen) this.discardPile.push(c);
     this.activeColor = parsed.lastColor ?? chosenColor ?? this.activeColor;
     this.lastPlay = { byPlayerId: playerId, cardIds: chosen.map((c) => c.id), seq: ++this.moveSeq };
+    this.stallPasses = 0;
 
     this.applyEffect(playerId, parsed, target);
 
@@ -273,9 +279,9 @@ export class AlloutCore {
 
   // ---- draw: take the attack pile (under attack) or draw one (normal) ----
   draw(playerId: string): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 뽑을 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
-    if (this.drawnPending?.playerId === playerId) return fail("INVALID_ACTION", "이미 뽑았습니다. 내거나 패스하세요.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 뽑기 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (this.drawnPending?.playerId === playerId) return fail("INVALID_ACTION", "이미 뽑음 · 내거나 패스", { key: "allout.alreadyDrew" });
 
     if (this.pendingAttack > 0) {
       const taken = this.drawFromPile(this.pendingAttack);
@@ -294,9 +300,7 @@ export class AlloutCore {
     const [card] = this.drawFromPile(1);
     if (!card) {
       // No cards anywhere to draw — just pass the turn.
-      this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
-      this.checkRoundOver();
-      this.armTurn(true);
+      this.passWithoutCard(playerId);
       return ok();
     }
     this.hands.set(playerId, sortHand([...(this.hands.get(playerId) ?? []), card]));
@@ -317,10 +321,10 @@ export class AlloutCore {
 
   // ---- pass: only after drawing (kept the drawn card) ----
   pass(playerId: string): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 패스할 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 패스 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
     if (this.drawnPending?.playerId !== playerId) {
-      return fail("INVALID_ACTION", "카드를 뽑은 뒤에만 패스할 수 있습니다.");
+      return fail("INVALID_ACTION", "뽑은 뒤에만 패스 가능", { key: "allout.passAfterDraw" });
     }
     this.drawnPending = null;
     this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
@@ -366,7 +370,7 @@ export class AlloutCore {
 
   // Host skip (untimed games only — the room checks the grace).
   skipActor(): ActionResult {
-    if (this.phase !== "play" || !this.currentTurnId) return fail("INVALID_ACTION", "지금은 넘길 차례가 없습니다.");
+    if (this.phase !== "play" || !this.currentTurnId) return fail("INVALID_ACTION", "건너뛸 차례 없음");
     this.forcedMove("skip");
     return ok();
   }
@@ -382,6 +386,12 @@ export class AlloutCore {
     } else if (this.pendingAttack > 0) {
       kind = "take";
       this.draw(id);
+    } else if (this.disconnected.has(id)) {
+      // An away seat is moved on WITHOUT drawing. Drawing for it on every
+      // skip / timeout let the absent hand soak up the whole deck, after which
+      // nobody else could draw and the round never ended.
+      kind = "pass";
+      this.passWithoutCard(id);
     } else {
       kind = "draw";
       this.draw(id);
@@ -389,6 +399,21 @@ export class AlloutCore {
     }
     this.autoSeq += 1;
     this.lastAuto = { playerId: id, kind, reason, seq: this.autoSeq };
+  }
+
+  // The turn ends with no card drawn or played. While nothing is drawable this
+  // counts toward the stall; a full lap of such passes ends the round.
+  private passWithoutCard(playerId: string): void {
+    if (!this.canDrawAny()) this.stallPasses += 1;
+    this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
+    if (!this.checkRoundOver() && this.stallPasses >= this.activeCount()) {
+      this.endRoundByStall();
+    }
+    this.armTurn(true);
+  }
+
+  private canDrawAny(): boolean {
+    return this.drawPile.length > 0 || this.discardPile.length > 1;
   }
 
   private now(): number {
@@ -444,8 +469,8 @@ export class AlloutCore {
 
   // ---- anyone: roundEnd -> next round ----
   nextRound(playerId: string): ActionResult {
-    if (this.phase !== "roundEnd") return fail("INVALID_ACTION", "지금은 다음 라운드로 넘어갈 수 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (this.phase !== "roundEnd") return fail("INVALID_ACTION", "지금은 다음 라운드 불가");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     if (this.roundNumber >= this.totalRounds) {
       this.finish("모든 라운드가 끝났어요.");
       return ok();
@@ -456,12 +481,12 @@ export class AlloutCore {
 
   // ---- anyone: early-end vote (rejected votes start a cooldown) ----
   proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의할 수 없습니다.");
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
+    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+      return fail("INVALID_ACTION", `부결 직후 · ${s}초 뒤 재발의 가능`, {
         key: "voteCooldown",
         params: { seconds: s },
       });
@@ -472,10 +497,10 @@ export class AlloutCore {
   }
 
   voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표가 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표가 올바르지 않습니다.");
+    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
     this.endVote.votes.set(playerId, agree);
     this.resolveEndVote();
     return ok();
@@ -496,6 +521,12 @@ export class AlloutCore {
     const replacement = wasCurrent ? this.nextActiveAfter(playerId, this.direction) : null;
 
     this.players = this.players.filter((p) => p.id !== playerId);
+    // The leaver's cards stay in the game: back into the draw pile, reshuffled.
+    const leftBehind = this.hands.get(playerId) ?? [];
+    if (leftBehind.length > 0 && this.phase === "play") {
+      this.drawPile = this.randomizer.shuffle([...this.drawPile, ...leftBehind]);
+      this.stallPasses = 0;
+    }
     this.hands.delete(playerId);
     this.cumulative.delete(playerId);
     this.roundRank.delete(playerId);
@@ -516,7 +547,10 @@ export class AlloutCore {
         // game doesn't freeze waiting on a player who is gone.
         this.currentTurnId = replacement && replacement !== playerId ? replacement : this.nextActiveAfter2();
       }
-      this.checkRoundOver();
+      if (!this.checkRoundOver() && this.stallPasses > 0 && this.stallPasses >= this.activeCount()) {
+        // The seat everyone was still waiting on left mid-stall.
+        this.endRoundByStall();
+      }
       if (wasCurrent || this.phase !== "play") this.armTurn(true);
     }
   }
@@ -554,6 +588,7 @@ export class AlloutCore {
       attackFromId: this.attackFromId,
       drawnPendingPlayerId: this.drawnPending?.playerId ?? null,
       lastRoundRanking: this.lastRoundRanking,
+      roundEndReason: this.phase === "roundEnd" || this.phase === "ended" ? this.roundEndReason : null,
       endVote: this.endVote
         ? {
             proposedBy: this.endVote.proposedBy,
@@ -614,6 +649,8 @@ export class AlloutCore {
     this.direction = 1;
     this.lastPlay = null;
     this.lastDraw = null;
+    this.stallPasses = 0;
+    this.roundEndReason = null;
 
     const deck = this.randomizer.shuffle(this.buildDeck());
     let idx = 0;
@@ -635,18 +672,18 @@ export class AlloutCore {
   }
 
   private parseSet(cards: AlloutCard[]): ParsedSet {
-    if (cards.length === 0) return { ok: false, message: "낼 카드를 골라주세요." };
+    if (cards.length === 0) return { ok: false, message: "낼 카드 선택 필요", key: "cards.pick" };
     const kinds = new Set(cards.map((c) => c.kind));
     const last = cards[cards.length - 1]!;
     if (kinds.size === 1 && cards[0]!.kind === "number") {
       const value = (cards[0] as Extract<AlloutCard, { kind: "number" }>).value;
       if (!cards.every((c) => c.kind === "number" && c.value === value)) {
-        return { ok: false, message: "같은 숫자만 함께 낼 수 있습니다." };
+        return { ok: false, message: "같은 숫자만 함께 가능", key: "cards.sameNumber" };
       }
       return { ok: true, kind: "number", value, count: cards.length, lastColor: colorOf(last) };
     }
     if (kinds.size > 1) {
-      return { ok: false, message: "같은 숫자 또는 같은 기능 카드만 함께 낼 수 있습니다." };
+      return { ok: false, message: "같은 숫자나 같은 기능 카드만 함께 가능", key: "allout.sameKind" };
     }
     const kind = cards[0]!.kind;
     return { ok: true, kind, value: null, count: cards.length, lastColor: colorOf(last) };
@@ -659,7 +696,7 @@ export class AlloutCore {
   private checkLegal(
     parsed: Extract<ParsedSet, { ok: true }>,
     cards: AlloutCard[],
-  ): { ok: true } | { ok: false; message: string } {
+  ): { ok: true } | { ok: false; message: string; key: string } {
     const kind = parsed.kind;
     const top = this.topCard();
     const colorMatch = cards.some((c) => colorOf(c) === this.activeColor);
@@ -669,27 +706,27 @@ export class AlloutCore {
       if (kind === "plus4" || kind === "plus7" || kind === "reflect") return { ok: true };
       if (kind === "plus2") {
         if (top.kind === "plus2" || colorMatch) return { ok: true };
-        return { ok: false, message: "같은 색이거나 +2 위에만 +2를 낼 수 있습니다." };
+        return { ok: false, message: "+2는 같은 색이나 +2 위에만 가능", key: "allout.plus2" };
       }
       if (kind === "shield") {
         if (colorMatch) return { ok: true };
-        return { ok: false, message: "현재 색과 같은 실드만 낼 수 있습니다." };
+        return { ok: false, message: "현재 색 실드만 가능", key: "allout.shieldColor" };
       }
-      return { ok: false, message: "공격을 막거나 받아야 합니다." };
+      return { ok: false, message: "공격·실드·리플렉트만 가능", key: "allout.underAttack" };
     }
 
     // Not under attack.
     if (kind === "plus4" || kind === "plus7" || kind === "exchange" || kind === "wild") return { ok: true };
-    if (kind === "reflect") return { ok: false, message: "리플렉트는 공격받을 때만 낼 수 있습니다." };
-    if (kind === "shield") return { ok: false, message: "실드는 공격받을 때만 낼 수 있습니다." };
+    if (kind === "reflect") return { ok: false, message: "리플렉트는 공격받을 때만 가능", key: "allout.reflectIdle" };
+    if (kind === "shield") return { ok: false, message: "실드는 공격받을 때만 가능", key: "allout.shieldIdle" };
     if (kind === "number") {
       const numMatch = top.kind === "number" && top.value === parsed.value;
       if (numMatch || colorMatch) return { ok: true };
-      return { ok: false, message: "색이나 숫자가 맞아야 합니다." };
+      return { ok: false, message: "색이나 숫자 일치 필요", key: "allout.matchNumber" };
     }
     // plus2 / reverse as an opener
     if (top.kind === kind || colorMatch) return { ok: true };
-    return { ok: false, message: "색이나 종류가 맞아야 합니다." };
+    return { ok: false, message: "색이나 종류 일치 필요", key: "allout.matchKind" };
   }
 
   private applyEffect(playerId: string, parsed: Extract<ParsedSet, { ok: true }>, target: string | null): void {
@@ -755,6 +792,7 @@ export class AlloutCore {
       if (!card) break;
       out.push(card);
     }
+    if (out.length > 0) this.stallPasses = 0;
     return out;
   }
 
@@ -806,19 +844,44 @@ export class AlloutCore {
     for (const id of [...this.bankruptOrder].reverse()) ranking.push(id); // earliest bankrupt = worst
     for (const id of this.order) if (!ranking.includes(id)) ranking.push(id);
 
+    this.closeRound(ranking, new Map(ranking.map((id, i) => [id, i + 1])));
+    return true;
+  }
+
+  // Nobody can play and nothing can be drawn: rank the seats still holding
+  // cards by hand count (fewer = better, equal = the same place), between the
+  // seats that already finished and the bankrupt ones.
+  private endRoundByStall(): void {
+    if (this.phase !== "play") return;
+    const count = (id: string): number => (this.hands.get(id) ?? []).length;
+    const active = this.order.filter((id) => this.isActive(id)).sort((a, b) => count(a) - count(b));
+    const bankrupt = [...this.bankruptOrder].reverse();
+    const ranking = [...this.finishedNormal, ...active, ...bankrupt];
+    const ranks = new Map<string, number>();
+    this.finishedNormal.forEach((id, i) => ranks.set(id, i + 1));
+    for (const id of active) {
+      ranks.set(id, this.finishedNormal.length + 1 + active.filter((other) => count(other) < count(id)).length);
+    }
+    bankrupt.forEach((id, i) => ranks.set(id, this.finishedNormal.length + active.length + i + 1));
+    this.closeRound(ranking, ranks);
+    this.roundEndReason = "stall";
+  }
+
+  private closeRound(ranking: string[], ranks: Map<string, number>): void {
     this.roundRank.clear();
-    ranking.forEach((id, i) => {
-      this.roundRank.set(id, i + 1);
-      this.cumulative.set(id, (this.cumulative.get(id) ?? 0) + i + 1);
-    });
+    for (const id of ranking) {
+      const rank = ranks.get(id) ?? ranking.length;
+      this.roundRank.set(id, rank);
+      this.cumulative.set(id, (this.cumulative.get(id) ?? 0) + rank);
+    }
     this.lastRoundRanking = ranking;
     this.order = [...ranking];
     this.currentTurnId = null;
     this.pendingAttack = 0;
     this.attackFromId = null;
     this.drawnPending = null;
+    this.stallPasses = 0;
     this.phase = "roundEnd";
-    return true;
   }
 
   private resolveEndVote(): void {
@@ -849,7 +912,12 @@ export class AlloutCore {
     const ranking = this.players
       .map((p) => ({ playerId: p.id, score: this.cumulative.get(p.id) ?? 0 }))
       .sort((a, b) => a.score - b.score)
-      .map((entry, index) => ({ playerId: entry.playerId, rank: index + 1, scoreDelta: entry.score }));
+      // Equal totals share a place (1, 1, 3): rank = 1 + how many did strictly better.
+      .map((entry, _index, all) => ({
+        playerId: entry.playerId,
+        rank: 1 + all.filter((other) => other.score < entry.score).length,
+        scoreDelta: entry.score,
+      }));
     const best = ranking.length > 0 ? ranking[0]!.scoreDelta : 0;
     const winners = ranking.filter((r) => r.scoreDelta === best).map((r) => r.playerId);
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
@@ -869,6 +937,10 @@ export class AlloutCore {
   forTest_setTop(card: AlloutCard, color: AlloutColor): void {
     this.discardPile = [card];
     this.activeColor = color;
+  }
+  /** @internal test-only: nothing left to draw (pair with forTest_setTop). */
+  forTest_emptyDrawPile(): void {
+    this.drawPile = [];
   }
   /** @internal test-only */
   forTest_setTurn(id: string): void {

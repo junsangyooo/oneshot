@@ -56,7 +56,7 @@ const PRESETS: Record<StateKind, Preset> = {
   reconnectFailed: { code: "RECONNECT_FAILED", tone: "error", icon: "offline", titleKey: "state.reconnectFailed.title", msgKey: "state.reconnectFailed.msg", actions: [RETRY, HOME_SECONDARY] },
   serverError: { code: "SERVER_ERROR", tone: "error", icon: "warning", titleKey: "state.serverError.title", msgKey: "state.serverError.msg", actions: [RETRY, HOME_SECONDARY] },
   kicked: { code: "KICKED", tone: "error", icon: "leave", titleKey: "state.kicked.title", msgKey: "state.kicked.msg", actions: [HOME] },
-  takenOver: { code: "SEAT_TAKEN_OVER", tone: "info", icon: "offline", titleKey: "state.takenOver.title", msgKey: "state.takenOver.msg", actions: [HOME] },
+  takenOver: { code: "SEAT_TAKEN_OVER", tone: "info", icon: "offline", titleKey: "state.takenOver.title", msgKey: "state.takenOver.msg", actions: [HOME, { labelKey: "state.takenOver.retry", act: "retry" }] },
   generic: { tone: "error", icon: "warning", titleKey: "state.generic.title", msgKey: "state.generic.msg", actions: [RETRY, HOME_SECONDARY] },
 };
 

@@ -91,16 +91,22 @@ const startUntimedAllout = async (pages: Page[]) => {
   for (const page of pages) await expect(page.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
 };
 
-/** make it a guest's turn: while the host holds the turn, the host draws */
+/** make it a guest's turn: while the host holds the turn, the host draws.
+    "A guest's turn" is read off the status line ("민수 차례"), never off a
+    missing dock: the dock is also folded away for the 2s the server takes to
+    auto-pass an unplayable drawn card, while the turn is still the host's. */
+const GUEST_TURN = /^(민수|하준) 차례$/;
 const untilGuestTurn = async (host: Page): Promise<void> => {
-  for (let i = 0; i < 6; i += 1) {
-    if ((await host.locator(".ao-play").count()) === 0) return;
+  const title = host.locator(".gf-status__title");
+  for (let i = 0; i < 20; i += 1) {
+    if (GUEST_TURN.test((await title.innerText()).trim())) return;
     const pass = host.locator(".ao-pass");
     const draw = host.locator(".ao-draw");
     if ((await pass.count()) && (await pass.isEnabled())) await pass.click();
     else if ((await draw.count()) && (await draw.isEnabled())) await draw.click();
-    await host.waitForTimeout(600);
+    await host.waitForTimeout(500);
   }
+  await expect(title).toHaveText(GUEST_TURN, { timeout: 10_000 });
 };
 
 test("host skips a dropped player once the 10s grace has passed", async ({ browser }) => {

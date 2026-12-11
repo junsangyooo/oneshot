@@ -30,6 +30,10 @@ const serverEnvSchema = z
       60 * 60 * 24 * 30,
     ),
     EMPTY_ROOM_TTL_SECONDS: integerFromString("EMPTY_ROOM_TTL_SECONDS", 60, 60 * 60 * 24 * 7),
+    // Optional: comma-separated CIDRs of the CDN in front of the reverse proxy
+    // (replaces the built-in Cloudflare list). CF-Connecting-IP is only
+    // believed when the request reached the proxy from one of these.
+    TRUSTED_CDN_CIDRS: z.string().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.NODE_ENV === "production" && value.SESSION_SECRET === "dev-only-change-me") {

@@ -19,11 +19,11 @@ describe("game thumbnails", () => {
   it("lists exactly the games whose PNG exists in both themes (no 404s, no orphan art)", () => {
     for (const theme of THEMES) {
       const onDisk = readdirSync(dir(theme))
-        .filter((file) => file.endsWith(".png"))
-        .map((file) => file.replace(/\.png$/, ""))
+        .filter((file) => file.endsWith(".webp"))
+        .map((file) => file.replace(/\.webp$/, ""))
         .sort();
       expect(onDisk).toEqual([...GAME_THUMB_IDS].sort());
-      for (const id of GAME_THUMB_IDS) expect(existsSync(path.join(dir(theme), `${id}.png`))).toBe(true);
+      for (const id of GAME_THUMB_IDS) expect(existsSync(path.join(dir(theme), `${id}.webp`))).toBe(true);
     }
   });
 });
@@ -90,8 +90,8 @@ describe("avatars", () => {
     expect(resolveAvatar("07").id).toBe("07");
     // unknown keys are stable, not random
     expect(resolveAvatar("someone-new").id).toBe(resolveAvatar("someone-new").id);
-    expect(avatarSrc("cat", "arcade")).toBe("/themes/arcade/avatars/02.png");
-    expect(avatarSrc(EMPTY_SEAT_ID, "pop")).toBe("/themes/pop/avatars/00.png");
+    expect(avatarSrc("cat", "arcade")).toBe("/themes/arcade/avatars/02.webp");
+    expect(avatarSrc(EMPTY_SEAT_ID, "pop")).toBe("/themes/pop/avatars/00.webp");
   });
   it("names every character in both languages", () => {
     for (const a of AVATARS) {

@@ -439,3 +439,99 @@ describe("KingGameModule — bot marathon", () => {
     }
   });
 });
+
+describe("KingGameModule — QA regressions", () => {
+  const kingOf = (module: KingGameModule): string => module.getPublicState().kingPlayerId!;
+
+  it("QA#4: a second nextTurn issued for the same round is STALE, not a skipped turn", () => {
+    const { module, host } = startGame(4);
+    configure(module, host, "free");
+    const king = kingOf(module);
+    const round = module.getPublicState().round;
+    // king and host both press "next turn" looking at the same round
+    expect(act(module, king, KING_ACTIONS.nextTurn, { round })).toMatchObject({ ok: true });
+    expect(act(module, host.id, KING_ACTIONS.nextTurn, { round }, true)).toMatchObject({
+      ok: false,
+      code: "STALE_ACTION",
+    });
+    expect(module.getPublicState().round).toBe(round + 1);
+  });
+
+  it("QA#4: a nextTurn whose round is not a positive integer is rejected", () => {
+    const { module, host } = startGame(3);
+    configure(module, host, "free");
+    for (const round of ["1", 1.5, null, -1, {}]) {
+      expect(act(module, host.id, KING_ACTIONS.nextTurn, { round }, true)).toMatchObject({ ok: false });
+    }
+    expect(module.getPublicState().round).toBe(1);
+  });
+
+  it("QA#5: a custom pool with only 2-target missions falls back to a mild 1-target preset after a leave", () => {
+    const { module, host, players } = startGame(3);
+    expect(
+      configure(module, host, "custom", [{ kind: "custom", text: "둘이 함께 노래하기", slots: 2 }]),
+    ).toMatchObject({ ok: true });
+    const leaver = players.find((player) => player.id !== host.id && player.id !== kingOf(module)) ?? players[2]!;
+    module.onPlayerRemoved(leaver.id);
+    for (let turn = 0; turn < 6; turn += 1) {
+      const king = kingOf(module);
+      const pending = module.getStateFor(king).pendingMission;
+      expect(pending, `turn ${turn}`).not.toBeNull();
+      expect(pending!.slots).toBe(1);
+      expect(pending!.missionId).toMatch(/^mild-s1-/);
+      expect(module.getCurrentActorId()).toBe(king);
+      expect(act(module, king, KING_ACTIONS.reveal, { targetNumbers: [1] })).toMatchObject({ ok: true });
+      const round = module.getPublicState().round;
+      expect(act(module, king, KING_ACTIONS.nextTurn, { round })).toMatchObject({ ok: true });
+    }
+  });
+
+  it("QA#5: a king with no mission to issue is not reported as the actor", () => {
+    const { module, host, players } = startGame(2);
+    configure(module, host, "mild");
+    // the only subject leaves: no numbers remain, so no mission can be issued
+    const subject = players.find((player) => player.id !== kingOf(module))!;
+    module.onPlayerRemoved(subject.id);
+    const king = kingOf(module);
+    expect(module.getStateFor(king).pendingMission).toBeNull();
+    expect(module.getCurrentActorId()).toBeNull();
+  });
+
+  it("QA#20: nothing is accepted once the game is over", () => {
+    const { module, host } = startGame(3);
+    configure(module, host, "free");
+    expect(act(module, host.id, KING_ACTIONS.endGame, undefined, true)).toMatchObject({ ok: true });
+    const before = module.getPublicState();
+    expect(act(module, host.id, KING_ACTIONS.nextTurn, { round: before.round }, true)).toMatchObject({
+      ok: false,
+      code: "STALE_ACTION",
+    });
+    expect(act(module, host.id, KING_ACTIONS.nextTurn, undefined, true)).toMatchObject({ ok: false });
+    expect(module.getPublicState()).toEqual(before);
+  });
+
+  it("QA#21: reveal rejects a target list with any non-integer entry", () => {
+    const { module, host } = startGame(4);
+    configure(module, host, "custom", [{ kind: "custom", text: "둘이 함께 노래하기", slots: 2 }]);
+    const king = kingOf(module);
+    for (const targetNumbers of [[1, "junk", null, 2.5, 2], [1, "2"], [1, 2, null], [1.5, 2]]) {
+      expect(act(module, king, KING_ACTIONS.reveal, { targetNumbers }), JSON.stringify(targetNumbers)).toMatchObject({
+        ok: false,
+        code: "INVALID_ACTION",
+      });
+    }
+    expect(module.getPublicState().phase).toBe("command");
+    expect(act(module, king, KING_ACTIONS.reveal, { targetNumbers: [1, 2] })).toMatchObject({ ok: true });
+  });
+
+  it("QA#22: the turn key changes every turn even when the same player is king again", () => {
+    const { module, host } = startGame(2);
+    configure(module, host, "free");
+    const keys = new Set<unknown>();
+    for (let turn = 0; turn < 5; turn += 1) {
+      keys.add(module.getTurnKey());
+      act(module, host.id, KING_ACTIONS.nextTurn, { round: module.getPublicState().round }, true);
+    }
+    expect(keys.size).toBe(5);
+  });
+});

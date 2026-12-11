@@ -30,7 +30,16 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
     randomSeed: string;
   }): void;
 
-  handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult;
+  /** skipAllowed: the room's host-skip grace for the current actor has passed
+   * (PartyRoomState.turnWait.skipAllowedAt — always false on timed turns). A
+   * game's own "skip this player" action must require it, or it would bypass
+   * the 10s/60s grace the room enforces for room:skipTurn. */
+  handleAction(input: {
+    playerId: string;
+    action: GameAction;
+    isHost: boolean;
+    skipAllowed?: boolean;
+  }): ActionResult;
   getPublicState(): TPublicState;
   getStateFor(playerId: string): TPrivateState;
   onPlayerLeave(playerId: string): void;
@@ -47,6 +56,10 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
   /** The ONE player the game is waiting on right now, or null (nobody, or
    * several at once). Drives PartyRoomState.turnWait. */
   getCurrentActorId?(): string | null;
+  /** Identity of the current turn (round / turn number). When it changes the
+   * room restarts the turnWait clock even if the SAME player acts again (the
+   * king who is king twice in a row), so skip / nudge grace starts over. */
+  getTurnKey?(): string | number | null;
   /** True while a server deadline will move the current actor on by itself
    * (then the host skip is not offered). */
   isTurnTimed?(): boolean;

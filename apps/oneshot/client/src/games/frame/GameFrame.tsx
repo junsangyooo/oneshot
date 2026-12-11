@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import type { GameId, PartyRoomState } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
@@ -7,6 +7,7 @@ import { fmt, gameRules, gameTitle, lookup, useLangStore, useT } from "../../i18
 import { gameHowto } from "../../room/gameInfo";
 import { isWatching, memberOf } from "../../room/members";
 import { leaveBodyFor } from "../../room/RoomMenu";
+import { useBackGuard } from "../../ui/useBackGuard";
 import { Banner, Button, Chip, Icon, IconButton, Sheet } from "../../ui/kit";
 import type { IconName } from "../../ui/kit";
 import { SettingsModal } from "../../ui/SettingsSheet";
@@ -295,27 +296,6 @@ const RulesSheet = ({
       </div>
     </Sheet>
   );
-};
-
-/* Back button = "leave the room?" — one sentinel history entry is kept on top
-   while a game screen is mounted; popping it re-arms it and asks. */
-const useBackGuard = (onBack: () => void) => {
-  const handler = useRef(onBack);
-  handler.current = onBack;
-  useEffect(() => {
-    const arm = () => {
-      if ((window.history.state as { gf?: number } | null)?.gf !== 1) {
-        window.history.pushState({ gf: 1 }, "");
-      }
-    };
-    arm();
-    const onPop = () => {
-      arm();
-      handler.current();
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
 };
 
 /** seconds since `since` (epoch ms), ticking; 0 when null */

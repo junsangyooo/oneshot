@@ -100,7 +100,7 @@ Themes are a top-level concept. One line — `<html data-theme="...">` — resty
 - Every color, font, spacing, and radius is defined only as **design tokens**: `client/src/design/tokens.generated.css`, generated from `product/project.json` by `client/scripts/gen-tokens.mjs` (`[data-theme="pop"]` and `[data-theme="arcade"]` blocks with identical semantic names).
 - Which is why **games are never built twice per theme** — stick to tokens and both themes follow automatically.
 - **Themes change the look, never the feature set.** Design, layout, and effects may differ (pop springs, arcade steps); the features, information, and interactions must be identical. Hiding a functional block in one theme is treated as a bug, not a style choice — only pure decoration may be themed away.
-- Player avatars are 10 characters with per-theme art (`public/themes/<theme>/avatars/01..10.png`; pop = sticker, arcade = 32px pixel art). Everyone is drawn in the **viewer's** theme.
+- Player avatars are 10 characters with per-theme art (`public/themes/<theme>/avatars/01..10.webp`; pop = sticker, arcade = 32px pixel art). Everyone is drawn in the **viewer's** theme.
 - i18n (ko · en) is the same invariant: every user-facing string must exist in both dictionaries.
 - Every state/error page can be previewed in both themes at once via the `/_states` route.
 

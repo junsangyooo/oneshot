@@ -31,7 +31,7 @@ export class FoolLiarModule
       case FOOL_LIAR_ACTIONS.endGame:
         return this.core.endGame(input.isHost);
       default:
-        return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 행동입니다." };
+        return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 동작" };
     }
   }
 

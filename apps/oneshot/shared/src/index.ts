@@ -19,8 +19,31 @@ export * from "./games/sudoku";
 export const NICKNAME_MIN = 1;
 export const NICKNAME_MAX = 16;
 
-export const normalizeNickname = (raw: string): string =>
-  raw.trim().replace(/\s+/g, " ").slice(0, NICKNAME_MAX);
+// Characters that draw nothing (or flip the line): control codes, zero-width
+// joiners/spaces, bidi overrides, BOM, tag characters. Left in a nickname they
+// make an invisible player, or two seats that look identical ("qa" / "qa\u200b").
+const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u2800\u3164\uFFA0]|\u034F/gu;
+
+/** The longest prefix of `text` within `max` UTF-16 units that does not split
+ * a character (surrogate pair). */
+export const clipText = (text: string, max: number): string => {
+  let result = "";
+  for (const char of text) {
+    if (result.length + char.length > max) {
+      break;
+    }
+    result += char;
+  }
+  return result;
+};
+
+/** NFC, invisible characters dropped, whitespace collapsed, cut to
+ * NICKNAME_MAX code units WITHOUT splitting a character (an emoji cut in half
+ * would arrive as U+FFFD). */
+export const normalizeNickname = (raw: string): string => {
+  const cleaned = raw.normalize("NFC").replace(/\s+/g, " ").replace(INVISIBLE, "").replace(/ {2,}/g, " ").trim();
+  return clipText(cleaned, NICKNAME_MAX).trim();
+};
 
 export const isValidNickname = (raw: string): boolean => {
   const nickname = normalizeNickname(raw);

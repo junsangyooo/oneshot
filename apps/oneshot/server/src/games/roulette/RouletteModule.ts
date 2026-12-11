@@ -60,7 +60,7 @@ export class RouletteModule implements GameModule<RouletteOptions, RoulettePubli
       case ROULETTE_ACTIONS.reveal:
         return this.reveal();
       default:
-        return fail("INVALID_ACTION", "지원하지 않는 행동입니다.");
+        return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 

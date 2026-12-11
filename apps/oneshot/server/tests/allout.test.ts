@@ -440,3 +440,133 @@ describe("allout animation triggers (lastPlay / lastDraw)", () => {
     expect(core.getPublicState().lastDraw).toBeNull();
   });
 });
+
+// QA #3 / #18 / #6 — an away seat, the removed hand, tied totals.
+describe("allout stall, away seats, conservation, ties (QA regressions)", () => {
+  // The host skips the away seat whenever the turn reaches it; everyone else
+  // plays the bot. Returns the number of steps the round took, or -1 when it
+  // never ended (the QA report: 1,218 skips and still running).
+  const runWithAwaySeat = (core: AlloutCore, away: string, maxSteps: number): number => {
+    for (let step = 0; step < maxSteps; step += 1) {
+      const pub = core.getPublicState();
+      if (pub.phase !== "play") return step;
+      if (pub.currentTurnPlayerId === away) core.skipActor();
+      else botMove(core, pub);
+    }
+    return -1;
+  };
+
+  it("QA#3: a round with an away seat and bankruptcy off always ends", () => {
+    for (const seed of ["hoard-1", "hoard-2", "hoard-3", "hoard-4", "hoard-5", "hoard-6"]) {
+      const core = new AlloutCore();
+      core.start({ players: mkPlayers(3), randomSeed: seed });
+      core.configure(true, { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15, turnSeconds: 0 });
+      core.onPlayerLeave("p2");
+      expect(runWithAwaySeat(core, "p2", 5000), `seed ${seed}`).toBeGreaterThanOrEqual(0);
+      expect(core.getPublicState().phase).toBe("roundEnd");
+    }
+  });
+
+  it("QA#3: skipping an away seat never makes it draw (it cannot hoard the deck)", () => {
+    const core = setupCore(3);
+    core.onPlayerLeave("p2");
+    core.forTest_setTurn("p2");
+    core.forTest_rearm();
+    const before = core.getPublicState();
+    for (let i = 0; i < 20; i += 1) {
+      core.forTest_setTurn("p2");
+      expect(core.skipActor().ok).toBe(true);
+    }
+    const after = core.getPublicState();
+    expect(after.players.find((p) => p.playerId === "p2")!.handCount).toBe(7);
+    expect(after.drawPileCount).toBe(before.drawPileCount);
+    expect(after.lastAuto).toMatchObject({ playerId: "p2", kind: "pass", reason: "skip" });
+  });
+
+  it("QA#3: an away seat still takes an attack aimed at it", () => {
+    const core = setupCore(3);
+    core.onPlayerLeave("p2");
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_setPending(4, "p1");
+    core.forTest_setTurn("p2");
+    core.skipActor();
+    expect(core.getPublicState().players.find((p) => p.playerId === "p2")!.handCount).toBe(11);
+  });
+
+  it("QA#3: everyone passing with nothing left to draw ends the round by hand count", () => {
+    const core = setupCore(3, { totalRounds: 1 });
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_emptyDrawPile();
+    core.forTest_setHand("p0", [N("a1", "blue", 1), N("a2", "blue", 2), N("a3", "blue", 3)]);
+    core.forTest_setHand("p1", [N("b1", "green", 1)]);
+    core.forTest_setHand("p2", [N("c1", "yellow", 1), N("c2", "yellow", 2), N("c3", "yellow", 3)]);
+    core.forTest_setTurn("p0");
+    // Nobody can match red 7 and there is nothing to draw: three empty draws.
+    expect(core.draw("p0").ok).toBe(true);
+    expect(core.getPublicState().phase).toBe("play");
+    expect(core.draw("p1").ok).toBe(true);
+    expect(core.getPublicState().phase).toBe("play");
+    expect(core.draw("p2").ok).toBe(true);
+    const pub = core.getPublicState();
+    expect(pub.phase).toBe("roundEnd");
+    expect(pub.roundEndReason).toBe("stall");
+    const rank = (id: string): number | null => pub.players.find((p) => p.playerId === id)!.rank;
+    expect(rank("p1")).toBe(1); // 1 card
+    expect(rank("p0")).toBe(2); // 3 cards — tied with p2
+    expect(rank("p2")).toBe(2);
+    expect(pub.lastRoundRanking?.[0]).toBe("p1");
+  });
+
+  it("QA#3: a play between the passes resets the stall count", () => {
+    const core = setupCore(3, { totalRounds: 1 });
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_emptyDrawPile();
+    core.forTest_setHand("p0", [N("a1", "blue", 1), N("a2", "blue", 2)]);
+    core.forTest_setHand("p1", [N("b1", "red", 1), N("b2", "green", 9), N("b3", "green", 8)]);
+    core.forTest_setHand("p2", [N("c1", "yellow", 3), N("c2", "yellow", 2)]);
+    core.forTest_setTurn("p0");
+    core.draw("p0"); // empty draw (1)
+    expect(core.play("p1", { cards: ["b1"] }).ok).toBe(true); // progress
+    // The played card left the discard's reshuffle stock at 1 → drawable again.
+    expect(core.getPublicState().phase).toBe("play");
+  });
+
+  it("QA#18: a removed player's hand goes back into the draw pile", () => {
+    const core = setupCore(3);
+    const total = (): number => {
+      const pub = core.getPublicState();
+      return pub.players.reduce((sum, p) => sum + p.handCount, 0) + pub.drawPileCount + 1; // + start card
+    };
+    expect(total()).toBe(80);
+    const before = core.getPublicState().drawPileCount;
+    core.onPlayerRemoved("p2");
+    expect(core.getPublicState().drawPileCount).toBe(before + 7);
+    expect(total()).toBe(80);
+  });
+
+  it("QA#6: tied cumulative totals share a rank (1, 1, 3) and are all winners", () => {
+    const core = setupCore(3, { totalRounds: 2 });
+    // round 1: p0 > p1 > p2, round 2: p1 > p0 > p2 → totals 3 / 3 / 6
+    const endRound = (order: string[]): void => {
+      core.forTest_setTop(N("top", "red", 7), "red");
+      core.forTest_setHand(order[0]!, [N("w", "red", 1)]);
+      core.forTest_setHand(order[1]!, [N("x", "red", 2)]);
+      core.forTest_setHand(order[2]!, [N("y", "blue", 9), N("z", "blue", 10)]);
+      core.forTest_setTurn(order[0]!);
+      expect(core.play(order[0]!, { cards: ["w"] }).ok).toBe(true);
+      core.forTest_setTurn(order[1]!);
+      expect(core.play(order[1]!, { cards: ["x"] }).ok).toBe(true);
+      expect(core.getPublicState().phase).toBe("roundEnd");
+    };
+    endRound(["p0", "p1", "p2"]);
+    core.nextRound("p0");
+    endRound(["p1", "p0", "p2"]);
+    core.nextRound("p0");
+    const result = core.isOver()!;
+    const rank = (id: string): number => result.ranking.find((r) => r.playerId === id)!.rank;
+    expect(rank("p0")).toBe(1);
+    expect(rank("p1")).toBe(1);
+    expect(rank("p2")).toBe(3);
+    expect([...result.winnerPlayerIds].sort()).toEqual(["p0", "p1"]);
+  });
+});

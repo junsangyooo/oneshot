@@ -13,6 +13,7 @@ import type {
 } from "@oneshot/shared";
 import {
   AVATAR_IDS,
+  clipText,
   gameCatalog,
   NICKNAME_MAX,
   normalizeNickname,
@@ -122,6 +123,7 @@ export class PartyRoomCore {
   private actionSeq = 0;
   // Who the game waits on, and since when (drives the host skip / nudge).
   private waitActorId: string | null = null;
+  private waitTurnKey: string | number | null = null;
   private waitSince = 0;
   private lastAutoActed: { playerId: string; at: number } | null = null;
   private lastNudgeAt = 0;
@@ -142,7 +144,6 @@ export class PartyRoomCore {
       selectedGameId: "kinggame",
       players: {},
       activeGame: null,
-      catalog: gameCatalog,
       createdAt: now,
       updatedAt: now,
     };
@@ -287,6 +288,11 @@ export class PartyRoomCore {
       return { ok: false, code: "RECONNECT_FAILED", message: "플레이어를 복원할 수 없습니다." };
     }
 
+    // One live connection per seat. If this seat still has a socket (the same
+    // token opened in a second tab), that socket is told and closed exactly
+    // like a seat resumed elsewhere — never left behind as a silent zombie
+    // whose every action is ignored. A no-op when the seat is disconnected.
+    this.callbacks.dropConnection(player.id, "taken_over");
     this.bringOnline(player, session);
 
     this.reconcileHost();
@@ -472,7 +478,10 @@ export class PartyRoomCore {
     }
     // Avatar (character icon) is locked once a game is in progress — a player
     // changing their icon mid-game would swap how everyone sees them at the table.
-    const avatarKey = this.parseAvatarKey(input.avatarKey);
+    // Only the known characters: anything else has no art and could not be
+    // told apart from "taken" by the picker.
+    const requestedAvatar = this.parseAvatarKey(input.avatarKey);
+    const avatarKey = requestedAvatar !== null && AVATAR_IDS.includes(requestedAvatar) ? requestedAvatar : null;
     if (avatarKey && this.roomState.phase !== "game" && avatarKey !== player.avatarKey) {
       // One character per member while the room fits the set: a character
       // someone else already has is refused (the picker shows it as taken).
@@ -575,6 +584,7 @@ export class PartyRoomCore {
     this.recentActionIds.clear();
     this.lastAutoActed = null;
     this.waitActorId = null;
+    this.waitTurnKey = null;
     this.roomState.phase = "game";
     this.roomState.activeGame = {
       gameId: module.id,
@@ -601,6 +611,13 @@ export class PartyRoomCore {
       return;
     }
 
+    if (this.roomState.phase !== "game") {
+      // The game is over (results screen): a move that crossed the ending on
+      // the wire is late, not wrong — and must not change the finished state.
+      this.callbacks.sendError(playerId, "STALE_ACTION", "이미 끝난 게임입니다.", actionId);
+      return;
+    }
+
     const isHost = playerId === this.effectiveHostPlayerId();
     // Spectators only watch. A spectating HOST keeps the host controls
     // (configure, next round…); every module still checks turn/seat itself.
@@ -622,7 +639,12 @@ export class PartyRoomCore {
       this.recentActionIds.set(playerId, recent);
     }
 
-    const result = this.activeGame.handleAction({ playerId, action, isHost });
+    const result = this.activeGame.handleAction({
+      playerId,
+      action,
+      isHost,
+      skipAllowed: this.isSkipAllowedNow(),
+    });
     if (!result.ok) {
       this.callbacks.sendError(
         playerId,
@@ -678,8 +700,15 @@ export class PartyRoomCore {
   private refreshTurnWait(actedPlayerId: string | null): void {
     const actor =
       this.roomState.phase === "game" ? (this.activeGame?.getCurrentActorId?.() ?? null) : null;
-    if (actor !== this.waitActorId || (actor !== null && actor === actedPlayerId)) {
+    // A new turn restarts the clock even when the same player acts again.
+    const turnKey = actor !== null ? (this.activeGame?.getTurnKey?.() ?? null) : null;
+    if (
+      actor !== this.waitActorId ||
+      turnKey !== this.waitTurnKey ||
+      (actor !== null && actor === actedPlayerId)
+    ) {
       this.waitActorId = actor;
+      this.waitTurnKey = turnKey;
       this.waitSince = this.now();
     }
   }
@@ -707,6 +736,12 @@ export class PartyRoomCore {
       // A dropped device cannot buzz.
       nudgeAllowedAt: offline ? null : this.waitSince + SKIP_UNRESPONSIVE_GRACE_MS,
     };
+  }
+
+  /** The host-skip grace for the current actor is over (never on timed turns). */
+  private isSkipAllowedNow(): boolean {
+    const wait = this.computeTurnWait();
+    return wait !== null && wait.skipAllowedAt !== null && this.now() >= wait.skipAllowedAt;
   }
 
   /** Host skip: only untimed turns (turnSeconds 0, king game), and only once
@@ -828,6 +863,11 @@ export class PartyRoomCore {
     if (!this.requireHost(playerId)) {
       return;
     }
+    // Standing in for a dropped host is for keeping the game moving, not for
+    // ending the room under them.
+    if (!this.requireRealHost(playerId)) {
+      return;
+    }
     this.callbacks.closeRoom();
   }
 
@@ -841,6 +881,11 @@ export class PartyRoomCore {
     }
     if (!this.member(targetPlayerId)) {
       this.callbacks.sendError(playerId, "INVALID_ACTION", "없는 참가자입니다.");
+      return;
+    }
+    // A temporary host may not throw the real (disconnected) host out and
+    // keep the room: their token would be void when they come back.
+    if (targetPlayerId === this.roomState.hostPlayerId && !this.requireRealHost(playerId)) {
       return;
     }
 
@@ -988,6 +1033,14 @@ export class PartyRoomCore {
     return true;
   }
 
+  private requireRealHost(playerId: string): boolean {
+    if (playerId !== this.roomState.hostPlayerId) {
+      this.callbacks.sendError(playerId, "HOST_ONLY", "임시 방장은 할 수 없습니다.");
+      return false;
+    }
+    return true;
+  }
+
   private effectiveHostPlayerId(): string {
     return this.roomState.temporaryHostPlayerId ?? this.roomState.hostPlayerId;
   }
@@ -1073,7 +1126,7 @@ export class PartyRoomCore {
     }
     for (let suffix = 2; suffix < 1000; suffix += 1) {
       const tail = String(suffix);
-      const candidate = `${nickname.slice(0, NICKNAME_MAX - tail.length)}${tail}`;
+      const candidate = `${clipText(nickname, NICKNAME_MAX - tail.length)}${tail}`;
       if (!taken(candidate)) {
         return candidate;
       }
@@ -1156,7 +1209,7 @@ export class PartyRoomCore {
   }
 
   private findCatalogItem(gameId: GameId): GameCatalogItem | null {
-    return this.roomState.catalog.find((item) => item.id === gameId) ?? null;
+    return gameCatalog.find((item) => item.id === gameId) ?? null;
   }
 
   private broadcastEverything(): void {

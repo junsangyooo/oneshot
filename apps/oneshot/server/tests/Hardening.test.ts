@@ -464,7 +464,7 @@ describe("game-specific error messages reach the client", () => {
     expect(lastError(h)).toMatchObject({
       playerId: black,
       code: "INVALID_ACTION",
-      message: "흑은 삼삼(3-3)을 둘 수 없습니다.",
+      message: "흑은 삼삼(3-3) 금지",
       detail: { key: "gomoku.forbidden.double-three" },
     });
   });

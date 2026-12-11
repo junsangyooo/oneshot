@@ -43,17 +43,17 @@ export const gameMeta = (id: GameId): GameMeta =>
 /* Games rated 19+ by default content (the chip on their card). */
 export const ADULT_GAMES: ReadonlySet<GameId> = new Set<GameId>(["kinggame"]);
 
-/* themed game thumbnail (512px PNG, used at 48px and up). Small spots use the
+/* themed game thumbnail (WebP, used at 48px and up). Small spots use the
    inline glyph from ui/icons.generated.ts; games without art fall back to the
    `glyph` character above. */
-export const gameThumb = (id: GameId, theme: ThemeId): string => `/themes/${theme}/games/${id}.png`;
+export const gameThumb = (id: GameId, theme: ThemeId): string => `/themes/${theme}/games/${id}.webp`;
 
-/* Games whose thumbnail PNGs exist in BOTH themes
-   (public/themes/{pop,arcade}/games/<id>.png). Only these request an image, so
+/* Games whose thumbnails exist in BOTH themes
+   (public/themes/{pop,arcade}/games/<id>.webp). Only these request an image, so
    a game without art never produces a 404.
    To add art for sudoku / chess / gomoku: drop the two 512×512 PNGs at
    public/themes/pop/games/<id>.png and public/themes/arcade/games/<id>.png,
-   then add the id here. `design.test.ts` fails if this list and the files on
+   run `node scripts/optimize-images.mjs` (PNG → WebP), then add the id here. `design.test.ts` fails if this list and the files on
    disk disagree in either direction. */
 export const GAME_THUMB_IDS: ReadonlySet<GameId> = new Set<GameId>([
   "kinggame",

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { loadThemeFonts } from "./fonts";
 
 /* =========================================================
    Theme system — the top-level visual identity.
@@ -48,6 +49,7 @@ const applyTheme = (theme: ThemeId): void => {
   const doc = globalThis.document;
   if (!doc) return;
   doc.documentElement.dataset.theme = theme;
+  loadThemeFonts(theme);
   doc.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLOR[theme]);
 };
 

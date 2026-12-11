@@ -644,7 +644,8 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const kingGone = !alone && king == null;
   const kingOffline = pub.phase === "command" && king != null && !isKing && king.connectionStatus !== "online";
   const slots = pending?.slots ?? 0;
-  const nextTurn = () => act(KING_ACTIONS.nextTurn);
+  // the round this press closes: a second press on the same turn is stale
+  const nextTurn = () => act(KING_ACTIONS.nextTurn, { round: pub.round });
   const nextButton = (
     <Button kind="primary" size="lg" className="kg-next" loading={busy} onClick={nextTurn}>
       {t("king.command.nextTurn")}

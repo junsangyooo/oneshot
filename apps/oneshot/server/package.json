@@ -27,6 +27,7 @@
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
+    "colyseus.js": "^0.16.18",
     "tsup": "^8.3.5",
     "tsx": "^4.19.2"
   }

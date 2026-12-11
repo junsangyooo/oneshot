@@ -116,12 +116,12 @@ export class RummikubCore {
 
   // ---- host: configure (setup -> deal -> play) ----
   configure(isHost: boolean, payload: unknown): ActionResult {
-    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 게임이 시작됐습니다.");
-    if (!isHost) return fail("HOST_ONLY", "방장만 게임을 설정할 수 있습니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정이 올바르지 않습니다.");
+    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 시작된 게임");
+    if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
     const raw = (payload as { turnSeconds?: unknown }).turnSeconds;
     if (typeof raw !== "number" || !RUMMIKUB_TURN_SECONDS.includes(raw as TurnSeconds)) {
-      return fail("INVALID_ACTION", "제한 시간이 올바르지 않습니다.");
+      return fail("INVALID_ACTION", "제한 시간 오류");
     }
     this.turnSeconds = raw as TurnSeconds;
     this.deal();
@@ -161,28 +161,28 @@ export class RummikubCore {
 
   // ---- current player: commit a proposed board ----
   commit(playerId: string, payload: unknown): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 낼 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "제출이 올바르지 않습니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 내기 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "제출 오류");
 
     const rawBoard = (payload as { board?: unknown }).board;
-    if (!Array.isArray(rawBoard)) return fail("INVALID_ACTION", "보드가 올바르지 않습니다.");
+    if (!Array.isArray(rawBoard)) return fail("INVALID_ACTION", "보드 오류");
     // Hard size cap before any per-item work: two decks are 212 tiles, so no
     // honest board has more melds or ids than that. Anything bigger is a
     // hostile payload trying to burn server time.
-    if (rawBoard.length > 212) return fail("INVALID_ACTION", "보드가 올바르지 않습니다.");
+    if (rawBoard.length > 212) return fail("INVALID_ACTION", "보드 오류");
 
     // Parse into id-lists; reject malformed shapes.
     const proposed: string[][] = [];
     let idCount = 0;
     for (const m of rawBoard) {
-      if (typeof m !== "object" || m === null) return fail("INVALID_ACTION", "보드가 올바르지 않습니다.");
+      if (typeof m !== "object" || m === null) return fail("INVALID_ACTION", "보드 오류");
       const tiles = (m as { tiles?: unknown }).tiles;
       if (!Array.isArray(tiles) || !tiles.every((t) => typeof t === "string")) {
-        return fail("INVALID_ACTION", "보드가 올바르지 않습니다.");
+        return fail("INVALID_ACTION", "보드 오류");
       }
       idCount += tiles.length;
-      if (idCount > 212) return fail("INVALID_ACTION", "보드가 올바르지 않습니다.");
+      if (idCount > 212) return fail("INVALID_ACTION", "보드 오류");
       if (tiles.length > 0) proposed.push(tiles);
     }
 
@@ -195,29 +195,29 @@ export class RummikubCore {
     const proposedIds = proposed.flat();
     // No tile placed twice.
     if (new Set(proposedIds).size !== proposedIds.length) {
-      return fail("INVALID_ACTION", "같은 타일을 두 번 놓을 수 없습니다.");
+      return fail("INVALID_ACTION", "같은 타일 중복");
     }
     // Every proposed tile must come from the board or my hand (no forging/stealing).
     for (const id of proposedIds) {
       if (!boardTiles.has(id) && !handTiles.has(id)) {
-        return fail("INVALID_ACTION", "가지고 있지 않은 타일입니다.");
+        return fail("INVALID_ACTION", "없는 타일");
       }
     }
     const proposedSet = new Set(proposedIds);
     // Board tiles cannot be taken back into a hand: old board ⊆ proposed.
     for (const id of boardTiles.keys()) {
-      if (!proposedSet.has(id)) return fail("INVALID_ACTION", "보드의 타일을 다시 가져올 수 없습니다.");
+      if (!proposedSet.has(id)) return fail("INVALID_ACTION", "보드 타일은 회수 불가", { key: "rummikub.noTakeBack" });
     }
     // played = proposed − oldBoard ; must be non-empty and all from my hand.
     const played = proposedIds.filter((id) => !boardTiles.has(id));
-    if (played.length === 0) return fail("INVALID_ACTION", "최소 한 장은 내야 합니다.");
+    if (played.length === 0) return fail("INVALID_ACTION", "1장 이상 필수", { key: "rummikub.needOne" });
     // (played ⊆ hand is guaranteed: proposed ⊆ board∪hand, and played ∉ board.)
 
     // Resolve every meld to authoritative faces and check validity.
     const resolve = (ids: string[]): Tile[] => ids.map((id) => boardTiles.get(id) ?? handTiles.get(id)!);
     const resolvedMelds = proposed.map(resolve);
     for (const tiles of resolvedMelds) {
-      if (!isValidMeld(tiles)) return fail("INVALID_ACTION", "유효하지 않은 세트가 있습니다.");
+      if (!isValidMeld(tiles)) return fail("INVALID_ACTION", "유효하지 않은 세트 있음", { key: "rummikub.invalidSet" });
     }
 
     const playedSet = new Set(played);
@@ -229,7 +229,7 @@ export class RummikubCore {
         const allNew = ids.every((id) => playedSet.has(id));
         const noneNew = ids.every((id) => !playedSet.has(id));
         if (!allNew && !noneNew) {
-          return fail("INVALID_ACTION", "첫 등록에서는 이미 놓인 세트를 건드릴 수 없습니다.");
+          return fail("INVALID_ACTION", "첫 등록 전에는 놓인 세트 변경 불가", { key: "rummikub.firstNoTouch" });
         }
         if (allNew) newMelds.push(resolve(ids));
       }
@@ -237,13 +237,13 @@ export class RummikubCore {
       const untouchedKeys = proposed.filter((ids) => !ids.every((id) => playedSet.has(id))).map(meldKey).sort();
       const oldKeys = this.board.map((m) => meldKey(m.tiles.map((t) => t.id))).sort();
       if (untouchedKeys.length !== oldKeys.length || untouchedKeys.some((k, i) => k !== oldKeys[i])) {
-        return fail("INVALID_ACTION", "첫 등록에서는 이미 놓인 세트를 건드릴 수 없습니다.");
+        return fail("INVALID_ACTION", "첫 등록 전에는 놓인 세트 변경 불가", { key: "rummikub.firstNoTouch" });
       }
       const total = newMelds.reduce((s, tiles) => s + meldValue(tiles), 0);
       if (total < RUMMIKUB_INITIAL_MELD_MIN) {
         return fail(
           "INVALID_ACTION",
-          `첫 등록은 ${RUMMIKUB_INITIAL_MELD_MIN}점 이상이어야 합니다. (현재 ${total}점)`,
+          `첫 등록은 ${RUMMIKUB_INITIAL_MELD_MIN}점 이상 (지금 ${total}점)`,
           { key: "rummikub.firstMeld", params: { need: RUMMIKUB_INITIAL_MELD_MIN, total } },
         );
       }
@@ -271,8 +271,8 @@ export class RummikubCore {
 
   // ---- current player: draw one and end turn ----
   draw(playerId: string): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 뽑을 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 뽑기 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
     this.doDraw(playerId);
     return ok();
   }
@@ -332,21 +332,25 @@ export class RummikubCore {
   // Host skip via the room (room:skipTurn). The room has already checked
   // host-ness and the disconnect/unresponsive grace; draw one and move on.
   skipActor(): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 넘길 수 없습니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 건너뛰기 불가");
     const current = this.currentTurnId;
-    if (!current) return fail("INVALID_ACTION", "현재 차례가 없습니다.");
+    if (!current) return fail("INVALID_ACTION", "차례 없음");
     this.bumpEvent("skip", current);
     this.doDraw(current);
     return ok();
   }
 
   // ---- host: force-skip a disconnected current player (unlimited-mode safety) ----
-  skipTurn(isHost: boolean): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 넘길 수 없습니다.");
-    if (!isHost) return fail("HOST_ONLY", "방장만 넘길 수 있습니다.");
+  // skipAllowed comes from the room: its skip grace for this actor has passed
+  // (10s disconnected, untimed turns only). Without it this action would let
+  // the host skip a seat the instant it dropped — the room refuses that.
+  skipTurn(isHost: boolean, skipAllowed: boolean): ActionResult {
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 건너뛰기 불가");
+    if (!isHost) return fail("HOST_ONLY", "방장만 건너뛰기 가능");
+    if (!skipAllowed) return fail("INVALID_ACTION", "아직 건너뛰기 불가", { key: "skipWait" });
     const current = this.currentTurnId;
-    if (!current) return fail("INVALID_ACTION", "현재 차례가 없습니다.");
-    if (!this.disconnected.has(current)) return fail("INVALID_ACTION", "접속이 끊긴 플레이어만 넘길 수 있습니다.");
+    if (!current) return fail("INVALID_ACTION", "차례 없음");
+    if (!this.disconnected.has(current)) return fail("INVALID_ACTION", "연결 끊긴 사람만 건너뛰기 가능", { key: "skipOnlyOffline" });
     this.bumpEvent("skip", current);
     this.doDraw(current);
     return ok();
@@ -354,12 +358,12 @@ export class RummikubCore {
 
   // ---- early-end vote ----
   proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의할 수 없습니다.");
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
+    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+      return fail("INVALID_ACTION", `부결 직후 · ${s}초 뒤 재발의 가능`, {
         key: "voteCooldown",
         params: { seconds: s },
       });
@@ -370,10 +374,10 @@ export class RummikubCore {
   }
 
   voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표가 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표가 올바르지 않습니다.");
+    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
     this.endVote.votes.set(playerId, agree);
     this.resolveEndVote();
     return ok();
@@ -528,7 +532,12 @@ export class RummikubCore {
   ): void {
     const ranking = [...entries]
       .sort((a, b) => b.scoreDelta - a.scoreDelta)
-      .map((entry, index) => ({ playerId: entry.playerId, rank: index + 1, scoreDelta: entry.scoreDelta }));
+      // Equal scores share a place (1, 1, 3): rank = 1 + how many did strictly better.
+      .map((entry, _index, all) => ({
+        playerId: entry.playerId,
+        rank: 1 + all.filter((other) => other.scoreDelta > entry.scoreDelta).length,
+        scoreDelta: entry.scoreDelta,
+      }));
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
     this.currentTurnId = null;

@@ -47,7 +47,7 @@ export class UpstageModule
       case UPSTAGE_ACTIONS.timeout:
         return this.core.timeout();
       default:
-        return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 행동입니다." };
+        return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 동작" };
     }
   }
 

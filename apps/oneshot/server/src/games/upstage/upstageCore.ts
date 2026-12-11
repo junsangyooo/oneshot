@@ -136,13 +136,13 @@ export class UpstageCore {
 
   // ---- host: configure (setup -> draw) ----
   configure(isHost: boolean, payload: unknown): ActionResult {
-    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 게임이 시작됐습니다.");
-    if (!isHost) return fail("HOST_ONLY", "방장만 게임을 설정할 수 있습니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정이 올바르지 않습니다.");
+    if (this.phase !== "setup") return fail("INVALID_ACTION", "이미 시작된 게임");
+    if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
     const record = payload as { penalty?: unknown; totalHands?: unknown; turnSeconds?: unknown };
-    if (typeof record.penalty !== "boolean") return fail("INVALID_ACTION", "페널티 설정이 올바르지 않습니다.");
+    if (typeof record.penalty !== "boolean") return fail("INVALID_ACTION", "페널티 설정 오류");
     if (typeof record.totalHands !== "number" || !Number.isInteger(record.totalHands)) {
-      return fail("INVALID_ACTION", "판 수가 올바르지 않습니다.");
+      return fail("INVALID_ACTION", "판 수 오류");
     }
     // turnSeconds is optional (older clients): omitted = the 60s default.
     if (record.turnSeconds !== undefined) {
@@ -150,7 +150,7 @@ export class UpstageCore {
         typeof record.turnSeconds !== "number" ||
         !TURN_SECONDS_OPTIONS.includes(record.turnSeconds as TurnSecondsOption)
       ) {
-        return fail("INVALID_ACTION", "제한 시간이 올바르지 않습니다.");
+        return fail("INVALID_ACTION", "제한 시간 오류");
       }
       this.turnSeconds = record.turnSeconds as TurnSecondsOption;
     }
@@ -162,16 +162,16 @@ export class UpstageCore {
 
   // ---- anyone: leave the draw reveal and begin hand 1 ----
   startHand(playerId: string): ActionResult {
-    if (this.phase !== "draw") return fail("INVALID_ACTION", "지금은 시작할 수 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (this.phase !== "draw") return fail("INVALID_ACTION", "지금은 시작 불가");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     this.beginHand();
     return ok();
   }
 
   // ---- anyone: handEnd -> next hand ----
   nextHand(playerId: string): ActionResult {
-    if (this.phase !== "handEnd") return fail("INVALID_ACTION", "지금은 다음 판으로 넘어갈 수 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (this.phase !== "handEnd") return fail("INVALID_ACTION", "지금은 다음 판 불가");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     if (this.handNumber >= this.totalHands) {
       this.finish("모든 판이 끝났어요.");
       return ok();
@@ -184,35 +184,35 @@ export class UpstageCore {
   // The answer is only RECORDED here. The window always runs to its deadline
   // (tick → resolveDeclare), so an early answer changes nothing anyone can see.
   declare(playerId: string, payload: unknown): ActionResult {
-    if (this.phase !== "declare") return fail("INVALID_ACTION", "지금은 선언할 수 없습니다.");
-    if (playerId !== this.declareHolderId) return fail("INVALID_ACTION", "선언 권한이 없습니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "선언이 올바르지 않습니다.");
+    if (this.phase !== "declare") return fail("INVALID_ACTION", "지금은 선언 불가");
+    if (playerId !== this.declareHolderId) return fail("INVALID_ACTION", "선언 권한 없음");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "선언 오류");
     const revolt = (payload as { revolt?: unknown }).revolt;
-    if (typeof revolt !== "boolean") return fail("INVALID_ACTION", "선언이 올바르지 않습니다.");
-    if (this.declareAnswer !== null) return fail("INVALID_ACTION", "이미 선택했습니다.");
+    if (typeof revolt !== "boolean") return fail("INVALID_ACTION", "선언 오류");
+    if (this.declareAnswer !== null) return fail("INVALID_ACTION", "이미 선택함");
     this.declareAnswer = revolt;
     return okPrivate();
   }
 
   // ---- tax receiver: choose cards to return ----
   taxReturn(playerId: string, payload: unknown): ActionResult {
-    if (this.phase !== "tax") return fail("INVALID_ACTION", "지금은 카드를 돌려줄 수 없습니다.");
+    if (this.phase !== "tax") return fail("INVALID_ACTION", "지금은 돌려주기 불가");
     const owed = this.taxReturnCount.get(playerId);
-    if (owed == null) return fail("INVALID_ACTION", "돌려줄 카드가 없습니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "선택이 올바르지 않습니다.");
+    if (owed == null) return fail("INVALID_ACTION", "돌려줄 카드 없음");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "선택 오류");
     const ids = (payload as { cards?: unknown }).cards;
     if (!Array.isArray(ids) || ids.length !== owed || !ids.every((id) => typeof id === "string")) {
-      return fail("INVALID_ACTION", `정확히 ${owed}장을 골라야 합니다.`);
+      return fail("INVALID_ACTION", `${owed}장 선택 필요`, { key: "upstage.taxCount", params: { count: owed } });
     }
     const hand = this.hands.get(playerId) ?? [];
     const chosen: UpstageCard[] = [];
     for (const id of ids) {
       const card = hand.find((c) => c.id === id && !chosen.includes(c));
-      if (!card) return fail("INVALID_ACTION", "보유하지 않은 카드입니다.");
+      if (!card) return fail("INVALID_ACTION", "없는 카드");
       chosen.push(card);
     }
     // Move chosen cards back to the matched giver.
-    if (!this.taxGiverFor(playerId)) return fail("INVALID_ACTION", "상대를 찾을 수 없습니다.");
+    if (!this.taxGiverFor(playerId)) return fail("INVALID_ACTION", "상대 없음");
     this.moveTaxCards(playerId, chosen);
     this.settleTaxIfReady();
     return ok();
@@ -220,29 +220,32 @@ export class UpstageCore {
 
   // ---- play a set ----
   play(playerId: string, payload: unknown): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 카드를 낼 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
-    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "낼 카드가 올바르지 않습니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 내기 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "카드 선택 오류");
     const ids = (payload as { cards?: unknown }).cards;
     if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === "string")) {
-      return fail("INVALID_ACTION", "낼 카드를 골라주세요.");
+      return fail("INVALID_ACTION", "낼 카드 선택 필요", { key: "cards.pick" });
     }
     const hand = this.hands.get(playerId) ?? [];
     const chosen: UpstageCard[] = [];
     for (const id of ids) {
       const card = hand.find((c) => c.id === id && !chosen.includes(c));
-      if (!card) return fail("INVALID_ACTION", "보유하지 않은 카드입니다.");
+      if (!card) return fail("INVALID_ACTION", "없는 카드");
       chosen.push(card);
     }
     const parsed = this.parseSet(chosen);
-    if (!parsed.ok) return fail("INVALID_ACTION", parsed.message);
+    if (!parsed.ok) return fail("INVALID_ACTION", parsed.message, { key: parsed.key });
 
     if (this.currentPlay) {
       if (parsed.count !== this.currentPlay.count) {
-        return fail("INVALID_ACTION", `${this.currentPlay.count}장을 내야 합니다.`);
+        return fail("INVALID_ACTION", `${this.currentPlay.count}장 필수`, {
+          key: "upstage.needCount",
+          params: { count: this.currentPlay.count },
+        });
       }
       if (parsed.value >= this.currentPlay.value) {
-        return fail("INVALID_ACTION", "더 낮은 숫자만 낼 수 있습니다.");
+        return fail("INVALID_ACTION", "더 낮은 숫자만 가능", { key: "upstage.needLower" });
       }
     }
 
@@ -270,9 +273,9 @@ export class UpstageCore {
 
   // ---- pass ----
   pass(playerId: string): ActionResult {
-    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 패스할 수 없습니다.");
-    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "당신의 차례가 아닙니다.");
-    if (!this.currentPlay) return fail("INVALID_ACTION", "리드는 패스할 수 없습니다.");
+    if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 패스 불가");
+    if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (!this.currentPlay) return fail("INVALID_ACTION", "리드는 패스 불가", { key: "upstage.leadNoPass" });
     this.passed.add(playerId);
     this.advanceTurn(playerId);
     this.armTurn();
@@ -339,7 +342,7 @@ export class UpstageCore {
   // a tax debt has to be paid (weakest cards), or the hand could never start.
   skipActor(): ActionResult {
     const actor = this.getCurrentActorId();
-    if (!actor) return fail("INVALID_ACTION", "지금은 넘길 차례가 없습니다.");
+    if (!actor) return fail("INVALID_ACTION", "건너뛸 차례 없음");
     if (this.phase === "tax") {
       this.autoTaxReturn(actor, "skip");
       this.settleTaxIfReady();
@@ -350,7 +353,7 @@ export class UpstageCore {
       this.advanceTurn(actor);
     } else {
       const next = this.nextActiveAfter(actor);
-      if (!next || next === actor) return fail("INVALID_ACTION", "넘겨받을 사람이 없습니다.");
+      if (!next || next === actor) return fail("INVALID_ACTION", "넘겨받을 사람 없음");
       this.leadId = next;
       this.currentTurnId = next;
       this.passed.clear();
@@ -362,12 +365,12 @@ export class UpstageCore {
 
   // ---- anyone: early-end vote (rejected votes start a cooldown) ----
   proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의할 수 없습니다.");
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표가 진행 중입니다.");
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
+    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
     if (Date.now() < this.voteCooldownUntil) {
       const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결된 지 얼마 안 됐어요. ${s}초 후 다시 발의할 수 있어요.`, {
+      return fail("INVALID_ACTION", `부결 직후 · ${s}초 뒤 재발의 가능`, {
         key: "voteCooldown",
         params: { seconds: s },
       });
@@ -378,10 +381,10 @@ export class UpstageCore {
   }
 
   voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표가 없습니다.");
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
+    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표가 올바르지 않습니다.");
+    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
     this.endVote.votes.set(playerId, agree);
     this.resolveEndVote();
     return ok();
@@ -835,7 +838,7 @@ export class UpstageCore {
     return idx + 1;
   }
 
-  private parseSet(cards: UpstageCard[]): { ok: true; value: number; count: number } | { ok: false; message: string } {
+  private parseSet(cards: UpstageCard[]): { ok: true; value: number; count: number } | { ok: false; message: string; key: string } {
     const numbers = cards.filter((c) => c.value !== "star").map((c) => c.value as number);
     const stars = cards.length - numbers.length;
     if (numbers.length === 0) {
@@ -844,7 +847,7 @@ export class UpstageCore {
     }
     const value = numbers[0]!;
     if (!numbers.every((v) => v === value)) {
-      return { ok: false, message: "같은 숫자만 함께 낼 수 있습니다." };
+      return { ok: false, message: "같은 숫자만 함께 가능", key: "cards.sameNumber" };
     }
     // stars adopt the number; effective value stays `value`, count is total
     void stars;
@@ -884,7 +887,12 @@ export class UpstageCore {
     const ranking = this.players
       .map((p) => ({ playerId: p.id, score: this.cumulative.get(p.id) ?? 0 }))
       .sort((a, b) => a.score - b.score)
-      .map((entry, index) => ({ playerId: entry.playerId, rank: index + 1, scoreDelta: entry.score }));
+      // Equal totals share a place (1, 1, 3): rank = 1 + how many did strictly better.
+      .map((entry, _index, all) => ({
+        playerId: entry.playerId,
+        rank: 1 + all.filter((other) => other.score < entry.score).length,
+        scoreDelta: entry.score,
+      }));
     const best = ranking.length > 0 ? ranking[0]!.scoreDelta : 0;
     const winners = ranking.filter((r) => r.scoreDelta === best).map((r) => r.playerId);
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };

@@ -49,8 +49,9 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
   `node scripts/gen-tokens.mjs`(→ `src/design/tokens.generated.css`) · `node scripts/gen-icons.mjs`(→ `src/ui/icons.generated.ts`)를 다시 돌린다.
 - **방 코드 길이는 서버 `ROOM_CODE_LENGTH`와 클라이언트 `VITE_ROOM_CODE_LENGTH`가 같아야 한다**(디자인 기준 4칸). 어긋나면 코드 칸에 코드를 다 넣을 수 없다.
 - 글꼴은 `@fontsource/*`로 직접 서빙한다(Do Hyeon · Gothic A1 · IBM Plex Sans KR · Archivo Black · Press Start 2P). 외부 글꼴 CDN을 쓰지 않는다.
+  제목 글꼴(Do Hyeon)만 기본 CSS에 들어가고, 본문·숫자 글꼴은 **테마별 CSS**(`client/src/theme/fonts.<theme>.ts`)다. 빌드본은 `<head>`의 부트 스크립트(`vite.config.ts`의 `themeFontBoot`)가 지금 테마 것만 건다 — 글꼴·굵기를 바꾸면 그 두 파일을 고친다.
 - **⚠️ e2e 전체를 한 번에 돌리지 마라.** 서버가 방 생성을 **분당 30개**로 제한하는데
-  (`createRoomLimiter`, `server/src/index.ts`) 전체 스위트는 그보다 훨씬 많이 만든다 → 관계없는 스펙들이
+  (`createRoomLimiter`, `server/src/app.ts` — **접속 주소별**, 로컬은 전부 127.0.0.1이라 한 통) 전체 스위트는 그보다 훨씬 많이 만든다 → 관계없는 스펙들이
   로비 대신 `SYS//ERR` 화면을 만나 무더기로 실패한다. env 우회 스위치는 없다.
   **파일 단위로, 사이에 ~70초를 두고** 돌려야 신뢰할 수 있는 신호가 나온다.
 - e2e는 Pixel 7(`mobile-chrome`)과 데스크톱(`desktop-chrome`) 두 프로젝트로 돈다. 데스크톱 뷰포트(1280)는 **넓은 화면 구간**이라
@@ -87,7 +88,8 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | 서버 게임 규칙 | `server/src/games/<id>/`, 계약은 `server/src/games/GameModule.ts`, 등록은 `server/src/games/registry.ts`, 종료 투표 공용 `server/src/games/endVote.ts` |
 | 서버 방(멤버·방장·관전·이어하기·건너뛰기) | `server/src/rooms/PartyRoomCore.ts`(규칙, 테스트 `server/tests/RoomFeatures.test.ts`·`TurnTimers.test.ts`) · `PartyRoom.ts`(Colyseus 접착) · `RoomRegistry.ts`(미리보기 요약) — §9 |
 | 프로토콜 | `shared/src/protocol/messages.ts`(메시지·`RoomNotice`·`CLOSE_CODES`) · `protocol/errors.ts`(`ErrorCode`) · `schema/domain.ts`(`PartyRoomState`·`StartBlock`·`TurnWait`·`AVATAR_IDS`) |
-| 서버 진입점·보안 | `server/src/index.ts` (helmet·**CSP**·compression·rate-limit·CORS·정적 서빙), env는 `server/src/config/env.ts`. CSP는 `self`만 허용한다 — 외부 스크립트·글꼴·이미지·API 호스트를 쓰려면 여기 지시어부터 고친다(안 고치면 운영에서만 조용히 막힌다) |
+| 서버 진입점·보안 | `server/src/app.ts`(`createOneshotServer`: helmet·**CSP**·compression·rate-limit·CORS·정적 서빙) + `server/src/index.ts`(기동·SIGTERM 처리), env는 `server/src/config/env.ts`. CSP는 `self` + Cloudflare 분석 비콘(`static.cloudflareinsights.com` 스크립트, `cloudflareinsights.com` 전송)만 허용한다 — 다른 외부 스크립트·글꼴·이미지·API 호스트를 쓰려면 여기 지시어부터 고친다(안 고치면 운영에서만 조용히 막힌다). 캐시: `/assets/*`(해시 파일)만 1년 immutable, 그 밖의 정적 파일은 1시간 |
+| 서버 경계(실제 소켓) 규칙 | `server/src/rooms/PartyRoom.ts` — 방은 `POST /api/rooms`로만 생긴다(WS 생성 거부, 서버가 예약한 코드만) · 방 코드 없는 입장 거부 · 한 자리에 소켓 하나(같은 토큰의 두 번째 접속이 오면 옛 소켓을 4008로 닫는다) · `hello`도 제한 · Colyseus 채널 조회는 프로토타입 없는 맵. 접속 주소는 `server/src/core/clientIp.ts`(Cloudflare에서 온 요청일 때만 `CF-Connecting-IP`를 믿는다). **이 경계는 가짜 emitter가 아니라 실제 서버·소켓으로 시험한다**: `server/tests/ServerBoundary.test.ts` |
 | 게임 카탈로그 / 타입 | `shared/src/games/catalog.ts` (`gameCatalog`), `shared/src/schema/domain.ts` (`GameId`) |
 
 **테마는 최상위 개념이다.** 토큰은 `tokens.generated.css`의 `[data-theme="pop"]` · `[data-theme="arcade"]` 두 블록으로 정의된다
@@ -407,7 +409,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 - [ ] **액션 대기 phase(tax/declare/투표 등)에서 그 주체를 추방해도 게임이 정지하지 않는다** — 진행 조건을 재확인해 다음 phase로 넘긴다(§4-B 견고성).
 - [ ] phase 임계 매핑(교환 짝·턴 순서 등)은 **가변 상태에서 재계산하지 않고 스냅샷**을 읽는다.
 - [ ] 투표·정족수는 **접속 인원** 기준이다(끊김 추적). 한 명 끊겨도 데드락하지 않는다.
-- [ ] 새 HTTP 엔드포인트를 추가했다면 rate-limit를 검토한다(`server/src/index.ts`의 `createRoomLimiter` 패턴). 게임 액션은 HTTP가 아니라 WS로.
+- [ ] 새 HTTP 엔드포인트를 추가했다면 rate-limit를 검토한다(`server/src/app.ts`의 `createRoomLimiter` 패턴, 키는 `clientIp`). 게임 액션은 HTTP가 아니라 WS로.
 - [ ] 사용자 입력 텍스트(커스텀 콘텐츠 등)는 길이 제한을 두고, 콘텐츠 정책은 UX로 안내한다.
 
 ### (G) 테마별 자산(썸네일·글리프) — 규격 + 생성 프롬프트
@@ -416,10 +418,10 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 **썸네일이 있는 게임은 `design/games.ts`의 `GAME_THUMB_IDS`에 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
 글리프도 없으면 `GAME_META.glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
 지금 비어 있는 자리: **스도쿠·체스·오목** (`public/themes/{pop,arcade}/games/{sudoku,chess,gomoku}.png`). 두 테마 PNG를 넣고 id를
-`GAME_THUMB_IDS`에 추가하면 끝이다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
+`node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 `GAME_THUMB_IDS`에 추가하면 끝이다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
 
-- **썸네일 경로**: `client/public/themes/pop/games/<id>.png` · `client/public/themes/arcade/games/<id>.png`
-- **썸네일 규격**: **512×512 불투명 PNG, 풀블리드 정사각**, 중앙 단순·고대비 실루엣. 헬퍼 `gameThumb(id, theme)`가 경로를 만든다.
+- **썸네일 경로**: `client/public/themes/pop/games/<id>.webp` · `client/public/themes/arcade/games/<id>.webp` (원본 512×512 PNG를 같은 자리에 두고 `client/scripts/optimize-images.mjs`로 변환 — 팝은 256px 손실, 아케이드는 무손실. 아바타도 같은 스크립트, 팝 192px)
+- **썸네일 규격(원본)**: **512×512 불투명 PNG, 풀블리드 정사각**, 중앙 단순·고대비 실루엣. 헬퍼 `gameThumb(id, theme)`가 경로를 만든다.
   - 팝: 배경 정확히 `#E6E0FF`, 검정 `#111111` 외곽선 + 오른쪽 아래 단단한 그림자, 밝은 스티커/장난감 느낌, 그라데이션 없음.
   - 아케이드: 배경 정확히 `#07071A`, **실제 32×32 픽셀 원본을 nearest-neighbor로 512까지 확대**(블록 16px, 보간색 없음).
     코인 노랑 `#FFE14D`·미로 파랑 `#2D5BFF`·시안·분홍. 화면에서는 `image-rendering: pixelated`.

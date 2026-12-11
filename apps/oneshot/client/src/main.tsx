@@ -3,14 +3,9 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 // Self-hosted fonts (OFL): no font CDN. The Korean faces ship as ~100 small
 // unicode-range slices each, so a phone downloads only the slices a screen
-// uses (and only the active theme's families).
+// uses. Do Hyeon (display) is shared by both themes; the body and numeral
+// faces are per theme and load with the theme (theme/fonts.ts).
 import "@fontsource/do-hyeon/400.css";
-import "@fontsource/gothic-a1/400.css";
-import "@fontsource/gothic-a1/700.css";
-import "@fontsource/ibm-plex-sans-kr/400.css";
-import "@fontsource/ibm-plex-sans-kr/700.css";
-import "@fontsource/archivo-black/latin-400.css";
-import "@fontsource/press-start-2p/latin-400.css";
 // tokens, then the base layer (reset + derived values), the kit, the hub screens
 import "./design/tokens.generated.css";
 import "./design/base.css";

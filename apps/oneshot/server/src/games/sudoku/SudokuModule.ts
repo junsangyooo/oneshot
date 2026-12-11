@@ -1,5 +1,6 @@
 import type {
   ErrorCode,
+  ErrorDetail,
   GameAction,
   GameResult,
   PublicPlayerState,
@@ -34,10 +35,19 @@ const ok = (events?: GameEvent[]): ActionResult => (events ? { ok: true, events 
 // Pencil notes are private: only the sender's private state changes, so the
 // room answers the sender alone instead of re-broadcasting the whole board.
 const okPrivate = (): ActionResult => ({ ok: true, privateOnly: true });
-const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, code, message });
+const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
+  ok: false,
+  code,
+  message,
+  ...(detail ? { detail } : {}),
+});
 
 const clampInt = (value: unknown, min: number, max: number, fallback: number): number =>
   typeof value === "number" && Number.isInteger(value) ? Math.min(max, Math.max(min, value)) : fallback;
+
+// Out of range is not "close enough": -1 must not become 0 (= unlimited).
+const intInRange = (value: unknown, min: number, max: number, fallback: number): number =>
+  typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
 
 type Tally = { placed: number; mistakes: number; hints: number };
 
@@ -98,7 +108,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     this.difficulty = SUDOKU_DIFFICULTIES.includes(raw.difficulty as SudokuDifficulty)
       ? (raw.difficulty as SudokuDifficulty)
       : defaultSudokuOptions.difficulty;
-    this.mistakeLimit = clampInt(raw.mistakeLimit, 0, SUDOKU_MISTAKE_LIMIT_MAX, defaultSudokuOptions.mistakeLimit);
+    this.mistakeLimit = intInRange(raw.mistakeLimit, 0, SUDOKU_MISTAKE_LIMIT_MAX, defaultSudokuOptions.mistakeLimit);
     this.hintsTotal = clampInt(raw.hints, 0, SUDOKU_HINTS_MAX, defaultSudokuOptions.hints);
     this.hintsLeft = this.hintsTotal;
     this.showTimer = typeof raw.showTimer === "boolean" ? raw.showTimer : defaultSudokuOptions.showTimer;
@@ -130,8 +140,9 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
 
   handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult {
     const { playerId, action } = input;
-    if (!this.tallies.has(playerId)) return fail("INVALID_ACTION", "참가자가 아닙니다.");
-    if (this.phase !== "play") return fail("INVALID_ACTION", "이미 끝난 게임입니다.");
+    if (!this.tallies.has(playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    // A late input that crossed the end of the game: stale, not an error.
+    if (this.phase !== "play") return fail("STALE_ACTION", "이미 끝난 게임");
     switch (action.type) {
       case SUDOKU_ACTIONS.place:
         return this.place(playerId, action.payload);
@@ -142,13 +153,13 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       case SUDOKU_ACTIONS.hint:
         return this.hint(playerId, action.payload);
       default:
-        return fail("INVALID_ACTION", "지원하지 않는 행동입니다.");
+        return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 
   // ---- place a digit: right = permanent + credited, wrong = shared mistake ----
   private place(playerId: string, payload: unknown): ActionResult {
-    if (!isSudokuPlacePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자가 올바르지 않습니다.");
+    if (!isSudokuPlacePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자 오류");
     const { row, col, value } = payload;
     const index = sudokuIndex(row, col);
 
@@ -184,9 +195,9 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
 
   // ---- private pencil notes ----
   private note(playerId: string, payload: unknown): ActionResult {
-    if (!isSudokuNotePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자가 올바르지 않습니다.");
+    if (!isSudokuNotePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자 오류");
     const index = sudokuIndex(payload.row, payload.col);
-    if (this.cells[index] !== 0) return fail("INVALID_ACTION", "이미 채워진 칸에는 메모할 수 없습니다.");
+    if (this.cells[index] !== 0) return fail("INVALID_ACTION", "채워진 칸은 메모 불가", { key: "sudoku.noteFilled" });
     const mine = this.notesOf(playerId);
     const bit = 1 << (payload.value - 1);
     const current = mine[index] ?? 0;
@@ -196,24 +207,24 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
   }
 
   private clearNotes(playerId: string, payload: unknown): ActionResult {
-    if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸이 올바르지 않습니다.");
+    if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸 오류");
     this.notesOf(playerId)[sudokuIndex(payload.row, payload.col)] = 0;
     return okPrivate();
   }
 
   // ---- shared hint: reveal one correct cell (the asked one, else a random empty one) ----
   private hint(playerId: string, payload: unknown): ActionResult {
-    if (this.hintsLeft <= 0) return fail("INVALID_ACTION", "남은 힌트가 없습니다.");
+    if (this.hintsLeft <= 0) return fail("INVALID_ACTION", "남은 힌트 없음", { key: "sudoku.noHints" });
     let index: number;
     if (payload === undefined || payload === null) {
       const empty: number[] = [];
       for (let i = 0; i < 81; i += 1) if (this.cells[i] === 0) empty.push(i);
-      if (empty.length === 0) return fail("INVALID_ACTION", "빈 칸이 없습니다.");
+      if (empty.length === 0) return fail("INVALID_ACTION", "빈 칸 없음");
       index = this.randomizer.pick(empty);
     } else {
-      if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸이 올바르지 않습니다.");
+      if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸 오류");
       index = sudokuIndex(payload.row, payload.col);
-      if (this.cells[index] !== 0) return fail("INVALID_ACTION", "이미 채워진 칸입니다.");
+      if (this.cells[index] !== 0) return fail("INVALID_ACTION", "이미 채워진 칸", { key: "sudoku.filled" });
     }
     this.hintsLeft -= 1;
     this.tally(playerId).hints += 1;

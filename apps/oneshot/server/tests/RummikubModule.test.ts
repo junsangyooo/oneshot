@@ -444,7 +444,12 @@ describe("Rummikub — kick / disconnect robustness", () => {
     const { module } = start(3);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
     module.onPlayerLeave("player-1"); // current player disconnects
-    const r = act(module, "player-1", RUMMIKUB_ACTIONS.skipTurn, undefined, true);
+    const r = module.handleAction({
+      playerId: "player-1",
+      action: { type: RUMMIKUB_ACTIONS.skipTurn, clientActionId: "t" },
+      isHost: true,
+      skipAllowed: true, // the room's grace has passed
+    });
     expect(r.ok).toBe(true);
     expect(pubOf(module).currentTurnPlayerId).toBe("player-2");
   });
@@ -530,5 +535,47 @@ describe("Rummikub — meld validator sanity through the module", () => {
     expect(isValidMeld([n("red", 7), n("blue", 7), n("black", 7)])).toBe(true);
     expect(isValidMeld([n("red", 7), n("red", 8), n("red", 9)])).toBe(true);
     expect(isValidMeld([n("red", 7), n("blue", 8), n("red", 9)])).toBe(false);
+  });
+});
+
+describe("Rummikub — QA regressions", () => {
+  it("QA#13: the game-level skip is refused until the room's skip grace has passed", () => {
+    const { module } = start(3);
+    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
+    module.onPlayerLeave("player-1"); // current player drops
+    const skip = (skipAllowed?: boolean) =>
+      module.handleAction({
+        playerId: "player-2",
+        action: { type: RUMMIKUB_ACTIONS.skipTurn, clientActionId: "t" },
+        isHost: true,
+        ...(skipAllowed === undefined ? {} : { skipAllowed }),
+      });
+    expect(skip()).toMatchObject({ ok: false });
+    expect(skip(false)).toMatchObject({ ok: false });
+    expect(pubOf(module).currentTurnPlayerId).toBe("player-1");
+    expect(skip(true)).toMatchObject({ ok: true });
+    expect(pubOf(module).currentTurnPlayerId).toBe("player-2");
+  });
+
+  it("QA#6: a stalemate with equal hands gives the tied players the same rank", () => {
+    const { module } = start(3);
+    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
+    const core = (module as unknown as { core: RummikubCore }).core;
+    core.forTest_setPool([]);
+    core.forTest_setHand("player-1", [n("red", 5)]);
+    core.forTest_setHand("player-2", [n("blue", 5)]);
+    core.forTest_setHand("player-3", [n("black", 9)]);
+    core.forTest_setTurn("player-1");
+    // pool empty: three draws in a row are three passes → stalemate
+    for (const id of ["player-1", "player-2", "player-3"]) {
+      expect(act(module, id, RUMMIKUB_ACTIONS.draw).ok).toBe(true);
+    }
+    const result = module.isOver()!;
+    expect(result).not.toBeNull();
+    const rank = (id: string): number => result.ranking.find((entry) => entry.playerId === id)!.rank;
+    expect([...result.winnerPlayerIds].sort()).toEqual(["player-1", "player-2"]);
+    expect(rank("player-1")).toBe(1);
+    expect(rank("player-2")).toBe(1);
+    expect(rank("player-3")).toBe(3);
   });
 });

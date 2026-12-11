@@ -3,6 +3,10 @@
 // stops a socket from flooding the room.
 export const MESSAGE_RATE_PER_SECOND = 20;
 export const MESSAGE_BURST = 40;
+// The snapshot request. A client sends ONE per connection; a few spare for a
+// retry. Each reply serializes the whole room, hence the tight budget.
+export const HELLO_RATE_PER_SECOND = 1;
+export const HELLO_BURST = 3;
 const WARN_INTERVAL_MS = 1000;
 
 export type RateVerdict = "allow" | "drop" | "drop_and_warn";

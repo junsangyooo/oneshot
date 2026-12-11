@@ -233,9 +233,11 @@ describe("UpstageModule — full games complete", () => {
         expect(result).not.toBeNull();
         expect(result!.ranking).toHaveLength(count);
         expect(result!.winnerPlayerIds.length).toBeGreaterThanOrEqual(1);
-        // ranks are 1..count
-        const ranks = result!.ranking.map((r) => r.rank).sort((a, b) => a - b);
-        expect(ranks).toEqual(Array.from({ length: count }, (_, i) => i + 1));
+        // competition ranking: 1 + how many scored strictly better (ties share)
+        for (const entry of result!.ranking) {
+          const better = result!.ranking.filter((other) => other.scoreDelta! < entry.scoreDelta!).length;
+          expect(entry.rank).toBe(better + 1);
+        }
         // winner has the lowest cumulative score
         const scores = result!.ranking.map((r) => r.scoreDelta!);
         expect(Math.min(...scores)).toBe(result!.ranking[0]!.scoreDelta);
@@ -515,5 +517,26 @@ describe("UpstageModule — removing the current-turn player hands the turn to t
     expect(after.phase).toBe("play");
     expect(after.order).not.toContain(victim);
     expect(after.currentTurnPlayerId).toBe(after.order[0]);
+  });
+});
+
+describe("UpstageModule — QA#6 tied totals share a rank", () => {
+  it("equal cumulative scores get the same rank; every winner is rank 1", () => {
+    let ties = 0;
+    for (let seed = 0; seed < 40; seed += 1) {
+      const { module, players } = startGame(3, `tie-${seed}`);
+      const result = driveToEnd(module, players, false, 2)!;
+      expect(result).not.toBeNull();
+      for (const entry of result.ranking) {
+        const better = result.ranking.filter((other) => other.scoreDelta! < entry.scoreDelta!).length;
+        expect(entry.rank, `seed ${seed}`).toBe(1 + better);
+      }
+      for (const winner of result.winnerPlayerIds) {
+        expect(result.ranking.find((entry) => entry.playerId === winner)!.rank).toBe(1);
+      }
+      if (new Set(result.ranking.map((entry) => entry.scoreDelta)).size < result.ranking.length) ties += 1;
+    }
+    // the scenario must actually occur, or this test proves nothing
+    expect(ties).toBeGreaterThan(0);
   });
 });

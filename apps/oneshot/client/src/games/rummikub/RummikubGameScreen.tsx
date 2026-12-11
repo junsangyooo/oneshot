@@ -738,12 +738,8 @@ export const RummikubGameScreen = ({ roomState, privateState, currentPlayerId }:
   const status: FrameStatus = {
     title: statusTitle,
     timerUntil: pub.phase === "play" ? pub.turnDeadline : null,
-    end:
-      isHost && currentDisconnected && pub.phase === "play" ? (
-        <Button size="sm" className="rk-skip" onClick={() => sendAction(RUMMIKUB_ACTIONS.skipTurn)}>
-          {t("frame.seatMenu.skip")}
-        </Button>
-      ) : undefined,
+    // Skipping a dropped seat is the frame's (room:skipTurn): it appears once
+    // the room's grace has passed, the same as in every other game.
   };
 
   // what pressing the primary button costs — always under it (irreversible)

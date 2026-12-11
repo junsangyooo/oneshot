@@ -105,7 +105,10 @@ export type PartyRoomState = {
   selectedGameId: GameId;
   players: Record<PlayerId, PublicPlayerState>;
   activeGame: ActiveGameState | null;
-  catalog: GameCatalogItem[];
+  /** The constant game catalog. Only sent to clients that did not announce
+   * ROOM_PROTOCOL_VERSION >= 2 in their join options — newer clients read
+   * `gameCatalog` from the shared bundle instead of every room:state. */
+  catalog?: GameCatalogItem[];
   createdAt: number;
   updatedAt: number;
   // --- added ---

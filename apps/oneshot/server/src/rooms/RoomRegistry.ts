@@ -63,6 +63,11 @@ export class RoomRegistry {
     return this.active.get(roomCode.toUpperCase())?.summary(nickname) ?? null;
   }
 
+  /** Reserved by POST /api/rooms and not yet opened as a room. */
+  isReserved(roomCode: string): boolean {
+    return this.reserved.has(roomCode.toUpperCase());
+  }
+
   isAllocated(roomCode: string): boolean {
     const normalized = roomCode.toUpperCase();
     return this.active.has(normalized) || this.reserved.has(normalized);
