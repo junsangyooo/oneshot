@@ -420,8 +420,10 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 게임 카드·상세·고른 게임 칸은 **썸네일 PNG**(48px 이상)를, 작은 자리는 **인라인 글리프 SVG**를 쓴다. 둘 다 두 테마 모두 만든다.
 **썸네일이 있는 게임은 `design/games.ts`의 `GAME_THUMB_IDS`에 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
 글리프도 없으면 `GAME_META.glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
-지금 비어 있는 자리: **스도쿠·체스·오목** (`public/themes/{pop,arcade}/games/{sudoku,chess,gomoku}.png`). 두 테마 PNG를 넣고 id를
-`node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 `GAME_THUMB_IDS`에 추가하면 끝이다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
+지금은 11개 게임 모두 두 테마 썸네일이 있다. 새 게임은 두 테마 PNG를 넣고
+`node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 `GAME_THUMB_IDS`에 추가하면 끝이다.
+아케이드 썸네일은 이미지 생성보다 **픽셀을 직접 찍는 편이 낫다**(사용자 결정, 스도쿠·체스·오목이 선례 — 32×32 문자 지도를 nearest-neighbor로 512까지 확대).
+팝은 이미지 생성 결과를 받아 배경을 정확히 `#E6E0FF`로 맞추고, 생성기 워터마크를 지우고, 피사체 최대 변 408px로 가운데 맞춘다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
 
 - **썸네일 경로**: `client/public/themes/pop/games/<id>.webp` · `client/public/themes/arcade/games/<id>.webp` (원본 512×512 PNG를 같은 자리에 두고 `client/scripts/optimize-images.mjs`로 변환 — 팝은 256px 손실, 아케이드는 무손실. 아바타도 같은 스크립트, 팝 192px)
 - **썸네일 규격(원본)**: **512×512 불투명 PNG, 풀블리드 정사각**, 중앙 단순·고대비 실루엣. 헬퍼 `gameThumb(id, theme)`가 경로를 만든다.

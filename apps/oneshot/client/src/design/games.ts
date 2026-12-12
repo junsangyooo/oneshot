@@ -51,10 +51,10 @@ export const gameThumb = (id: GameId, theme: ThemeId): string => `/themes/${them
 /* Games whose thumbnails exist in BOTH themes
    (public/themes/{pop,arcade}/games/<id>.webp). Only these request an image, so
    a game without art never produces a 404.
-   To add art for sudoku / chess / gomoku: drop the two 512×512 PNGs at
+   To add art for a new game: drop the two 512×512 PNGs at
    public/themes/pop/games/<id>.png and public/themes/arcade/games/<id>.png,
-   run `node scripts/optimize-images.mjs` (PNG → WebP), then add the id here. `design.test.ts` fails if this list and the files on
-   disk disagree in either direction. */
+   run `node scripts/optimize-images.mjs` (PNG → WebP), then add the id here.
+   `design.test.ts` fails if this list and the files on disk disagree. */
 export const GAME_THUMB_IDS: ReadonlySet<GameId> = new Set<GameId>([
   "kinggame",
   "upstage",
@@ -64,4 +64,7 @@ export const GAME_THUMB_IDS: ReadonlySet<GameId> = new Set<GameId>([
   "dice",
   "roulette",
   "rummikub",
+  "sudoku",
+  "chess",
+  "gomoku",
 ]);
