@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { AVATARS, avatarSrc, EMPTY_SEAT_ID, resolveAvatar } from "./avatars";
 import { GAME_THUMB_IDS } from "./games";
 import { DEFAULT_THEME, isThemeId, normalizeThemeId, THEMES } from "../theme";
-import { fmt, gameRules, lookup, topicParticle } from "../i18n";
+import { fmt, gameRules, gameRulesLink, lookup, topicParticle } from "../i18n";
 import { fitReason, gameHowto, listedGames, playersLabel } from "../room/gameInfo";
 
 /* styles of the game frame and of every game already moved onto it */
@@ -122,7 +122,7 @@ describe("hub copy helpers", () => {
     expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 8)).toBeNull();
   });
   it("ships three how-to lines (ko and en) and full rules for every game with art", () => {
-    for (const id of ["kinggame", "upstage", "liar", "fool-liar", "allout", "dice", "roulette", "rummikub"] as const) {
+    for (const id of listedGames().map((game) => game.id)) {
       for (const lang of ["ko", "en"] as const) {
         const howto = gameHowto(lang, id);
         expect(howto.lines, `${id} ${lang}`).toHaveLength(3);
@@ -131,6 +131,15 @@ describe("hub copy helpers", () => {
         expect(lookup(lang, `gametime.${id}`)).toBeTruthy();
         // cards carry no one-line style tag any more
         expect(lookup(lang, `gamestyle.${id}`)).toBeUndefined();
+      }
+    }
+  });
+  it("chess and renju gomoku point to an outside rules page; the others do not", () => {
+    for (const lang of ["ko", "en"] as const) {
+      for (const id of listedGames().map((game) => game.id)) {
+        const link = gameRulesLink(lang, id);
+        if (id === "chess" || id === "gomoku") expect(link?.href, `${id} ${lang}`).toMatch(/^https:\/\//);
+        else expect(link, `${id} ${lang}`).toBeNull();
       }
     }
   });

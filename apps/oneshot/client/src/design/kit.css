@@ -57,6 +57,13 @@
   font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); line-height: 1; white-space: nowrap;
 }
 .ui-chip .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+
+.ui-extlink {
+  display: inline-flex; align-items: center; gap: var(--space-tight); min-height: var(--size-touch);
+  color: var(--text-primary); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size);
+  text-decoration: underline; text-underline-offset: 0.2em;
+}
+.ui-extlink .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); flex: none; }
 .ui-chip--adult { background: var(--status-error); color: var(--text-on-danger); }
 .ui-chip--turn { background: var(--turn-default); color: var(--turn-on); }
 .ui-chip--warning { background: var(--status-warning-subtle); border-color: var(--status-warning); color: var(--status-warning); }

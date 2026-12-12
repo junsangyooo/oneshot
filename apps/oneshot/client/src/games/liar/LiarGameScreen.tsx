@@ -1,9 +1,19 @@
 import { isActingHost } from "../../room/members";
 import { useEffect, useState } from "react";
-import type { LiarCategoryId, LiarConfigurePayload, LiarPrivateState, LiarPublicState } from "@oneshot/shared";
-import { FOOL_LIAR_ACTIONS, LIAR_ACTIONS, LIAR_CATEGORIES, LIAR_CATEGORY_IDS } from "@oneshot/shared";
+import type {
+  LiarCategoryId,
+  LiarConfigurePayload,
+  LiarPrivateState,
+  LiarPublicState,
+} from "@oneshot/shared";
+import {
+  FOOL_LIAR_ACTIONS,
+  LIAR_ACTIONS,
+  LIAR_CATEGORIES,
+  LIAR_CATEGORY_IDS,
+} from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { fmt, useLangStore, useT } from "../../i18n";
+import { fmt, gameRules, useLangStore, useT } from "../../i18n";
 import { Button, Chip, ConfirmDialog, Stepper } from "../../ui/kit";
 import {
   ActionDock,
@@ -43,7 +53,8 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const [endOpen, setEndOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const gameId = roomState.activeGame?.gameId === "fool-liar" ? ("fool-liar" as const) : ("liar" as const);
+  const gameId =
+    roomState.activeGame?.gameId === "fool-liar" ? ("fool-liar" as const) : ("liar" as const);
   const fool = gameId === "fool-liar";
   const actions = fool ? FOOL_LIAR_ACTIONS : LIAR_ACTIONS;
   const pub = roomState.activeGame?.publicState as LiarPublicState | undefined;
@@ -61,14 +72,22 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
 
   const rules: FrameRules | undefined = fool
-    ? { paragraphs: [1, 2, 3, 4].map((n) => t(`foolliar.rules.p${n}`)) }
+    ? { paragraphs: gameRules(lang, "fool-liar") }
     : undefined;
   const frame = { gameId, roomState, currentPlayerId, className: "scr--liar", rules };
 
   if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
 
   const menu: FrameMenuItem[] = isHost
-    ? [{ id: "endGame", label: t("secret.end"), icon: "flag", danger: true, onSelect: () => setEndOpen(true) }]
+    ? [
+        {
+          id: "endGame",
+          label: t("secret.end"),
+          icon: "flag",
+          danger: true,
+          onSelect: () => setEndOpen(true),
+        },
+      ]
     : [];
   const endConfirm = (
     <ConfirmDialog
@@ -89,7 +108,9 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     const start = () => {
       if (pick == null) return;
       const categoryId =
-        pick === "any" ? LIAR_CATEGORY_IDS[Math.floor(Math.random() * LIAR_CATEGORY_IDS.length)]! : pick;
+        pick === "any"
+          ? LIAR_CATEGORY_IDS[Math.floor(Math.random() * LIAR_CATEGORY_IDS.length)]!
+          : pick;
       const payload: LiarConfigurePayload = { categoryId, liarCount: count };
       setBusy(true);
       sendAction(actions.configure, payload);
@@ -115,7 +136,14 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           dock={
             isHost ? (
               <ActionDock>
-                <Button kind="primary" size="lg" className="li-start" disabled={pick == null} loading={busy} onClick={start}>
+                <Button
+                  kind="primary"
+                  size="lg"
+                  className="li-start"
+                  disabled={pick == null}
+                  loading={busy}
+                  onClick={start}
+                >
                   {t("frame.setup.start")}
                 </Button>
               </ActionDock>
@@ -125,7 +153,9 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           <SetupStage
             gameId={gameId}
             isHost={isHost}
-            summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.playerCount }) }]}
+            summary={[
+              { icon: "users", label: fmt(t("frame.setup.players"), { n: pub.playerCount }) },
+            ]}
           >
             {fool ? (
               <div className="li-note">
@@ -198,7 +228,11 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         players={{ seats }}
         menu={menu}
         privateZone={
-          word != null ? <SecretCard value={word} resetKey={`${categoryId}`} /> : <NoCard>{t("liar.watch")}</NoCard>
+          word != null ? (
+            <SecretCard value={word} resetKey={`${categoryId}`} />
+          ) : (
+            <NoCard>{t("liar.watch")}</NoCard>
+          )
         }
         dock={null}
       >

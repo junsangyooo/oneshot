@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { GameCatalogItem } from "@oneshot/shared";
-import { gameRules, lookup, useLangStore, useT } from "../i18n";
-import { Chip, GameThumb, Icon, Sheet } from "../ui/kit";
+import { gameRules, gameRulesLink, lookup, useLangStore, useT } from "../i18n";
+import { Chip, ExternalLink, GameThumb, Icon, Sheet } from "../ui/kit";
 import { fitReason, gameHowto, isAdultGame, playersLabel, titleOf } from "./gameInfo";
 
 /* SCR-GAME-DETAIL: name, players and time, three "how to play"
@@ -28,11 +28,19 @@ export const GameDetailSheet = ({
   if (!game) return null;
   const howto = gameHowto(lang, game.id);
   const rules = gameRules(lang, game.id);
+  const rulesLink = gameRulesLink(lang, game.id);
   const unfit = playerCount === undefined ? null : fitReason(lang, game, playerCount);
   const time = lookup(lang, `gametime.${game.id}`);
 
   return (
-    <Sheet open onClose={onClose} title={titleOf(lang, game)} variant="side" className="detail-sheet" foot={foot}>
+    <Sheet
+      open
+      onClose={onClose}
+      title={titleOf(lang, game)}
+      variant="side"
+      className="detail-sheet"
+      foot={foot}
+    >
       {/* two plain facts beside the art: who can play, how long it takes */}
       <div className="detail-head">
         <GameThumb id={game.id} className="detail-head__thumb" />
@@ -96,6 +104,9 @@ export const GameDetailSheet = ({
               {rules.map((line, i) => (
                 <p key={i}>{line}</p>
               ))}
+              {rulesLink ? (
+                <ExternalLink href={rulesLink.href}>{rulesLink.label}</ExternalLink>
+              ) : null}
             </div>
           ) : null}
         </div>

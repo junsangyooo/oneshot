@@ -39,11 +39,14 @@ const KEY_LINE: Partial<Record<GameId, number>> = {
   kinggame: 2,
   upstage: 2,
   liar: 3,
-  "fool-liar": 3,
+  "fool-liar": 2,
   allout: 3,
   dice: 3,
-  roulette: 2,
+  roulette: 3,
   rummikub: 2,
+  sudoku: 3,
+  chess: 3,
+  gomoku: 3,
 };
 export const gameHowto = (lang: Lang, id: GameId): { lines: string[]; keyLine: number } => ({
   lines: [1, 2, 3].map((n) => lookup(lang, `howto.${id}.${n}`)).filter((l): l is string => !!l),
@@ -53,11 +56,17 @@ export const gameHowto = (lang: Lang, id: GameId): { lines: string[]; keyLine: n
 /** why a game cannot start with `count` players (null when it fits) */
 export const fitReason = (lang: Lang, game: Range, count: number): string | null => {
   if (count < game.minPlayers) {
-    return fmt(lookup(lang, "picker.reason.min") ?? "", { min: game.minPlayers, need: game.minPlayers - count });
+    return fmt(lookup(lang, "picker.reason.min") ?? "", {
+      min: game.minPlayers,
+      need: game.minPlayers - count,
+    });
   }
   // two play and the rest watch: never "too many"
   if (game.maxPlayers !== null && count > game.maxPlayers && !game.extraWatch) {
-    return fmt(lookup(lang, "picker.reason.max") ?? "", { max: game.maxPlayers, over: count - game.maxPlayers });
+    return fmt(lookup(lang, "picker.reason.max") ?? "", {
+      max: game.maxPlayers,
+      over: count - game.maxPlayers,
+    });
   }
   return null;
 };
@@ -76,4 +85,5 @@ export const listedGames = (catalog: GameCatalogItem[] = gameCatalog): GameCatal
     .map((entry) => entry.game);
 };
 
-export const titleOf = (lang: Lang, game: GameCatalogItem): string => gameTitle(lang, game.id, game.title);
+export const titleOf = (lang: Lang, game: GameCatalogItem): string =>
+  gameTitle(lang, game.id, game.title);

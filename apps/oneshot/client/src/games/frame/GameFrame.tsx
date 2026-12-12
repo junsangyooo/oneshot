@@ -3,21 +3,28 @@ import type { ReactNode } from "react";
 import type { GameId, PartyRoomState } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { ADULT_GAMES } from "../../design/games";
-import { fmt, gameRules, gameTitle, lookup, useLangStore, useT } from "../../i18n";
+import { fmt, gameRules, gameRulesLink, gameTitle, lookup, useLangStore, useT } from "../../i18n";
 import { gameHowto } from "../../room/gameInfo";
 import { isWatching, memberOf } from "../../room/members";
 import { leaveBodyFor } from "../../room/RoomMenu";
 import { useBackGuard } from "../../ui/useBackGuard";
-import { Banner, Button, Chip, Icon, IconButton, Sheet } from "../../ui/kit";
+import { Banner, Button, Chip, ExternalLink, Icon, IconButton, Sheet } from "../../ui/kit";
 import type { IconName } from "../../ui/kit";
 import { SettingsModal } from "../../ui/SettingsSheet";
 import { useCountdown } from "../../ui/useCountdown";
-import { isRailVariant, normalizeSeats, playerVariantFor, seatsFromRoom, useSizeBand } from "./layout";
+import {
+  isRailVariant,
+  normalizeSeats,
+  playerVariantFor,
+  seatsFromRoom,
+  useSizeBand,
+} from "./layout";
 import type { FrameSeat, PlayerVariant, SizeBand } from "./layout";
 import { PlayerDisplay, Seat } from "./PlayerDisplay";
 import type { SeatPress } from "./PlayerDisplay";
 
-const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
+const cx = (...parts: Array<string | false | null | undefined>): string =>
+  parts.filter(Boolean).join(" ");
 
 /* =========================================================
    GameFrame — the one screen shell every game renders into.
@@ -189,7 +196,10 @@ const Timer = ({ until }: { until: number }) => {
 };
 
 const StatusLine = ({ status, inline = false }: { status: FrameStatus; inline?: boolean }) => (
-  <div className={cx("gf-status", inline && "gf-status--inline", status.detail && "has-detail")} aria-live="polite">
+  <div
+    className={cx("gf-status", inline && "gf-status--inline", status.detail && "has-detail")}
+    aria-live="polite"
+  >
     <div className="gf-status__text">
       <p className="gf-status__title">{status.title}</p>
       {status.detail ? <p className="gf-status__detail">{status.detail}</p> : null}
@@ -215,12 +225,17 @@ export const StageSeat = (props: Parameters<typeof Seat>[0]) => {
   const { openSeatMenu } = useFrame();
   const { seat, onPress } = props;
   return (
-    <Seat {...props} onPress={onPress ?? (openSeatMenu && !seat.me ? () => openSeatMenu(seat.id) : undefined)} />
+    <Seat
+      {...props}
+      onPress={onPress ?? (openSeatMenu && !seat.me ? () => openSeatMenu(seat.id) : undefined)}
+    />
   );
 };
 
 /** The dock: a fixed place for the primary action. Wrap buttons in it. */
-export const ActionDock = ({ children }: { children: ReactNode }) => <div className="gf-dock">{children}</div>;
+export const ActionDock = ({ children }: { children: ReactNode }) => (
+  <div className="gf-dock">{children}</div>
+);
 
 const VoteBand = ({ vote }: { vote: FrameEndVote }) => {
   const t = useT();
@@ -231,7 +246,12 @@ const VoteBand = ({ vote }: { vote: FrameEndVote }) => {
       </span>
       {vote.onVote && !vote.voted ? (
         <>
-          <Button kind="primary" size="sm" className="gf-vote__yes" onClick={() => vote.onVote?.(true)}>
+          <Button
+            kind="primary"
+            size="sm"
+            className="gf-vote__yes"
+            onClick={() => vote.onVote?.(true)}
+          >
             {t("frame.vote.agree")}
           </Button>
           <Button size="sm" className="gf-vote__no" onClick={() => vote.onVote?.(false)}>
@@ -270,6 +290,7 @@ const RulesSheet = ({
   const summary = rules?.summary ?? gameHowto(lang, gameId).lines;
   const hint = rules?.hint === undefined ? lookup(lang, `gamehint.${gameId}`) : rules.hint;
   const paragraphs = rules?.paragraphs ?? gameRules(lang, gameId);
+  const link = gameRulesLink(lang, gameId);
   return (
     <Sheet
       open={open}
@@ -295,7 +316,10 @@ const RulesSheet = ({
         </Chip>
       ) : null}
       <div className="gf-rules__body">
-        {paragraphs.map((p, i) => (typeof p === "string" ? <p key={i}>{p}</p> : <div key={i}>{p}</div>))}
+        {paragraphs.map((p, i) =>
+          typeof p === "string" ? <p key={i}>{p}</p> : <div key={i}>{p}</div>,
+        )}
+        {link ? <ExternalLink href={link.href}>{link.label}</ExternalLink> : null}
       </div>
     </Sheet>
   );
@@ -313,7 +337,8 @@ const useElapsed = (since: number | null): number => {
   return since == null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
 };
 
-const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+const clock = (seconds: number): string =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 const dockLock = (locked: boolean) => (locked ? { inert: true, "aria-disabled": true } : {});
 
@@ -378,7 +403,8 @@ export const GameFrame = ({
   // a watcher is dealt in from the next game — unless they sit out of a game
   // that cannot seat everyone (then somebody keeps watching)
   const joinsNext = !me?.sittingOut;
-  const inSetup = (roomState.activeGame?.publicState as { phase?: unknown } | undefined)?.phase === "setup";
+  const inSetup =
+    (roomState.activeGame?.publicState as { phase?: unknown } | undefined)?.phase === "setup";
 
   /* who the game is waiting on, and what the host may do about it */
   const wait = hostWait ? (roomState.turnWait ?? null) : null;
@@ -407,7 +433,8 @@ export const GameFrame = ({
 
   /* a step that picks a seat: big displays pick in place, crowded ones
      (7+ on a phone, any landscape phone) pick from the 44px grid sheet */
-  const selectInSheet = !!select && (band === "landscape" || (band === "phone" && seats.length >= 7));
+  const selectInSheet =
+    !!select && (band === "landscape" || (band === "phone" && seats.length >= 7));
   const selectKey = select ? select.candidates.join(",") : "";
   // (changes only together with selectKey, so it adds no extra runs)
   const singleCandidate = select?.candidates.length === 1;
@@ -418,9 +445,17 @@ export const GameFrame = ({
   }, [selectKey, selectInSheet, singleCandidate]);
 
   const press: SeatPress | undefined = select
-    ? { onPress: (seat) => select.onPick(seat.id), candidates: select.candidates, reasonFor: select.reasonFor, picking: true }
+    ? {
+        onPress: (seat) => select.onPick(seat.id),
+        candidates: select.candidates,
+        reasonFor: select.reasonFor,
+        picking: true,
+      }
     : isHost
-      ? { onPress: (seat) => setSeatMenuId(seat.id), candidates: seats.filter((s) => !s.me).map((s) => s.id) }
+      ? {
+          onPress: (seat) => setSeatMenuId(seat.id),
+          candidates: seats.filter((s) => !s.me).map((s) => s.id),
+        }
       : undefined;
 
   useEffect(() => {
@@ -498,7 +533,12 @@ export const GameFrame = ({
 
   const menuItems: FrameMenuItem[] = [
     { id: "rules", label: t("frame.rules.open"), icon: "help", onSelect: () => setRulesOpen(true) },
-    { id: "settings", label: t("settings.title"), icon: "gear", onSelect: () => setSettingsOpen(true) },
+    {
+      id: "settings",
+      label: t("settings.title"),
+      icon: "gear",
+      onSelect: () => setSettingsOpen(true),
+    },
     ...(menu ?? []),
     // setup step, nothing dealt yet: the host may still pick another game
     ...(isHost && inSetup
@@ -514,7 +554,12 @@ export const GameFrame = ({
           },
         ]
       : []),
-    { id: "leave", label: t("frame.menu.leave"), icon: "leave", onSelect: () => setLeaveOpen(true) },
+    {
+      id: "leave",
+      label: t("frame.menu.leave"),
+      icon: "leave",
+      onSelect: () => setLeaveOpen(true),
+    },
   ];
 
   const duo = variant === "duo";
@@ -533,7 +578,8 @@ export const GameFrame = ({
   );
 
   const seatMenuSeat = seatMenuId ? (seats.find((s) => s.id === seatMenuId) ?? null) : null;
-  const orderIds = players?.order && players.order.length > 0 ? players.order : seats.map((s) => s.id);
+  const orderIds =
+    players?.order && players.order.length > 0 ? players.order : seats.map((s) => s.id);
   const sheetSeats = orderIds
     .map((id) => seats.find((s) => s.id === id))
     .filter((s): s is FrameSeat => !!s)
@@ -560,290 +606,319 @@ export const GameFrame = ({
 
   return (
     <FrameContext.Provider value={context}>
-    <main
-      className={cx("scr gf", className)}
-      data-band={band}
-      data-players={variant}
-      data-count={seats.length}
-      data-game={gameId}
-      data-watching={watching ? "1" : undefined}
-    >
-      {linkLost ? (
-        <div className="gf-reconnect">
-          <Banner
-            icon="replay"
-            action={
-              <Button size="sm" onClick={goHome}>
-                {t("frame.reconnect.home")}
-              </Button>
-            }
-          >
-            {t("frame.reconnect.title")}
-          </Banner>
-        </div>
-      ) : (
-        <header className="ui-topbar gf-top">
-          <div className="ui-topbar__text gf-top__text">
-            <span className="ui-topbar__title gf-top__title">
-              {subtitle ? `${title} · ${subtitle}` : title}
-            </span>
-            <span className="ui-topbar__sub gf-top__sub">
-              {round ? <RoundLabel round={round} /> : null}
-              <span className="gf-top__code">#{roomState.roomCode}</span>
-              {isAdult ? <Chip kind="adult">19+</Chip> : null}
-            </span>
-          </div>
-          {statusInBar || (voteInBar && voteBand) || (band === "wide" && spectatorChip) ? (
-            <div className="gf-top__mid">
-              {statusInBar ? <StatusLine status={shownStatus} inline /> : null}
-              {voteInBar ? voteBand : null}
-              {band === "wide" ? spectatorChip : null}
-            </div>
-          ) : null}
-          <div className="ui-topbar__actions">
-            <IconButton icon="help" label={t("rules.help")} onClick={() => setRulesOpen(true)} />
-            <IconButton icon="gear" label={t("settings.title")} onClick={() => setSettingsOpen(true)} />
-            <IconButton
-              icon="dots"
-              label={t("frame.menu")}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-controls={menuOpen ? menuId : undefined}
-              onClick={() => setMenuOpen((open) => !open)}
-            />
-          </div>
-        </header>
-      )}
-
-      {menuOpen ? (
-        <>
-          <div className="gf-menu__scrim" onMouseDown={() => setMenuOpen(false)} />
-          <div className="gf-menu" id={menuId} role="menu" aria-label={t("frame.menu")}>
-            {menuItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitem"
-                className={cx("gf-menu__item", item.danger && "is-danger")}
-                data-item={item.id}
-                disabled={item.disabled}
-                onClick={() => {
-                  setMenuOpen(false);
-                  item.onSelect();
-                }}
-              >
-                {item.icon ? <Icon name={item.icon} /> : <span className="gf-menu__noicon" />}
-                <span className="gf-menu__text">
-                  <span className="gf-menu__label">{item.label}</span>
-                  {item.sub ? <span className="gf-menu__sub">{item.sub}</span> : null}
-                </span>
-              </button>
-            ))}
-          </div>
-        </>
-      ) : null}
-
-      <div className="gf-body">
-        {rail ? <aside className="gf-rail">{display$(seats, variant)}</aside> : null}
-        <div className="gf-main">
-          {!voteInBar && voteBand ? <div className="gf-band">{voteBand}</div> : null}
-          {band !== "wide" && spectatorChip ? <div className="gf-band">{spectatorChip}</div> : null}
-          {offer ? <div className="gf-band gf-offer">{offer}</div> : null}
-          {!rail && variant !== "none" ? display$(topSeats, duo ? "strip" : variant) : null}
-          {statusInBar ? null : <StatusLine status={shownStatus} />}
-          <section className={cx("gf-stage", stageBare && "gf-stage--bare")}>
-            {loading ? (
-              <div className="gf-skeleton" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </div>
-            ) : (
-              children
-            )}
-          </section>
-          {duo && meSeat ? display$([meSeat], "strip") : null}
-          {side && band !== "tablet" && band !== "wide" ? <div className="gf-sidepanel gf-sidepanel--strip">{side}</div> : null}
-          {shownPrivate || (dockNode && band !== "landscape") ? (
-            <div className="gf-bottom">
-              {shownPrivate ? (
-                <div className={cx("gf-private", linkLost && "is-locked")} {...dockLock(linkLost)}>
-                  {shownPrivate}
-                  {privateCover ? <div className="gf-private__cover">{privateCover}</div> : null}
-                </div>
-              ) : null}
-              {band !== "landscape" ? dockNode : null}
-            </div>
-          ) : null}
-        </div>
-        {side && (band === "tablet" || band === "wide") ? <aside className="gf-sidepanel">{side}</aside> : null}
-        {band === "landscape" && dockNode ? <aside className="gf-side">{dockNode}</aside> : null}
-      </div>
-
-      <RulesSheet open={rulesOpen} onClose={() => setRulesOpen(false)} gameId={gameId} rules={rules} />
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-
-      {/* "+n": everyone, in turn order. In a seat-picking step it is the 44px pick grid. */}
-      <Sheet
-        open={allOpen}
-        onClose={() => setAllOpen(false)}
-        title={fmt(t("frame.players.all"), { n: seats.length })}
-        className="gf-all"
-        foot={
-          <Button kind="primary" size="lg" block onClick={() => setAllOpen(false)}>
-            {t("action.close")}
-          </Button>
-        }
+      <main
+        className={cx("scr gf", className)}
+        data-band={band}
+        data-players={variant}
+        data-count={seats.length}
+        data-game={gameId}
+        data-watching={watching ? "1" : undefined}
       >
-        <div className="gf-all__grid">
-          {sheetSeats.map((seat, i) => {
-            const pickable = select ? select.candidates.includes(seat.id) : false;
-            const nextUp = turnIndex >= 0 && i === (turnIndex + 1) % sheetSeats.length && sheetSeats.length > 1;
-            const sub = [
-              players?.unordered ? null : fmt(t("frame.seat.nth"), { n: i + 1 }),
-              seat.state === "turn" ? t("frame.seat.turn") : nextUp ? t("frame.seat.next") : null,
-              seat.host ? t("role.host") : seat.tempHost ? t("role.temp") : null,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            return (
-              <Seat
-                key={seat.id}
-                seat={seat}
-                shape="row"
-                size="sm"
-                sub={sub}
-                onPress={
-                  select
-                    ? () => {
-                        setAllOpen(false);
-                        select.onPick(seat.id);
-                      }
-                    : isHost && !seat.me
+        {linkLost ? (
+          <div className="gf-reconnect">
+            <Banner
+              icon="replay"
+              action={
+                <Button size="sm" onClick={goHome}>
+                  {t("frame.reconnect.home")}
+                </Button>
+              }
+            >
+              {t("frame.reconnect.title")}
+            </Banner>
+          </div>
+        ) : (
+          <header className="ui-topbar gf-top">
+            <div className="ui-topbar__text gf-top__text">
+              <span className="ui-topbar__title gf-top__title">
+                {subtitle ? `${title} · ${subtitle}` : title}
+              </span>
+              <span className="ui-topbar__sub gf-top__sub">
+                {round ? <RoundLabel round={round} /> : null}
+                <span className="gf-top__code">#{roomState.roomCode}</span>
+                {isAdult ? <Chip kind="adult">19+</Chip> : null}
+              </span>
+            </div>
+            {statusInBar || (voteInBar && voteBand) || (band === "wide" && spectatorChip) ? (
+              <div className="gf-top__mid">
+                {statusInBar ? <StatusLine status={shownStatus} inline /> : null}
+                {voteInBar ? voteBand : null}
+                {band === "wide" ? spectatorChip : null}
+              </div>
+            ) : null}
+            <div className="ui-topbar__actions">
+              <IconButton icon="help" label={t("rules.help")} onClick={() => setRulesOpen(true)} />
+              <IconButton
+                icon="gear"
+                label={t("settings.title")}
+                onClick={() => setSettingsOpen(true)}
+              />
+              <IconButton
+                icon="dots"
+                label={t("frame.menu")}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-controls={menuOpen ? menuId : undefined}
+                onClick={() => setMenuOpen((open) => !open)}
+              />
+            </div>
+          </header>
+        )}
+
+        {menuOpen ? (
+          <>
+            <div className="gf-menu__scrim" onMouseDown={() => setMenuOpen(false)} />
+            <div className="gf-menu" id={menuId} role="menu" aria-label={t("frame.menu")}>
+              {menuItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  className={cx("gf-menu__item", item.danger && "is-danger")}
+                  data-item={item.id}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    item.onSelect();
+                  }}
+                >
+                  {item.icon ? <Icon name={item.icon} /> : <span className="gf-menu__noicon" />}
+                  <span className="gf-menu__text">
+                    <span className="gf-menu__label">{item.label}</span>
+                    {item.sub ? <span className="gf-menu__sub">{item.sub}</span> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+
+        <div className="gf-body">
+          {rail ? <aside className="gf-rail">{display$(seats, variant)}</aside> : null}
+          <div className="gf-main">
+            {!voteInBar && voteBand ? <div className="gf-band">{voteBand}</div> : null}
+            {band !== "wide" && spectatorChip ? (
+              <div className="gf-band">{spectatorChip}</div>
+            ) : null}
+            {offer ? <div className="gf-band gf-offer">{offer}</div> : null}
+            {!rail && variant !== "none" ? display$(topSeats, duo ? "strip" : variant) : null}
+            {statusInBar ? null : <StatusLine status={shownStatus} />}
+            <section className={cx("gf-stage", stageBare && "gf-stage--bare")}>
+              {loading ? (
+                <div className="gf-skeleton" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              ) : (
+                children
+              )}
+            </section>
+            {duo && meSeat ? display$([meSeat], "strip") : null}
+            {side && band !== "tablet" && band !== "wide" ? (
+              <div className="gf-sidepanel gf-sidepanel--strip">{side}</div>
+            ) : null}
+            {shownPrivate || (dockNode && band !== "landscape") ? (
+              <div className="gf-bottom">
+                {shownPrivate ? (
+                  <div
+                    className={cx("gf-private", linkLost && "is-locked")}
+                    {...dockLock(linkLost)}
+                  >
+                    {shownPrivate}
+                    {privateCover ? <div className="gf-private__cover">{privateCover}</div> : null}
+                  </div>
+                ) : null}
+                {band !== "landscape" ? dockNode : null}
+              </div>
+            ) : null}
+          </div>
+          {side && (band === "tablet" || band === "wide") ? (
+            <aside className="gf-sidepanel">{side}</aside>
+          ) : null}
+          {band === "landscape" && dockNode ? <aside className="gf-side">{dockNode}</aside> : null}
+        </div>
+
+        <RulesSheet
+          open={rulesOpen}
+          onClose={() => setRulesOpen(false)}
+          gameId={gameId}
+          rules={rules}
+        />
+        <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+        {/* "+n": everyone, in turn order. In a seat-picking step it is the 44px pick grid. */}
+        <Sheet
+          open={allOpen}
+          onClose={() => setAllOpen(false)}
+          title={fmt(t("frame.players.all"), { n: seats.length })}
+          className="gf-all"
+          foot={
+            <Button kind="primary" size="lg" block onClick={() => setAllOpen(false)}>
+              {t("action.close")}
+            </Button>
+          }
+        >
+          <div className="gf-all__grid">
+            {sheetSeats.map((seat, i) => {
+              const pickable = select ? select.candidates.includes(seat.id) : false;
+              const nextUp =
+                turnIndex >= 0 &&
+                i === (turnIndex + 1) % sheetSeats.length &&
+                sheetSeats.length > 1;
+              const sub = [
+                players?.unordered ? null : fmt(t("frame.seat.nth"), { n: i + 1 }),
+                seat.state === "turn" ? t("frame.seat.turn") : nextUp ? t("frame.seat.next") : null,
+                seat.host ? t("role.host") : seat.tempHost ? t("role.temp") : null,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <Seat
+                  key={seat.id}
+                  seat={seat}
+                  shape="row"
+                  size="sm"
+                  sub={sub}
+                  onPress={
+                    select
                       ? () => {
                           setAllOpen(false);
-                          setSeatMenuId(seat.id);
+                          select.onPick(seat.id);
                         }
-                      : undefined
-                }
-                disabled={select ? !pickable : false}
-                disabledReason={select && !pickable ? select.reasonFor?.(seat) : undefined}
-              />
-            );
-          })}
-        </div>
-      </Sheet>
+                      : isHost && !seat.me
+                        ? () => {
+                            setAllOpen(false);
+                            setSeatMenuId(seat.id);
+                          }
+                        : undefined
+                  }
+                  disabled={select ? !pickable : false}
+                  disabledReason={select && !pickable ? select.reasonFor?.(seat) : undefined}
+                />
+              );
+            })}
+          </div>
+        </Sheet>
 
-      {/* host seat menu */}
-      <Sheet
-        open={!!seatMenuSeat}
-        onClose={() => setSeatMenuId(null)}
-        title={
-          seatMenuSeat
-            ? seatMenuSeat.offline
-              ? waitFor && waitFor.actorId === seatMenuSeat.id && waitFor.disconnectedSince != null
-                ? `${seatMenuSeat.nickname} · ${fmt(t("frame.wait.off"), { time: clock(goneFor) })}`
-                : `${seatMenuSeat.nickname} · ${t("frame.seat.offline")}`
-              : seatMenuSeat.nickname
-            : ""
-        }
-        className="gf-seatmenu"
-        foot={
-          <Button size="lg" block onClick={() => setSeatMenuId(null)}>
-            {t("action.close")}
-          </Button>
-        }
-      >
-        {/* the seat the game is waiting on (no turn timer): nudge, then skip —
+        {/* host seat menu */}
+        <Sheet
+          open={!!seatMenuSeat}
+          onClose={() => setSeatMenuId(null)}
+          title={
+            seatMenuSeat
+              ? seatMenuSeat.offline
+                ? waitFor &&
+                  waitFor.actorId === seatMenuSeat.id &&
+                  waitFor.disconnectedSince != null
+                  ? `${seatMenuSeat.nickname} · ${fmt(t("frame.wait.off"), { time: clock(goneFor) })}`
+                  : `${seatMenuSeat.nickname} · ${t("frame.seat.offline")}`
+                : seatMenuSeat.nickname
+              : ""
+          }
+          className="gf-seatmenu"
+          foot={
+            <Button size="lg" block onClick={() => setSeatMenuId(null)}>
+              {t("action.close")}
+            </Button>
+          }
+        >
+          {/* the seat the game is waiting on (no turn timer): nudge, then skip —
             each shows its countdown until the server will accept it */}
-        {seatMenuSeat && waitFor && waitFor.actorId === seatMenuSeat.id ? (
-          <>
-            {waitFor.nudgeAllowedAt != null ? (
-              <Button
-                size="lg"
-                block
-                className="gf-seatmenu__nudge"
-                disabled={!canNudgeNow}
-                onClick={() => {
-                  send({ type: "room:nudge" });
-                  setSeatMenuId(null);
-                }}
-              >
-                {canNudgeNow ? t("hand.wait.nudge") : `${t("hand.wait.nudge")} · ${clock(nudgeIn)}`}
-              </Button>
-            ) : null}
-            {waitFor.skipAllowedAt != null ? (
-              <Button
-                size="lg"
-                block
-                className="gf-seatmenu__skip"
-                disabled={!canSkipNow}
-                onClick={() => {
-                  skipActor();
-                  setSeatMenuId(null);
-                }}
-              >
-                {canSkipNow ? t("frame.seatMenu.skip") : `${t("frame.seatMenu.skip")} · ${clock(skipIn)}`}
-              </Button>
-            ) : null}
-          </>
-        ) : seatMenuSeat && onSkipSeat && skippable?.includes(seatMenuSeat.id) ? (
+          {seatMenuSeat && waitFor && waitFor.actorId === seatMenuSeat.id ? (
+            <>
+              {waitFor.nudgeAllowedAt != null ? (
+                <Button
+                  size="lg"
+                  block
+                  className="gf-seatmenu__nudge"
+                  disabled={!canNudgeNow}
+                  onClick={() => {
+                    send({ type: "room:nudge" });
+                    setSeatMenuId(null);
+                  }}
+                >
+                  {canNudgeNow
+                    ? t("hand.wait.nudge")
+                    : `${t("hand.wait.nudge")} · ${clock(nudgeIn)}`}
+                </Button>
+              ) : null}
+              {waitFor.skipAllowedAt != null ? (
+                <Button
+                  size="lg"
+                  block
+                  className="gf-seatmenu__skip"
+                  disabled={!canSkipNow}
+                  onClick={() => {
+                    skipActor();
+                    setSeatMenuId(null);
+                  }}
+                >
+                  {canSkipNow
+                    ? t("frame.seatMenu.skip")
+                    : `${t("frame.seatMenu.skip")} · ${clock(skipIn)}`}
+                </Button>
+              ) : null}
+            </>
+          ) : seatMenuSeat && onSkipSeat && skippable?.includes(seatMenuSeat.id) ? (
+            <Button
+              size="lg"
+              block
+              className="gf-seatmenu__skip"
+              onClick={() => {
+                onSkipSeat(seatMenuSeat.id);
+                setSeatMenuId(null);
+              }}
+            >
+              {t("frame.seatMenu.skip")}
+            </Button>
+          ) : null}
           <Button
+            kind="danger"
             size="lg"
             block
-            className="gf-seatmenu__skip"
+            icon="leave"
+            className="gf-seatmenu__kick"
             onClick={() => {
-              onSkipSeat(seatMenuSeat.id);
+              if (seatMenuSeat) send({ type: "room:kickPlayer", playerId: seatMenuSeat.id });
               setSeatMenuId(null);
             }}
           >
-            {t("frame.seatMenu.skip")}
+            {t("kick.confirm")}
           </Button>
-        ) : null}
-        <Button
-          kind="danger"
-          size="lg"
-          block
-          icon="leave"
-          className="gf-seatmenu__kick"
-          onClick={() => {
-            if (seatMenuSeat) send({ type: "room:kickPlayer", playerId: seatMenuSeat.id });
-            setSeatMenuId(null);
-          }}
-        >
-          {t("kick.confirm")}
-        </Button>
-      </Sheet>
+        </Sheet>
 
-      {/* leave confirm (⋯ menu and the browser back button) */}
-      <Sheet
-        open={leaveOpen}
-        onClose={() => setLeaveOpen(false)}
-        title={t("frame.leave.title")}
-        variant="dialog"
-        className="gf-leave"
-        foot={
-          <div className="ui-confirm__actions">
-            <Button
-              kind="danger-outline"
-              className="gf-leave__go"
-              onClick={() => {
-                setLeaveOpen(false);
-                leaveRoom();
-              }}
-            >
-              {t("frame.leave.confirm")}
-            </Button>
-            <Button kind="primary" className="gf-leave__stay" onClick={() => setLeaveOpen(false)}>
-              {t("frame.leave.cancel")}
-            </Button>
-          </div>
-        }
-      >
-        <p className="ui-text">{leaveNote ?? t("frame.leave.body")}</p>
-        {isHost && successorNote ? <p className="ui-text gf-leave__host">{successorNote}</p> : null}
-      </Sheet>
-    </main>
+        {/* leave confirm (⋯ menu and the browser back button) */}
+        <Sheet
+          open={leaveOpen}
+          onClose={() => setLeaveOpen(false)}
+          title={t("frame.leave.title")}
+          variant="dialog"
+          className="gf-leave"
+          foot={
+            <div className="ui-confirm__actions">
+              <Button
+                kind="danger-outline"
+                className="gf-leave__go"
+                onClick={() => {
+                  setLeaveOpen(false);
+                  leaveRoom();
+                }}
+              >
+                {t("frame.leave.confirm")}
+              </Button>
+              <Button kind="primary" className="gf-leave__stay" onClick={() => setLeaveOpen(false)}>
+                {t("frame.leave.cancel")}
+              </Button>
+            </div>
+          }
+        >
+          <p className="ui-text">{leaveNote ?? t("frame.leave.body")}</p>
+          {isHost && successorNote ? (
+            <p className="ui-text gf-leave__host">{successorNote}</p>
+          ) : null}
+        </Sheet>
+      </main>
     </FrameContext.Provider>
   );
 };

@@ -67,7 +67,13 @@ export const Button = ({
   <button
     {...rest}
     type={type}
-    className={cx("ui-btn", `ui-btn--${kind}`, `ui-btn--${size}`, block && "ui-btn--block", className)}
+    className={cx(
+      "ui-btn",
+      `ui-btn--${kind}`,
+      `ui-btn--${size}`,
+      block && "ui-btn--block",
+      className,
+    )}
     disabled={disabled || loading}
     aria-busy={loading || undefined}
   >
@@ -86,13 +92,45 @@ export const IconButton = ({
   icon: IconName;
   label: string;
 }) => (
-  <button {...rest} type="button" className={cx("ui-iconbtn", className)} aria-label={label} title={label}>
+  <button
+    {...rest}
+    type="button"
+    className={cx("ui-iconbtn", className)}
+    aria-label={label}
+    title={label}
+  >
     <Icon name={icon} />
   </button>
 );
 
 /* ---------- Chip ---------- */
-export type ChipKind = "info" | "turn" | "adult" | "skip" | "timer" | "progress" | "vote" | "warning" | "me" | "last";
+export type ChipKind =
+  | "info"
+  | "turn"
+  | "adult"
+  | "skip"
+  | "timer"
+  | "progress"
+  | "vote"
+  | "warning"
+  | "me"
+  | "last";
+
+/** a link that leaves the app (opens a new tab), with the "external" mark after the text */
+export const ExternalLink = ({
+  href,
+  children,
+  className,
+}: {
+  href: string;
+  children: ReactNode;
+  className?: string;
+}) => (
+  <a className={cx("ui-extlink", className)} href={href} target="_blank" rel="noopener noreferrer">
+    <span>{children}</span>
+    <Icon name="external" />
+  </a>
+);
 
 export const Chip = ({
   kind = "info",
@@ -265,11 +303,21 @@ export const Stepper = ({
   increaseLabel: string;
 }) => (
   <div className="ui-stepper" role="group" aria-label={label}>
-    <IconButton icon="minus" label={decreaseLabel} disabled={value <= min} onClick={() => onChange(value - 1)} />
+    <IconButton
+      icon="minus"
+      label={decreaseLabel}
+      disabled={value <= min}
+      onClick={() => onChange(value - 1)}
+    />
     <output className="ui-stepper__value" aria-live="polite">
       {value}
     </output>
-    <IconButton icon="plus" label={increaseLabel} disabled={value >= max} onClick={() => onChange(value + 1)} />
+    <IconButton
+      icon="plus"
+      label={increaseLabel}
+      disabled={value >= max}
+      onClick={() => onChange(value + 1)}
+    />
   </div>
 );
 
@@ -463,7 +511,12 @@ export const PlayerSeat = ({
     watching && "is-watching",
   );
   return onPress ? (
-    <button type="button" className={cx(className, "is-pressable")} onClick={onPress} aria-label={pressLabel}>
+    <button
+      type="button"
+      className={cx(className, "is-pressable")}
+      onClick={onPress}
+      aria-label={pressLabel}
+    >
       {body}
     </button>
   ) : (
@@ -543,8 +596,20 @@ export const GameGlyph = ({ id, className }: { id: GameId; className?: string })
   if (!src) {
     return (
       // a character glyph drawn inside an svg so it scales with its box like the drawn glyphs do
-      <svg className={cx("ui-icon ui-icon--char", className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <text x="12" y="12.5" textAnchor="middle" dominantBaseline="central" fontSize="21" fill="currentColor">
+      <svg
+        className={cx("ui-icon ui-icon--char", className)}
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <text
+          x="12"
+          y="12.5"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize="21"
+          fill="currentColor"
+        >
           {gameMeta(id).glyph}
         </text>
       </svg>
@@ -656,7 +721,9 @@ export const Sheet = ({
       // Tab stays inside the open sheet (the page behind it is inert to the keyboard)
       const panel = panelRef.current;
       if (e.key !== "Tab" || !panel) return;
-      const stops = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      const stops = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => el.offsetParent !== null,
+      );
       const first = stops[0];
       const last = stops[stops.length - 1];
       if (!first || !last) {
@@ -682,7 +749,11 @@ export const Sheet = ({
 
   if (!open) return null;
   return (
-    <div className={cx("ui-scrim", `ui-scrim--${variant}`)} role="presentation" onMouseDown={onClose}>
+    <div
+      className={cx("ui-scrim", `ui-scrim--${variant}`)}
+      role="presentation"
+      onMouseDown={onClose}
+    >
       <div
         ref={panelRef}
         className={cx("ui-sheet", `ui-sheet--${variant}`, className)}
