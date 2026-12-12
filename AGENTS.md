@@ -316,7 +316,8 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
 ### (C) 클라이언트 표시 메타 + 다국어
 6. `client/src/design/games.ts` — `GAME_META`에 `foo: { glyph }` + `GAME_ORDER`에 추가.
 7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, 그리고 고르기 카드·상세 시트가 읽는
-   `gametime.foo`(대략 시간) · `howto.foo.1`~`3`(이렇게 놀아요 3줄) 추가. 한 줄 꼬리표·태그라인은 만들지 않는다.
+   `gametime.foo`(대략 시간) · `howto.foo.1`~`3`(게임 방법 3줄, "~합니다" 문장) 추가. 한 줄 꼬리표·태그라인은 만들지 않는다.
+   전체 규칙 `<prefix>.rules.pN`도 "~합니다" 문장으로 쉽게 풀어 쓴다. 규칙이 너무 긴 게임(체스·렌주)은 `<prefix>.rules.link`·`.rules.linkLabel`로 외부 규칙 페이지를 단다(룰 시트·상세 시트 맨 아래).
    3줄 중 반직관 규칙이 몇 번째인지는 `room/gameInfo.ts`의 `KEY_LINE`에 적는다(굵게 표시). 19+ 게임은 `ADULT_GAMES`에 넣는다.
 
 ### (D) 게임 화면 — 게임 틀 위에 (테마-세이프)
