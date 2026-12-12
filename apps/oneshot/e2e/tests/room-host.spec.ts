@@ -59,9 +59,15 @@ test("the host hands the room over, then leaves: the next in line runs it", asyn
   await expect(host.locator(".lobby-start")).toHaveCount(1);
   await expect(second.locator(".lobby-start")).toHaveCount(0);
 
-  // host menu: hand over · close · sit out · leave · settings
+  // host menu, in this order: hand over · sit this one out · close · leave (settings live on the gear)
   await openRoomMenu(host);
-  await expect(items(host)).toHaveCount(5);
+  await expect(items(host)).toHaveCount(4);
+  expect(await items(host).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.item))).toEqual([
+    "transfer",
+    "sitout",
+    "close",
+    "leave",
+  ]);
   await host.locator('.menu-item[data-item="transfer"]').click();
   await expect(host.locator(".transfer-sheet .transfer-item")).toHaveCount(2);
   await host.locator(".transfer-sheet .transfer-item", { hasText: "하준" }).click();
@@ -77,6 +83,10 @@ test("the host hands the room over, then leaves: the next in line runs it", asyn
   await openRoomMenu(host);
   await expect(host.locator('.menu-item[data-item="transfer"]')).toHaveCount(0);
   await expect(host.locator('.menu-item[data-item="close"]')).toHaveCount(0);
+  expect(await items(host).evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.item))).toEqual([
+    "sitout",
+    "leave",
+  ]);
   await host.keyboard.press("Escape");
 
   // the new host leaving says who takes over (next in join order, wrapping: 지은)
