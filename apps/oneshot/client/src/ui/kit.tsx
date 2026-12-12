@@ -329,7 +329,7 @@ export const Segmented = <T extends string>({
   onChange,
 }: {
   label: string;
-  options: Array<{ value: T; label: string }>;
+  options: Array<{ value: T; label: ReactNode }>;
   value: T;
   onChange: (value: T) => void;
 }) => (

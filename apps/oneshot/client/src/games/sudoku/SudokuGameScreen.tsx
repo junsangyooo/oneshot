@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
 import type { SudokuPrivateState, SudokuPublicState } from "@oneshot/shared";
 import {
   SUDOKU_ACTIONS,
@@ -11,7 +10,6 @@ import {
   sudokuRow,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { resolveAvatar } from "../../design/avatars";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
@@ -22,7 +20,8 @@ import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "./options";
 
 const REDUCED_MOTION =
-  typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+  typeof window !== "undefined" &&
+  (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
 
 /* feedback timings (ms) */
 const WRONG_MS = 900; // a wrong digit stays in its cell, shaking, this long
@@ -84,12 +83,16 @@ type BoardProps = {
   pub: SudokuPublicState;
   notes: number[];
   currentPlayerId: string | null;
-  colorOf: (playerId: string) => string;
 };
 
 /* Board + number pad. Everything here is input convenience on top of the
    server's state: the server alone decides whether a digit is right. */
-const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastResult }: BoardProps & {
+const SudokuBoard = ({
+  pub,
+  notes: serverNotes,
+  currentPlayerId,
+  lastResult,
+}: BoardProps & {
   lastResult: SudokuPrivateState["lastResult"];
 }) => {
   const t = useT();
@@ -110,7 +113,13 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
   const [fading, setFading] = useState<Record<number, number>>({});
   const [hintBusy, setHintBusy] = useState(false);
 
-  const timers = useRef<{ flash?: number; fresh?: number; fade?: number; pending?: number; overlay?: number }>({});
+  const timers = useRef<{
+    flash?: number;
+    fresh?: number;
+    fade?: number;
+    pending?: number;
+    overlay?: number;
+  }>({});
   const cellEls = useRef<Array<HTMLButtonElement | null>>([]);
   const flashKey = useRef(0);
   const selfRemoved = useRef<Record<number, number>>({});
@@ -160,7 +169,9 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
   // the server's copy caught up with an optimistic note edit
   useEffect(() => {
     setOverlay((prev) => {
-      const done = Object.keys(prev).filter((key) => serverNotes[Number(key)] === prev[Number(key)]);
+      const done = Object.keys(prev).filter(
+        (key) => serverNotes[Number(key)] === prev[Number(key)],
+      );
       if (done.length === 0) return prev;
       const next = { ...prev };
       for (const key of done) delete next[Number(key)];
@@ -193,7 +204,8 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     seenResult.current = lastResult.seq;
     const index = lastResult.row * 9 + lastResult.col;
     setPending((prev) => without(prev, index));
-    if (lastResult.kind === "wrong" || lastResult.kind === "knownWrong") showWrong(index, lastResult.value);
+    if (lastResult.kind === "wrong" || lastResult.kind === "knownWrong")
+      showWrong(index, lastResult.value);
   }, [resultSeq, live]);
 
   // someone else's mistake is public: show it in its cell for a moment
@@ -383,12 +395,14 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
       const k = keys.current;
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || k.locked) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)))
+        return;
       // a sheet, dialog or menu is open: the board is not the target
       if (document.querySelector('[aria-modal="true"], [role="menu"]')) return;
 
       // e.code, not e.key: Shift and a Korean IME both change e.key
-      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);
+      const digit =
+        /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);
       if (digit) {
         e.preventDefault();
         k.inputDigit(Number(digit), e.shiftKey || k.noteMode);
@@ -413,7 +427,11 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
           return;
         case "KeyN":
           e.preventDefault();
-          setMode((current) => (current === "note" ? "digit" : "note"));
+          setMode("digit");
+          return;
+        case "KeyM":
+          e.preventDefault();
+          setMode("note");
           return;
         case "KeyH":
           e.preventDefault();
@@ -453,7 +471,6 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
     return value ? `${where} · ${value}` : `${where} · ${t("sudoku.cell.empty")}`;
   };
 
-
   return (
     <div
       className={`su${noteMode ? " is-notemode" : ""}${armed !== null ? " is-armed" : ""}`}
@@ -467,58 +484,52 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
               {DIGITS.map((n) => {
                 const index = row * 9 + n - 1;
                 const value = cells[index] ?? 0;
-            const wrong = flash?.index === index ? flash : null;
-            const optimistic = value === 0 && !wrong ? (pending[index] ?? 0) : 0;
-            const digit = value || wrong?.value || optimistic;
-            const by = pub.filledBy[index] ?? null;
-            const given = (pub.givens[index] ?? 0) !== 0;
-            const hinted = hintCells.has(index);
-            const className = [
-              "su-cell",
-              given ? "is-given" : value !== 0 ? "is-placed" : "",
-              hinted ? "is-hint" : "",
-              index === sel ? "is-sel" : "",
-              peers.has(index) ? "is-peer" : "",
-              focusDigit !== null && value === focusDigit ? "is-same" : "",
-              wrong ? "is-wrong" : "",
-              optimistic ? "is-pending" : "",
-              fresh === index && value !== 0 ? "is-new" : "",
-              clash.includes(index) ? "is-clash" : "",
-            ]
-              .filter(Boolean)
-              .join(" ");
-            return (
-              <button
-                key={index}
-                ref={(el) => {
-                  cellEls.current[index] = el;
-                }}
-                type="button"
-                role="gridcell"
-                className={className}
-                data-cell={index}
-                data-r={sudokuRow(index)}
-                data-c={sudokuCol(index)}
-                data-value={value || undefined}
-                aria-label={cellLabel(index, value)}
-                aria-selected={index === sel}
-                tabIndex={index === (sel ?? 40) ? 0 : -1}
-                onClick={() => pressCell(index)}
-              >
-                {digit ? (
-                  <span key={wrong ? `w${wrong.key}` : "d"} className="su-digit">
-                    {digit}
-                  </span>
-                ) : (shown[index] ?? 0) !== 0 || (fading[index] ?? 0) !== 0 ? (
-                  <Notes mask={shown[index] ?? 0} out={fading[index] ?? 0} hot={focusDigit} />
-                ) : null}
-                {value !== 0 && by ? (
-                  <i className="su-dot" style={{ "--su-who": colorOf(by) } as CSSProperties} />
-                ) : value !== 0 && hinted ? (
-                  <i className="su-dot su-dot--hint" />
-                ) : null}
-              </button>
-            );
+                const wrong = flash?.index === index ? flash : null;
+                const optimistic = value === 0 && !wrong ? (pending[index] ?? 0) : 0;
+                const digit = value || wrong?.value || optimistic;
+                const given = (pub.givens[index] ?? 0) !== 0;
+                const hinted = hintCells.has(index);
+                const className = [
+                  "su-cell",
+                  given ? "is-given" : value !== 0 ? "is-placed" : "",
+                  hinted ? "is-hint" : "",
+                  index === sel ? "is-sel" : "",
+                  peers.has(index) ? "is-peer" : "",
+                  focusDigit !== null && value === focusDigit ? "is-same" : "",
+                  wrong ? "is-wrong" : "",
+                  optimistic ? "is-pending" : "",
+                  fresh === index && value !== 0 ? "is-new" : "",
+                  clash.includes(index) ? "is-clash" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                return (
+                  <button
+                    key={index}
+                    ref={(el) => {
+                      cellEls.current[index] = el;
+                    }}
+                    type="button"
+                    role="gridcell"
+                    className={className}
+                    data-cell={index}
+                    data-r={sudokuRow(index)}
+                    data-c={sudokuCol(index)}
+                    data-value={value || undefined}
+                    aria-label={cellLabel(index, value)}
+                    aria-selected={index === sel}
+                    tabIndex={index === (sel ?? 40) ? 0 : -1}
+                    onClick={() => pressCell(index)}
+                  >
+                    {digit ? (
+                      <span key={wrong ? `w${wrong.key}` : "d"} className="su-digit">
+                        {digit}
+                      </span>
+                    ) : (shown[index] ?? 0) !== 0 || (fading[index] ?? 0) !== 0 ? (
+                      <Notes mask={shown[index] ?? 0} out={fading[index] ?? 0} hot={focusDigit} />
+                    ) : null}
+                  </button>
+                );
               })}
             </div>
           ))}
@@ -530,8 +541,24 @@ const SudokuBoard = ({ pub, notes: serverNotes, currentPlayerId, colorOf, lastRe
           <Segmented<Mode>
             label={t("sudoku.mode")}
             options={[
-              { value: "digit", label: t("sudoku.mode.digit") },
-              { value: "note", label: t("sudoku.mode.note") },
+              {
+                value: "digit",
+                label: (
+                  <>
+                    {t("sudoku.mode.digit")}
+                    <kbd className="su-kbd">(N)</kbd>
+                  </>
+                ),
+              },
+              {
+                value: "note",
+                label: (
+                  <>
+                    {t("sudoku.mode.note")}
+                    <kbd className="su-kbd">(M)</kbd>
+                  </>
+                ),
+              },
             ]}
             value={mode}
             onChange={setMode}
@@ -688,7 +715,6 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
         notes={notes}
         lastResult={lastResult}
         currentPlayerId={currentPlayerId}
-        colorOf={(id) => resolveAvatar(roomState.players[id]?.avatarKey).color}
       />
     </GameFrame>
   );

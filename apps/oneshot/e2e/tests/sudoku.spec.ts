@@ -188,7 +188,8 @@ test.describe("sudoku", () => {
     for (const page of pages) {
       await expect(cell(page, target)).toHaveAttribute("data-value", String(value));
       await expect(cell(page, target)).toHaveClass(/is-placed/);
-      await expect(cell(page, target).locator(".su-dot")).toHaveCount(1);
+      // no "who placed it" mark on the cell: contribution lives on the seat
+      await expect(cell(page, target).locator("i, .su-dot")).toHaveCount(0);
       await expect(progress(page)).toHaveText(`${given + 1}/81`);
       await expect(statusTitle(page)).toHaveText("실수 0/3");
     }
@@ -263,14 +264,16 @@ test.describe("sudoku", () => {
     await expect(cell(page, first)).toHaveAttribute("data-value", String(solution[first]));
     await expect(progress(page)).toHaveText(`${given + 1}/81`);
 
-    // ---- notes: Shift+digit in digit mode, N switches the mode ----
+    // ---- notes: Shift+digit in digit mode; M = note mode, N = digit mode ----
     const board = await readBoard(page);
     const noteCell = board.findIndex((v) => v === 0);
     await walkTo(noteCell);
     await page.keyboard.press("Shift+Digit4");
     await expect(cell(page, noteCell).locator('.su-note[data-n="4"]')).toHaveCount(1);
     await expect(mode(page, "숫자")).toHaveAttribute("aria-checked", "true");
-    await page.keyboard.press("KeyN");
+    await page.keyboard.press("KeyM");
+    await expect(mode(page, "메모")).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("KeyM"); // M again keeps note mode (it is not a toggle)
     await expect(mode(page, "메모")).toHaveAttribute("aria-checked", "true");
     await page.keyboard.press("Digit7");
     await expect(cell(page, noteCell).locator('.su-note[data-n="7"]')).toHaveCount(1);
