@@ -62,8 +62,16 @@ const startGame = (count: number, options: Partial<SudokuOptions> = {}, seed = "
 };
 
 const rc = (index: number) => ({ row: sudokuRow(index), col: sudokuCol(index) });
-const emptyCells = (module: SudokuModule) =>
-  module.getPublicState().cells.flatMap((value, index) => (value === 0 ? [index] : []));
+/** the empty cells on one player's own board (default: the puzzle's empties) */
+const emptyCells = (module: SudokuModule, playerId = "player-1") =>
+  module.getStateFor(playerId).board.cells.flatMap((value, index) => (value === 0 ? [index] : []));
+const boardOf = (module: SudokuModule, playerId: string) => module.getStateFor(playerId).board;
+const pubOf = (module: SudokuModule, playerId: string) =>
+  module.getPublicState().players.find((p) => p.playerId === playerId)!;
+/** fill every empty cell of a player's board correctly */
+const solveAll = (module: SudokuModule, playerId: string, solution: number[]) => {
+  for (const index of emptyCells(module, playerId)) place(module, playerId, index, solution[index]!);
+};
 const wrongValue = (solution: number[], index: number, skip: number[] = []) =>
   [1, 2, 3, 4, 5, 6, 7, 8, 9].find((d) => d !== solution[index] && !skip.includes(d))!;
 const place = (module: SudokuModule, playerId: string, index: number, value: number) =>
@@ -174,7 +182,7 @@ describe("sudoku generator", () => {
   });
 });
 
-describe("SudokuModule", () => {
+describe("SudokuModule — race: same puzzle, own boards", () => {
   it("is registered and in the catalog", () => {
     expect(getGameModule("sudoku")).toBeInstanceOf(SudokuModule);
     const item = gameCatalog.find((g) => g.id === "sudoku")!;
@@ -182,7 +190,7 @@ describe("SudokuModule", () => {
     expect(item.defaultOptions).toEqual(defaultSudokuOptions);
   });
 
-  it("starts with a sane public state and sanitizes hostile options", () => {
+  it("starts everyone on the same puzzle and sanitizes hostile options", () => {
     const module = new SudokuModule();
     module.start({
       players: makePlayers(3),
@@ -194,14 +202,19 @@ describe("SudokuModule", () => {
     expect(pub.difficulty).toBe("medium");
     // QA#25: an out-of-range limit is the default (3), not "unlimited"
     expect(pub.mistakeLimit).toBe(3);
-    expect(pub.hintsLeft).toBe(9);
+    expect(pub.hintsTotal).toBe(9);
     expect(pub.showTimer).toBe(true);
     expect(pub.givens).toHaveLength(81);
-    expect(pub.cells).toEqual(pub.givens);
-    expect(pub.filledBy.every((by) => by === null)).toBe(true);
-    expect(pub.remaining).toEqual(sudokuRemainingCounts(pub.givens));
-    expect(pub.remaining.reduce((a, b) => a + b, 0)).toBe(pub.emptyCount);
+    expect(pub.givenCount).toBe(pub.givens.filter((v) => v !== 0).length);
     expect(pub.players.map((p) => p.playerId)).toEqual(["player-1", "player-2", "player-3"]);
+    expect(pub.players.every((p) => p.status === "playing" && p.filled === 0 && p.place === null)).toBe(true);
+    for (const id of ["player-1", "player-2", "player-3"]) {
+      const board = boardOf(module, id);
+      expect(board.cells).toEqual(pub.givens);
+      expect(board.hintsLeft).toBe(9);
+      expect(board.remaining).toEqual(sudokuRemainingCounts(pub.givens));
+      expect(board.remaining.reduce((a, b) => a + b, 0)).toBe(board.emptyCount);
+    }
     expect(pub.startedAt).toBeGreaterThan(0);
   });
 
@@ -211,72 +224,58 @@ describe("SudokuModule", () => {
     );
   });
 
-  it("a correct placement fills the cell permanently and credits the player", () => {
+  it("a correct placement fills only MY board; the others see my progress, not my cells", () => {
     const { module, solution } = startGame(2);
     const index = emptyCells(module)[0]!;
-    const before = module.getPublicState();
+    const before = boardOf(module, "player-2");
     expect(place(module, "player-2", index, solution[index]!).ok).toBe(true);
-    const pub = module.getPublicState();
-    expect(pub.cells[index]).toBe(solution[index]);
-    expect(pub.filledBy[index]).toBe("player-2");
-    expect(pub.givens[index]).toBe(0);
-    expect(pub.mistakes).toBe(0);
-    expect(pub.emptyCount).toBe(before.emptyCount - 1);
-    expect(pub.remaining[solution[index]! - 1]).toBe(before.remaining[solution[index]! - 1]! - 1);
-    expect(pub.players.find((p) => p.playerId === "player-2")!.placed).toBe(1);
-    expect(pub.lastPlacement).toMatchObject({ playerId: "player-2", ...rc(index), value: solution[index], hint: false });
+    const mine = boardOf(module, "player-2");
+    expect(mine.cells[index]).toBe(solution[index]);
+    expect(mine.emptyCount).toBe(before.emptyCount - 1);
+    expect(mine.remaining[solution[index]! - 1]).toBe(before.remaining[solution[index]! - 1]! - 1);
+    expect(mine.lastPlacement).toMatchObject({ ...rc(index), value: solution[index], hint: false });
     expect(module.getStateFor("player-2").lastResult).toMatchObject({ kind: "placed" });
+    // the other board is untouched, and the public state only counts
+    expect(boardOf(module, "player-1").cells[index]).toBe(0);
+    expect(pubOf(module, "player-2").filled).toBe(1);
+    expect(pubOf(module, "player-1").filled).toBe(0);
+    // the same cell is still open for the other player
+    expect(place(module, "player-1", index, solution[index]!).ok).toBe(true);
+    expect(pubOf(module, "player-1").filled).toBe(1);
   });
 
-  it("a wrong placement is not placed, costs a shared life and is announced to everyone", () => {
+  it("a wrong placement costs only MY life; a repeat of a known-wrong digit is free", () => {
     const { module, solution } = startGame(2);
     const index = emptyCells(module)[0]!;
     const bad = wrongValue(solution, index);
-    const result = place(module, "player-1", index, bad);
-    expect(result.ok).toBe(true);
-    const pub = module.getPublicState();
-    expect(pub.cells[index]).toBe(0);
-    expect(pub.filledBy[index]).toBeNull();
-    expect(pub.mistakes).toBe(1);
-    expect(pub.lastMistake).toMatchObject({ playerId: "player-1", ...rc(index), value: bad });
-    expect(pub.wrongMasks[index]).toBe(1 << (bad - 1));
-    expect(pub.players[0]!.mistakes).toBe(1);
+    expect(place(module, "player-1", index, bad).ok).toBe(true);
+    const mine = boardOf(module, "player-1");
+    expect(mine.cells[index]).toBe(0);
+    expect(mine.mistakes).toBe(1);
+    expect(mine.wrongMasks[index]).toBe(1 << (bad - 1));
+    expect(pubOf(module, "player-1").mistakes).toBe(1);
     expect(module.getStateFor("player-1").lastResult).toMatchObject({ kind: "wrong", value: bad });
-
-    // Re-trying a digit everyone already saw fail is soft — no second life lost.
-    expect(place(module, "player-2", index, bad).ok).toBe(true);
-    expect(module.getPublicState().mistakes).toBe(1);
-    expect(module.getStateFor("player-2").lastResult).toMatchObject({ kind: "knownWrong" });
-
+    // the other player's board knows nothing about it
+    expect(boardOf(module, "player-2").wrongMasks[index]).toBe(0);
+    expect(boardOf(module, "player-2").mistakes).toBe(0);
+    // Re-trying the same wrong digit on my board is soft.
+    expect(place(module, "player-1", index, bad).ok).toBe(true);
+    expect(boardOf(module, "player-1").mistakes).toBe(1);
+    expect(module.getStateFor("player-1").lastResult).toMatchObject({ kind: "knownWrong" });
     // Once the cell is filled the wrong marks are gone.
-    place(module, "player-2", index, solution[index]!);
-    expect(module.getPublicState().wrongMasks[index]).toBe(0);
-  });
-
-  it("concurrent placement: first wins, second gets a soft alreadyFilled (not a mistake)", () => {
-    const { module, solution } = startGame(3);
-    const index = emptyCells(module)[0]!;
-    expect(place(module, "player-1", index, solution[index]!).ok).toBe(true);
-    // Second player races the same cell — once with the right digit, once with a wrong one.
-    const second = place(module, "player-2", index, solution[index]!);
-    const third = place(module, "player-3", index, wrongValue(solution, index));
-    expect(second.ok).toBe(true);
-    expect(third.ok).toBe(true);
-    const pub = module.getPublicState();
-    expect(pub.filledBy[index]).toBe("player-1");
-    expect(pub.mistakes).toBe(0);
-    expect(pub.players.map((p) => p.placed)).toEqual([1, 0, 0]);
-    expect(module.getStateFor("player-2").lastResult).toMatchObject({ kind: "alreadyFilled" });
-    expect(module.getStateFor("player-3").lastResult).toMatchObject({ kind: "alreadyFilled" });
-    // Givens are "already filled" too.
-    const given = pub.givens.findIndex((v) => v !== 0);
-    place(module, "player-2", given, wrongValue(solution, given));
-    expect(module.getPublicState().mistakes).toBe(0);
+    place(module, "player-1", index, solution[index]!);
+    expect(boardOf(module, "player-1").wrongMasks[index]).toBe(0);
+    // A repeated send for a filled cell (or a given) is soft, never a mistake.
+    place(module, "player-1", index, wrongValue(solution, index));
+    const given = module.getPublicState().givens.findIndex((v) => v !== 0);
+    place(module, "player-1", given, wrongValue(solution, given));
+    expect(boardOf(module, "player-1").mistakes).toBe(1);
+    expect(module.getStateFor("player-1").lastResult).toMatchObject({ kind: "alreadyFilled" });
   });
 
   it("rejects malformed payloads, unknown actions and outsiders without side effects", () => {
     const { module } = startGame(2);
-    const before = JSON.stringify(module.getPublicState());
+    const before = JSON.stringify([module.getPublicState(), module.getStateFor("player-1")]);
     for (const payload of [undefined, null, "x", {}, { row: -1, col: 0, value: 1 }, { row: 0, col: 9, value: 1 },
       { row: 0, col: 0, value: 0 }, { row: 0, col: 0, value: 1.5 }, { row: 0, col: 0, value: "1" }]) {
       expect(act(module, "player-1", SUDOKU_ACTIONS.place, payload).ok).toBe(false);
@@ -286,12 +285,15 @@ describe("SudokuModule", () => {
     expect(act(module, "player-1", SUDOKU_ACTIONS.hint, { row: 99, col: 0 }).ok).toBe(false);
     expect(act(module, "player-1", "sudoku:nope").ok).toBe(false);
     expect(act(module, "stranger", SUDOKU_ACTIONS.place, { row: 0, col: 0, value: 1 }).ok).toBe(false);
-    expect(JSON.stringify(module.getPublicState())).toBe(before);
+    expect(JSON.stringify([module.getPublicState(), module.getStateFor("player-1")])).toBe(before);
   });
 
-  it("notes are per player and private", () => {
-    const { module } = startGame(2);
-    const index = emptyCells(module)[0]!;
+  it("notes are per player and private, and a placement clears only my own notes", () => {
+    const { module, solution } = startGame(2);
+    const empties = emptyCells(module);
+    const index = empties[0]!;
+    const value = solution[index]!;
+    const peer = empties.find((i) => SUDOKU_PEERS[index]!.includes(i))!;
     act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(index), value: 4 }); // toggle on
     act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(index), value: 7, on: true });
     act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(index), value: 7, on: true }); // idempotent
@@ -305,61 +307,61 @@ describe("SudokuModule", () => {
     // No notes on filled cells.
     const given = module.getPublicState().givens.findIndex((v) => v !== 0);
     expect(act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(given), value: 1 }).ok).toBe(false);
-  });
 
-  it("a correct placement auto-clears that digit from EVERY player's notes in row/col/box", () => {
-    const { module, players, solution } = startGame(3);
-    const empties = emptyCells(module);
-    const index = empties[0]!;
-    const value = solution[index]!;
-    const other = value === 9 ? 1 : value + 1;
-    const peers = empties.filter((i) => SUDOKU_PEERS[index]!.includes(i));
-    const strangers = empties.filter((i) => i !== index && !SUDOKU_PEERS[index]!.includes(i));
-    expect(peers.length).toBeGreaterThan(0);
-    expect(strangers.length).toBeGreaterThan(0);
-    for (const p of players) {
-      for (const cell of [index, ...peers, ...strangers]) {
-        act(module, p.id, SUDOKU_ACTIONS.note, { ...rc(cell), value, on: true });
-        act(module, p.id, SUDOKU_ACTIONS.note, { ...rc(cell), value: other, on: true });
-      }
-    }
-    // A wrong guess must not touch anyone's notes.
-    place(module, "player-1", index, wrongValue(solution, index));
-    expect(sudokuHasNote(module.getStateFor("player-2").notes[index]!, value)).toBe(true);
-
+    // auto-clear: my placement strips that digit from MY peers only
+    for (const id of ["player-1", "player-2"]) act(module, id, SUDOKU_ACTIONS.note, { ...rc(peer), value, on: true });
     place(module, "player-1", index, value);
-    for (const p of players) {
-      const notes = module.getStateFor(p.id).notes;
-      expect(notes[index]).toBe(0); // filled cell: all notes gone
-      for (const peer of peers) {
-        expect(sudokuHasNote(notes[peer]!, value)).toBe(false);
-        expect(sudokuHasNote(notes[peer]!, other)).toBe(true); // other digits untouched
-      }
-      for (const far of strangers) expect(sudokuHasNote(notes[far]!, value)).toBe(true); // unrelated cells untouched
-    }
+    expect(sudokuHasNote(module.getStateFor("player-1").notes[peer]!, value)).toBe(false);
+    expect(sudokuHasNote(module.getStateFor("player-2").notes[peer]!, value)).toBe(true);
   });
 
-  it("loses when shared mistakes reach the limit", () => {
-    const { module, solution } = startGame(2, { mistakeLimit: 3 });
+  it("hints come from my own budget and fill my board only", () => {
+    const { module, solution } = startGame(2, { hints: 2 });
+    const target = emptyCells(module)[3]!;
+    expect(act(module, "player-1", SUDOKU_ACTIONS.hint, rc(target)).ok).toBe(true);
+    let mine = boardOf(module, "player-1");
+    expect(mine.cells[target]).toBe(solution[target]);
+    expect(mine.hintCells).toEqual([target]);
+    expect(mine.hintsLeft).toBe(1);
+    expect(mine.lastPlacement).toMatchObject({ hint: true, ...rc(target) });
+    expect(pubOf(module, "player-1")).toMatchObject({ filled: 1, hints: 1 });
+    expect(boardOf(module, "player-2").hintsLeft).toBe(2);
+    expect(boardOf(module, "player-2").cells[target]).toBe(0);
+    // A hint on a filled cell is rejected and does not burn the budget.
+    expect(act(module, "player-1", SUDOKU_ACTIONS.hint, rc(target)).ok).toBe(false);
+    expect(boardOf(module, "player-1").hintsLeft).toBe(1);
+    // No payload: the server picks an empty cell.
+    expect(act(module, "player-1", SUDOKU_ACTIONS.hint).ok).toBe(true);
+    mine = boardOf(module, "player-1");
+    expect(mine.hintCells).toHaveLength(2);
+    expect(mine.hintsLeft).toBe(0);
+    expect(act(module, "player-1", SUDOKU_ACTIONS.hint).ok).toBe(false);
+    for (const cell of mine.hintCells) expect(mine.cells[cell]).toBe(solution[cell]);
+  });
+
+  it("reaching the mistake limit knocks only that player out; the game goes on", () => {
+    const { module, solution } = startGame(2, { mistakeLimit: 2 });
     const [a, b] = emptyCells(module);
-    place(module, "player-1", a!, wrongValue(solution, a!));
+    place(module, "player-2", a!, wrongValue(solution, a!));
     place(module, "player-2", b!, wrongValue(solution, b!));
+    expect(pubOf(module, "player-2")).toMatchObject({ status: "out", mistakes: 2, place: null });
+    expect(pubOf(module, "player-2").finishedAt).not.toBeNull();
+    expect(boardOf(module, "player-2").status).toBe("out");
     expect(module.isOver()).toBeNull();
     expect(module.getPublicState().phase).toBe("play");
-    const second = wrongValue(solution, a!, [wrongValue(solution, a!)]);
-    place(module, "player-2", a!, second);
+    expect(module.getPublicState().solution).toBeNull(); // the other player is still solving
+    // the knocked-out board is frozen (a late tap is stale), but the vote stays open to them
+    expect(place(module, "player-2", a!, solution[a!]!)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(act(module, "player-2", SUDOKU_ACTIONS.hint)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    // player-1 completes → nobody is solving any more → the game ends
+    solveAll(module, "player-1", solution);
     const pub = module.getPublicState();
-    expect(pub.phase).toBe("lost");
-    expect(pub.mistakes).toBe(3);
-    expect(pub.endedAt).not.toBeNull();
-    expect(pub.solution).toEqual(solution); // revealed only after the end
+    expect(pub.phase).toBe("over");
+    expect(pub.solution).toEqual(solution);
     const result = module.isOver()!;
-    expect(result.winnerPlayerIds).toEqual([]);
-    expect(result.ranking.map((r) => r.playerId)).toEqual(["player-1", "player-2"]);
-    expect(result.ranking.map((r) => r.scoreDelta)).toEqual([-1, -2]);
-    // Nothing is accepted after the end.
-    // QA#17: a late input is stale (clients swallow it), not an error toast
-    expect(place(module, "player-1", b!, solution[b!]!)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(result.ranking.map((r) => [r.playerId, r.rank])).toEqual([["player-1", 1], ["player-2", 2]]);
+    expect(result.winnerPlayerIds).toEqual(["player-1"]);
+    // Nothing is accepted after the end (QA#17: stale, not an error toast).
     expect(act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(b!), value: 1 })).toMatchObject({
       ok: false,
       code: "STALE_ACTION",
@@ -369,60 +371,84 @@ describe("SudokuModule", () => {
   it("mistakeLimit 0 is unlimited", () => {
     const { module, solution } = startGame(1, { mistakeLimit: 0 });
     for (const index of emptyCells(module).slice(0, 12)) place(module, "player-1", index, wrongValue(solution, index));
-    expect(module.getPublicState().mistakes).toBe(12);
-    expect(module.getPublicState().phase).toBe("play");
+    expect(boardOf(module, "player-1").mistakes).toBe(12);
+    expect(boardOf(module, "player-1").status).toBe("playing");
     expect(module.isOver()).toBeNull();
   });
 
-  it("hints reveal a correct cell from the shared budget and are nobody's contribution", () => {
-    const { module, solution } = startGame(2, { hints: 2 });
-    const target = emptyCells(module)[3]!;
-    const neighbour = emptyCells(module).find((i) => SUDOKU_PEERS[target]!.includes(i))!;
-    act(module, "player-2", SUDOKU_ACTIONS.note, { ...rc(neighbour), value: solution[target]!, on: true });
-    expect(act(module, "player-1", SUDOKU_ACTIONS.hint, rc(target)).ok).toBe(true);
-    let pub = module.getPublicState();
-    expect(pub.cells[target]).toBe(solution[target]);
-    expect(pub.filledBy[target]).toBeNull();
-    expect(pub.hintCells).toEqual([target]);
-    expect(pub.hintsLeft).toBe(1);
-    expect(pub.players[0]).toMatchObject({ placed: 0, hints: 1 });
-    expect(pub.lastPlacement).toMatchObject({ hint: true, ...rc(target) });
-    expect(sudokuHasNote(module.getStateFor("player-2").notes[neighbour]!, solution[target]!)).toBe(false);
-    // A hint on a filled cell is rejected and does not burn the budget.
-    expect(act(module, "player-1", SUDOKU_ACTIONS.hint, rc(target)).ok).toBe(false);
-    expect(module.getPublicState().hintsLeft).toBe(1);
-    // No payload: the server picks an empty cell.
-    expect(act(module, "player-2", SUDOKU_ACTIONS.hint).ok).toBe(true);
-    pub = module.getPublicState();
-    expect(pub.hintCells).toHaveLength(2);
-    expect(pub.hintsLeft).toBe(0);
-    expect(act(module, "player-2", SUDOKU_ACTIONS.hint).ok).toBe(false);
-    for (const cell of pub.hintCells) expect(pub.cells[cell]).toBe(solution[cell]);
+  it("completers rank by finishing order; a finished player waits while others solve", () => {
+    const { module, solution } = startGame(3, { difficulty: "easy" });
+    solveAll(module, "player-2", solution);
+    expect(pubOf(module, "player-2")).toMatchObject({ status: "done", place: 1 });
+    expect(boardOf(module, "player-2").status).toBe("done");
+    expect(module.isOver()).toBeNull(); // two are still solving
+    expect(module.getPublicState().solution).toBeNull();
+    solveAll(module, "player-3", solution);
+    expect(pubOf(module, "player-3").place).toBe(2);
+    expect(module.isOver()).toBeNull();
+    solveAll(module, "player-1", solution);
+    const result = module.isOver()!;
+    expect(result.ranking.map((r) => [r.playerId, r.rank])).toEqual([
+      ["player-2", 1],
+      ["player-3", 2],
+      ["player-1", 3],
+    ]);
+    expect(result.winnerPlayerIds).toEqual(["player-2"]);
   });
 
-  it("never exposes the solution in public or private state while playing", () => {
+  it("the unfinished rank below completers by cells filled; equal counts share a rank", () => {
+    const { module, solution } = startGame(4, { mistakeLimit: 0, difficulty: "easy" });
+    const empties = emptyCells(module);
+    for (const index of empties.slice(0, 5)) place(module, "player-1", index, solution[index]!);
+    for (const index of empties.slice(0, 5)) place(module, "player-4", index, solution[index]!);
+    for (const index of empties.slice(0, 2)) place(module, "player-2", index, solution[index]!);
+    solveAll(module, "player-3", solution);
+    act(module, "player-3", SUDOKU_ACTIONS.proposeEnd);
+    act(module, "player-1", SUDOKU_ACTIONS.voteEnd, { agree: true });
+    act(module, "player-2", SUDOKU_ACTIONS.voteEnd, { agree: true });
+    const result = module.isOver()!;
+    expect(result.ranking.map((r) => [r.playerId, r.rank])).toEqual([
+      ["player-3", 1],
+      ["player-1", 2],
+      ["player-4", 2],
+      ["player-2", 4],
+    ]);
+    expect(result.winnerPlayerIds).toEqual(["player-3"]);
+  });
+
+  it("never exposes the solution — or anyone else's board — while playing", () => {
     for (const difficulty of DIFFICULTIES) {
       const { module, players, solution } = startGame(4, { difficulty }, `secret-${difficulty}`);
+      const givens = module.getPublicState().givens;
       const check = () => {
         const pub = module.getPublicState();
         expect(pub.solution).toBeNull();
-        const blobs = [JSON.stringify(pub), ...players.map((p) => JSON.stringify(module.getStateFor(p.id)))];
         const needle = JSON.stringify(solution).slice(1, -1);
-        for (const blob of blobs) expect(blob).not.toContain(needle);
-        // No 81-long array anywhere carries the answer for still-empty cells.
-        const scan = (value: unknown): void => {
+        for (const blob of [JSON.stringify(pub), ...players.map((p) => JSON.stringify(module.getStateFor(p.id)))]) {
+          expect(blob).not.toContain(needle);
+        }
+        // The public state carries no 81-long array but the givens.
+        const scanPublic = (value: unknown): void => {
           if (Array.isArray(value)) {
-            if (value.length === 81 && value.every((v) => typeof v === "number")) {
-              const leaks = pub.cells.filter((cell, i) => cell === 0 && value[i] === solution[i]).length;
-              expect(leaks).toBe(0);
-            }
-            value.forEach(scan);
-          } else if (value && typeof value === "object") {
-            Object.values(value).forEach(scan);
-          }
+            if (value.length === 81) expect(value).toEqual(givens);
+            value.forEach(scanPublic);
+          } else if (value && typeof value === "object") Object.values(value).forEach(scanPublic);
         };
-        scan(pub);
-        for (const p of players) scan(module.getStateFor(p.id));
+        scanPublic(pub);
+        // A private state never answers a cell its owner has not filled.
+        for (const p of players) {
+          const mine = module.getStateFor(p.id);
+          const scan = (value: unknown): void => {
+            if (Array.isArray(value)) {
+              if (value.length === 81 && value.every((v) => typeof v === "number")) {
+                const leaks = mine.board.cells.filter((cell, i) => cell === 0 && value[i] === solution[i]).length;
+                expect(leaks).toBe(0);
+              }
+              value.forEach(scan);
+            } else if (value && typeof value === "object") Object.values(value).forEach(scan);
+          };
+          scan(mine);
+        }
       };
       check();
       const empties = emptyCells(module);
@@ -433,80 +459,57 @@ describe("SudokuModule", () => {
     }
   });
 
-  it("bots of every size finish a whole game and win together", () => {
+  it("bots of every size finish a whole game; the first to complete wins", () => {
     for (const count of [1, 2, 5, 8]) {
       const { module, players, solution } = startGame(count, { difficulty: "easy" }, `bots-${count}`);
       const empties = emptyCells(module);
-      empties.forEach((index, turn) => {
-        expect(module.isOver()).toBeNull();
-        expect(place(module, players[turn % count]!.id, index, solution[index]!).ok).toBe(true);
-      });
+      // round-robin: everyone types one correct digit per round; the last seat finishes last
+      for (const index of empties) {
+        for (const p of players) {
+          expect(module.isOver()).toBeNull();
+          expect(place(module, p.id, index, solution[index]!).ok).toBe(true);
+        }
+      }
       const pub = module.getPublicState();
-      expect(pub.phase).toBe("won");
-      expect(pub.cells).toEqual(solution);
-      expect(pub.emptyCount).toBe(0);
-      expect(pub.remaining).toEqual(Array(9).fill(0));
-      expect(pub.players.reduce((sum, p) => sum + p.placed, 0)).toBe(empties.length);
+      expect(pub.phase).toBe("over");
+      expect(pub.players.every((p) => p.status === "done" && p.filled === empties.length)).toBe(true);
       const result = module.isOver()!;
       expect(result.canceled).toBeUndefined();
-      expect([...result.winnerPlayerIds].sort()).toEqual(players.map((p) => p.id).sort());
-      expect(result.ranking).toHaveLength(count);
-      expect(result.ranking[0]!.rank).toBe(1);
+      expect(result.winnerPlayerIds).toEqual(["player-1"]);
+      expect(result.ranking.map((r) => r.rank)).toEqual(players.map((_, i) => i + 1));
     }
   });
 
-  it("ranks by contribution (placed − mistakes), ties share a rank", () => {
-    const { module, solution } = startGame(3, { mistakeLimit: 0, difficulty: "easy" });
-    const empties = emptyCells(module);
-    // player-3 makes one mistake; then p1 gets the lion's share.
-    place(module, "player-3", empties[0]!, wrongValue(solution, empties[0]!));
-    empties.forEach((index, i) => {
-      const who = i < 2 ? "player-2" : i < 4 ? "player-3" : "player-1";
-      place(module, who, index, solution[index]!);
-    });
-    const result = module.isOver()!;
-    expect(result.ranking.map((r) => r.playerId)).toEqual(["player-1", "player-2", "player-3"]);
-    expect(result.ranking.map((r) => r.scoreDelta)).toEqual([empties.length - 4, 2, 1]);
-    expect(result.ranking.map((r) => r.rank)).toEqual([1, 2, 3]);
-  });
-
-  it("kick: filled cells stay, no ghost id remains, and the game keeps going to the end", () => {
+  it("kick: their board goes, no ghost id remains, and kicking the last solver ends the game", () => {
     const { module, solution } = startGame(3, { difficulty: "easy" });
     const empties = emptyCells(module);
     place(module, "player-2", empties[0]!, solution[empties[0]!]!);
-    place(module, "player-2", empties[1]!, wrongValue(solution, empties[1]!));
     act(module, "player-2", SUDOKU_ACTIONS.note, { ...rc(empties[2]!), value: 1, on: true });
-    place(module, "player-2", empties[3]!, solution[empties[3]!]!); // lastPlacement = player-2
-
+    solveAll(module, "player-1", solution);
     module.onPlayerRemoved("player-2");
     let pub = module.getPublicState();
-    expect(pub.cells[empties[0]!]).toBe(solution[empties[0]!]); // their work stays
-    expect(pub.cells[empties[3]!]).toBe(solution[empties[3]!]);
-    expect(pub.mistakes).toBe(1); // the shared life stays spent
     expect(JSON.stringify(pub)).not.toContain("player-2");
     expect(pub.players.map((p) => p.playerId)).toEqual(["player-1", "player-3"]);
-    expect(pub.phase).toBe("play");
-    // The removed player can no longer act; their private state is empty.
+    expect(pub.phase).toBe("play"); // player-3 is still solving
     expect(place(module, "player-2", empties[4]!, solution[empties[4]!]!).ok).toBe(false);
-    expect(module.getStateFor("player-2")).toEqual({ notes: Array(81).fill(0), lastResult: null });
-
-    // Temporary drops are harmless too; the others finish the board.
+    // Temporary drops are harmless; then the last solver is kicked → over
     module.onPlayerLeave("player-3");
-    for (const index of emptyCells(module)) place(module, "player-1", index, solution[index]!);
     module.onPlayerReturn("player-3");
+    expect(module.isOver()).toBeNull();
+    module.onPlayerRemoved("player-3");
     pub = module.getPublicState();
-    expect(pub.phase).toBe("won");
+    expect(pub.phase).toBe("over");
     const result = module.isOver()!;
-    expect(result.ranking.map((r) => r.playerId)).toEqual(["player-1", "player-3"]);
-    expect(result.winnerPlayerIds).toEqual(["player-1", "player-3"]);
+    expect(result.ranking.map((r) => r.playerId)).toEqual(["player-1"]);
     expect(JSON.stringify(result)).not.toContain("player-2");
   });
 
   it("kicking a player after the game ended scrubs them from the result", () => {
-    const { module, solution } = startGame(2, { mistakeLimit: 1 });
+    const { module, solution } = startGame(2, { mistakeLimit: 1, difficulty: "easy" });
     const index = emptyCells(module)[0]!;
     place(module, "player-2", index, wrongValue(solution, index));
-    expect(module.getPublicState().phase).toBe("lost");
+    solveAll(module, "player-1", solution);
+    expect(module.getPublicState().phase).toBe("over");
     module.onPlayerRemoved("player-2");
     expect(JSON.stringify(module.isOver())).not.toContain("player-2");
     expect(JSON.stringify(module.getPublicState())).not.toContain("player-2");
@@ -515,7 +518,7 @@ describe("SudokuModule", () => {
   it("solo player can be the last one standing after everyone else is kicked", () => {
     const { module, solution } = startGame(8, { difficulty: "easy" });
     for (let i = 2; i <= 8; i += 1) module.onPlayerRemoved(`player-${i}`);
-    for (const index of emptyCells(module)) place(module, "player-1", index, solution[index]!);
+    solveAll(module, "player-1", solution);
     expect(module.isOver()!.winnerPlayerIds).toEqual(["player-1"]);
   });
 });
@@ -531,7 +534,7 @@ describe("Sudoku — QA#25 mistake limit out of range", () => {
   });
 });
 
-describe("Sudoku — stop vote (UX QA sudoku F5)", () => {
+describe("Sudoku — stop vote", () => {
   const vote = (module: SudokuModule, playerId: string, agree: boolean) =>
     act(module, playerId, SUDOKU_ACTIONS.voteEnd, { agree });
 
@@ -542,17 +545,26 @@ describe("Sudoku — stop vote (UX QA sudoku F5)", () => {
     expect(module.isOver()).toBeNull();
     vote(module, "player-2", true);
     const pub = module.getPublicState();
-    expect(pub.phase).toBe("lost");
+    expect(pub.phase).toBe("over");
     expect(pub.stopped).toBe(true);
     expect(pub.endVote).toBeNull();
     expect(pub.solution).toHaveLength(81);
-    expect(module.isOver()).toMatchObject({ winnerPlayerIds: [] });
+    expect(module.isOver()!.ranking).toHaveLength(3);
+  });
+
+  it("a finished (or knocked-out) player can still call and cast the vote", () => {
+    const { module, solution } = startGame(2, { difficulty: "easy" });
+    solveAll(module, "player-1", solution);
+    expect(act(module, "player-1", SUDOKU_ACTIONS.proposeEnd).ok).toBe(true);
+    vote(module, "player-2", true);
+    expect(module.getPublicState()).toMatchObject({ phase: "over", stopped: true });
+    expect(module.isOver()!.winnerPlayerIds).toEqual(["player-1"]);
   });
 
   it("solo: asking is enough", () => {
     const { module } = startGame(1);
     act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
-    expect(module.getPublicState()).toMatchObject({ phase: "lost", stopped: true });
+    expect(module.getPublicState()).toMatchObject({ phase: "over", stopped: true });
   });
 
   it("a rejected vote closes and starts a cooldown", () => {
@@ -567,13 +579,16 @@ describe("Sudoku — stop vote (UX QA sudoku F5)", () => {
     expect(act(module, "player-1", SUDOKU_ACTIONS.proposeEnd)).toMatchObject({ ok: false, detail: { key: "voteCooldown" } });
   });
 
-  it("a disconnected player does not deadlock the vote: the base is the connected players", () => {
-    const { module } = startGame(3);
-    module.onPlayerLeave("player-3");
+  it("a disconnected solver does not deadlock the end: the vote base is the connected players", () => {
+    const { module, solution } = startGame(3, { difficulty: "easy" });
+    solveAll(module, "player-1", solution);
+    solveAll(module, "player-2", solution);
+    module.onPlayerLeave("player-3"); // still solving, gone
+    expect(module.isOver()).toBeNull();
     act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
     expect(module.getPublicState().endVote).toMatchObject({ connectedCount: 2, needed: 2 });
     vote(module, "player-2", true);
-    expect(module.getPublicState().phase).toBe("lost");
+    expect(module.getPublicState().phase).toBe("over");
   });
 
   it("a voter dropping mid-vote re-counts it (2 of 4 → 2 of 3 passes)", () => {
@@ -582,7 +597,7 @@ describe("Sudoku — stop vote (UX QA sudoku F5)", () => {
     vote(module, "player-2", true);
     expect(module.getPublicState().phase).toBe("play"); // 2 of 4 needs 3
     module.onPlayerLeave("player-4");
-    expect(module.getPublicState().phase).toBe("lost"); // 2 of 3
+    expect(module.getPublicState().phase).toBe("over"); // 2 of 3
   });
 
   it("kicking the proposer leaves no ghost; kicking a no-voter can pass it", () => {
@@ -596,15 +611,15 @@ describe("Sudoku — stop vote (UX QA sudoku F5)", () => {
     act(second, "player-1", SUDOKU_ACTIONS.proposeEnd);
     vote(second, "player-2", true);
     second.onPlayerRemoved("player-4");
-    expect(second.getPublicState().phase).toBe("lost");
+    expect(second.getPublicState().phase).toBe("over");
   });
 
-  it("the board keeps working while a vote is open, and winning closes it", () => {
+  it("the boards keep working while a vote is open, and the natural end closes it", () => {
     const { module, solution } = startGame(3, { difficulty: "easy" });
     act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
-    for (const index of emptyCells(module)) place(module, "player-2", index, solution[index]!);
+    for (const id of ["player-1", "player-2", "player-3"]) solveAll(module, id, solution);
     const pub = module.getPublicState();
-    expect(pub.phase).toBe("won");
+    expect(pub.phase).toBe("over");
     expect(pub.endVote).toBeNull();
     expect(pub.stopped).toBe(false);
   });

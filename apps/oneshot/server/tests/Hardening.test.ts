@@ -604,7 +604,7 @@ describe("sudoku notes are private — no public re-broadcast", () => {
     const h = createHarness();
     const ids = startGame(h, "sudoku", 3);
     const pub = () => h.core.toState().activeGame!.publicState as shared.SudokuPublicState;
-    const index = pub().cells.findIndex((cell) => cell === 0);
+    const index = pub().givens.findIndex((cell) => cell === 0);
     const cell = { row: Math.floor(index / 9), col: index % 9 };
     const seqBefore = h.core.toState().activeGame!.actionSeq;
     h.states.length = 0;

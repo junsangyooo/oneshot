@@ -12,7 +12,9 @@ import { SUDOKU_PEERS, sudokuCandidateMask, sudokuNoteDigits } from "../../share
      `is-placed` `is-sel` `is-wrong`), my notes `.su-note[data-n]`,
      pad `.su-key[data-digit]` (`is-struck` `is-done` `is-noted`,
      aria-pressed = armed), `.su-erase`, `.su-hint`, mode radios 숫자 / 메모.
-   - status line: "실수 n/N" + progress chip "filled/81".
+   - status line: "실수 n/N" + progress chip "filled/81" (my own board).
+   - race: everyone gets the same puzzle on their OWN board; seats show only
+     progress ("n/81" · "n등" · "탈락"); first to finish ranks first.
 
    The solution never reaches the client while the game is in play, so the
    test solves the puzzle itself from the printed clues (a proper sudoku has
@@ -140,7 +142,9 @@ const mode = (page: Page, name: "숫자" | "메모") => page.locator(".scr--sudo
 const filledCount = async (page: Page): Promise<number> => (await readBoard(page)).filter((v) => v !== 0).length;
 
 test.describe("sudoku", () => {
-  test("place a correct digit, auto-clear notes, count a wrong attempt, keep notes private", async ({ browser }) => {
+  test("own boards: my digit stays mine, others see only progress; notes auto-clear; a wrong attempt costs only me", async ({
+    browser,
+  }) => {
     const { contexts, pages } = await openSeats(browser, 2);
     const [host, guest] = pages as [Page, Page];
     await startSudoku(pages);
@@ -149,12 +153,12 @@ test.describe("sudoku", () => {
     const solution = solve(clues);
     const given = clues.filter((v) => v !== 0).length;
     expect(given, "a 9×9 puzzle has clues and gaps").toBeGreaterThan(16);
-    expect(await readBoard(guest), "everyone sees the same board").toEqual(clues);
+    expect(await readBoard(guest), "everyone gets the same puzzle").toEqual(clues);
     await expect(statusTitle(host)).toHaveText("실수 0/3");
     await expect(progress(host)).toHaveText(`${given}/81`);
 
-    // T: the cell the guest will fill. P: an empty cell in the same row /
-    // column / box. Q: an empty cell that shares nothing with T.
+    // T: the cell both will fill. P: an empty cell in the same row / column /
+    // box. Q: an empty cell that shares nothing with T.
     const empties = clues.map((v, i) => (v === 0 ? i : -1)).filter((i) => i >= 0);
     const target = empties.find((i) => (SUDOKU_PEERS[i] ?? []).some((p) => clues[p] === 0))!;
     const value = solution[target]!;
@@ -173,7 +177,6 @@ test.describe("sudoku", () => {
     await cell(host, far).click();
     await key(host, value).click();
     await expect(cell(host, far).locator(`.su-note[data-n="${value}"]`)).toHaveCount(1);
-    // a note is not a placement
     await expect(cell(host, peer)).not.toHaveAttribute("data-value", /.+/);
     await expect(progress(host)).toHaveText(`${given}/81`);
 
@@ -181,47 +184,44 @@ test.describe("sudoku", () => {
     await guest.waitForTimeout(400);
     await expect(guest.locator(".scr--sudoku .su-note[data-n]")).toHaveCount(0);
 
-    // ---- the guest places the correct digit on T ----
+    // ---- the guest places the correct digit on T: only on the guest's board ----
     await cell(guest, target).click();
     await expect(cell(guest, target)).toHaveClass(/is-sel/);
     await key(guest, value).click();
-    for (const page of pages) {
-      await expect(cell(page, target)).toHaveAttribute("data-value", String(value));
-      await expect(cell(page, target)).toHaveClass(/is-placed/);
-      // no "who placed it" mark on the cell: contribution lives on the seat
-      await expect(cell(page, target).locator("i, .su-dot")).toHaveCount(0);
-      await expect(progress(page)).toHaveText(`${given + 1}/81`);
-      await expect(statusTitle(page)).toHaveText("실수 0/3");
-    }
-    // contribution shows on the guest's seat, for both viewers
-    await expect(host.locator(".gf-seat", { hasText: "지영" })).toContainText("1칸");
+    await expect(cell(guest, target)).toHaveAttribute("data-value", String(value));
+    await expect(cell(guest, target)).toHaveClass(/is-placed/);
+    await expect(progress(guest)).toHaveText(`${given + 1}/81`);
+    // the host's board is untouched — they see only the guest's progress on the seat
+    await expect(host.locator(".gf-seat", { hasText: "지영" })).toContainText(`${given + 1}/81`);
+    await expect(cell(host, target)).not.toHaveAttribute("data-value", /.+/);
+    await expect(progress(host)).toHaveText(`${given}/81`);
+    expect(await readBoard(host), "nobody else's digits reach my board").toEqual(clues);
+    // …and the guest's placement did not clear the host's notes
+    await expect(cell(host, peer).locator(`.su-note[data-n="${value}"]`)).toHaveCount(1);
 
-    // ---- the server stripped that digit from the host's notes in T's units only ----
+    // ---- the host places T on their own board: their notes in T's units clear ----
+    await mode(host, "숫자").click();
+    await cell(host, target).click();
+    await key(host, value).click();
+    await expect(cell(host, target)).toHaveAttribute("data-value", String(value));
     await expect(cell(host, peer).locator(`.su-note[data-n="${value}"]:not(.is-out)`)).toHaveCount(0);
     await expect(cell(host, peer).locator(`.su-note[data-n="${other}"]`)).toHaveCount(1);
     await expect(cell(host, far).locator(`.su-note[data-n="${value}"]:not(.is-out)`)).toHaveCount(1);
-    // the fading ghost is gone after its animation
     await expect(cell(host, peer).locator(".su-note.is-out")).toHaveCount(0, { timeout: 3_000 });
 
-    // ---- a wrong attempt: the cell stays empty, the shared counter moves ----
-    const board = await readBoard(host);
-    const wrong = findWrong(board, solution);
-    await mode(host, "숫자").click();
+    // ---- a wrong attempt: the cell stays empty, only MY counter moves ----
+    const wrong = findWrong(await readBoard(host), solution);
     await cell(host, wrong.index).click();
     await key(host, wrong.value).click();
-    for (const page of pages) await expect(statusTitle(page)).toHaveText("실수 1/3");
+    await expect(statusTitle(host)).toHaveText("실수 1/3");
+    await expect(statusTitle(guest)).toHaveText("실수 0/3");
     await expect(cell(host, wrong.index)).not.toHaveClass(/is-wrong/, { timeout: 3_000 });
-    for (const page of pages) {
-      await expect(cell(page, wrong.index)).not.toHaveAttribute("data-value", /.+/);
-      await expect(progress(page)).toHaveText(`${given + 1}/81`);
-    }
-    // the proven-wrong digit is struck out on the pad for that cell — for everyone
+    await expect(cell(host, wrong.index)).not.toHaveAttribute("data-value", /.+/);
+    await expect(progress(host)).toHaveText(`${given + 1}/81`);
+    // the proven-wrong digit is struck out on MY pad for that cell only
     await expect(key(host, wrong.value)).toHaveClass(/is-struck/);
     await expect(key(host, wrong.value)).toBeDisabled();
     await cell(guest, wrong.index).click();
-    await expect(key(guest, wrong.value)).toBeDisabled();
-    // …and only for that cell
-    await cell(guest, target).click();
     await expect(key(guest, wrong.value)).not.toHaveClass(/is-struck/);
 
     await closeAll(contexts);
@@ -303,7 +303,7 @@ test.describe("sudoku", () => {
     await page.keyboard.press("Escape");
     await expect(key(page, digit)).toHaveAttribute("aria-pressed", "false");
 
-    // ---- H spends one shared hint on a cell ----
+    // ---- H spends one of my hints on a cell ----
     await expect(page.locator(".scr--sudoku .su-hint")).toHaveText("힌트 3");
     await page.keyboard.press("KeyH");
     await expect(page.locator(".scr--sudoku .su-hint")).toHaveText("힌트 2");
@@ -314,7 +314,10 @@ test.describe("sudoku", () => {
     await closeAll(contexts);
   });
 
-  test("lobby options reach the game, and running out of mistakes ends it as a failure", async ({ browser }) => {
+  test("lobby options reach the game; the mistake limit knocks one out; the last solver finishing ends it with a ranking", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
     const { contexts, pages } = await openSeats(browser, 2);
     const [host, guest] = pages as [Page, Page];
 
@@ -340,12 +343,13 @@ test.describe("sudoku", () => {
 
     const clues = await readBoard(host);
     const solution = solve(clues);
-    // one correct cell for the guest, then five distinct mistakes by the host
-    const target = clues.findIndex((v) => v === 0);
-    await cell(guest, target).click();
-    await key(guest, solution[target]!).click();
-    await expect(cell(host, target)).toHaveAttribute("data-value", String(solution[target]));
+    const given = clues.filter((v) => v !== 0).length;
 
+    // ---- one correct cell for the host, then five distinct mistakes: out ----
+    const first = clues.findIndex((v) => v === 0);
+    await cell(host, first).click();
+    await key(host, solution[first]!).click();
+    await expect(cell(host, first)).toHaveAttribute("data-value", String(solution[first]));
     const used: number[] = [];
     for (let n = 1; n <= 5; n += 1) {
       const wrong = findWrong(await readBoard(host), solution, used);
@@ -354,20 +358,43 @@ test.describe("sudoku", () => {
       await key(host, wrong.value).click();
       if (n < 5) await expect(statusTitle(host)).toHaveText(`실수 ${n}/5`);
     }
+    await expect(statusTitle(host)).toHaveText("탈락");
+    await expect(host.locator(".scr--sudoku .gf-status")).toContainText("1명 푸는 중");
+    await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("탈락");
+    // the knocked-out board is frozen: the pad is locked
+    await expect(key(host, 1)).toBeDisabled();
+    await expect(host.locator(".scr--sudoku .su-hint")).toBeDisabled();
+    // the guest plays on
+    await expect(statusTitle(guest)).toHaveText("실수 0/5");
+    await expect(guest.locator(".scr--sudoku")).toBeVisible();
 
-    // the room moves to the results: a co-op failure, contributions in cells
+    // ---- the guest solves the whole board (digit keys) → the game ends ----
+    const todo = clues.map((v, i) => (v === 0 ? i : -1)).filter((i) => i >= 0);
+    for (const [n, i] of todo.entries()) {
+      await cell(guest, i).click();
+      await guest.keyboard.press(`Digit${solution[i]}`);
+      // the last digit ends the game: the board gives way to the results
+      if (n < todo.length - 1) await expect(cell(guest, i)).toHaveAttribute("data-value", String(solution[i]));
+      if (n === todo.length - 2) await expect(statusTitle(guest)).toHaveText("실수 0/5");
+    }
+
+    // the room moves to the results: the finisher wins, the knocked-out player is below
     for (const page of pages) {
       await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
-      await expect(page.locator(".results-headline")).toHaveText("실패");
-      await expect(page.locator(".results-summary")).toContainText("실수 5/5");
-      await expect(page.locator(".result-row", { hasText: "지영" })).toContainText("1칸");
-      await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText("0칸");
+      await expect(page.locator(".results-headline")).toHaveText("지영 우승!");
+      await expect(page.locator(".results-summary")).toContainText("쉬움");
+      await expect(page.locator(".result-row", { hasText: "지영" })).toContainText(/\d+:\d\d/);
+      await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText("탈락");
+      await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText("실수 5");
     }
+    const rows = await host.locator(".result-row").allInnerTexts();
+    expect(rows[0]).toContain("지영");
+    expect(given).toBeGreaterThan(16);
 
     await closeAll(contexts);
   });
 
-  test("no accidental shared mistakes: double tap, one-shot armed digit, a cell taken by a teammate; stop vote", async ({
+  test("no accidental mistakes: double tap, one-shot armed digit; stop vote ranks by cells filled", async ({
     browser,
   }) => {
     const { contexts, pages } = await openSeats(browser, 2);
@@ -408,16 +435,6 @@ test.describe("sudoku", () => {
     await expect(cell(host, c)).not.toHaveAttribute("data-value", /.+/);
     await expect(statusTitle(host)).toHaveText("실수 0/3");
 
-    // ---- a teammate fills the cell I am on: my next digit is swallowed, nothing is armed ----
-    await cell(guest, c).click();
-    await key(host, solution[c]!).click();
-    await expect(cell(guest, c)).toHaveAttribute("data-value", String(solution[c]));
-    await expect(guest.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(0);
-    const other = [1, 2, 3, 4, 5, 6, 7, 8, 9].find((d) => d !== solution[c])!;
-    await key(guest, other).click();
-    await expect(armedKeys(guest)).toHaveCount(0);
-    await expect(statusTitle(guest)).toHaveText("실수 0/3");
-
     // ---- a puzzle nobody wants to finish: anyone calls the vote, the board stays usable ----
     await host.getByRole("button", { name: "메뉴", exact: true }).click();
     await host.locator('[role="menuitem"][data-item="endVote"]').click();
@@ -426,9 +443,12 @@ test.describe("sudoku", () => {
     await cell(guest, d).click();
     await expect(cell(guest, d)).toHaveClass(/is-sel/);
     await guest.locator(".gf-vote__yes").click();
+    // stopped early: whoever filled more ranks first
     for (const page of pages) {
       await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
-      await expect(page.locator(".results-headline")).toHaveText("중단");
+      await expect(page.locator(".results-headline")).toHaveText("호스트 우승!");
+      await expect(page.locator(".results-summary")).toContainText("투표로 종료");
+      await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText(`${clues.filter((v) => v !== 0).length + 2}/81`);
     }
 
     // ---- "한 판 더": straight into a new board, without an error toast ----

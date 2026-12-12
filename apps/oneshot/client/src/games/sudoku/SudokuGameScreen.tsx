@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { SudokuPrivateState, SudokuPublicState } from "@oneshot/shared";
+import type { SudokuBoardState, SudokuPrivateState, SudokuPublicState } from "@oneshot/shared";
 import {
   SUDOKU_ACTIONS,
   SUDOKU_PEERS,
   sudokuCol,
+  sudokuRemainingCounts,
   sudokuConflicts,
   sudokuHasNote,
   sudokuNoteBit,
@@ -29,7 +30,6 @@ const FRESH_MS = 700; // the "just placed" ring on a correct cell
 const NOTE_OUT_MS = 420; // a note digit fading away after an auto-clear
 const PENDING_MAX_MS = 5000; // an optimistic digit nobody answered for
 const OVERLAY_MAX_MS = 2500; // optimistic notes the server never confirmed
-const TAKEN_GUARD_MS = 1200; // digits ignored right after a teammate took my cell
 
 const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 const ROWS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -81,16 +81,20 @@ const Notes = ({ mask, out, hot }: { mask: number; out: number; hot: number | nu
 
 type BoardProps = {
   pub: SudokuPublicState;
+  /** my own board (a spectator gets a read-only copy of the givens) */
+  board: SudokuBoardState;
   notes: number[];
-  currentPlayerId: string | null;
+  /** finished, knocked out or watching: the board can be looked at, not changed */
+  readOnly: boolean;
 };
 
 /* Board + number pad. Everything here is input convenience on top of the
    server's state: the server alone decides whether a digit is right. */
 const SudokuBoard = ({
   pub,
+  board,
   notes: serverNotes,
-  currentPlayerId,
+  readOnly,
   lastResult,
 }: BoardProps & {
   lastResult: SudokuPrivateState["lastResult"];
@@ -123,7 +127,6 @@ const SudokuBoard = ({
   const cellEls = useRef<Array<HTMLButtonElement | null>>([]);
   const flashKey = useRef(0);
   const selfRemoved = useRef<Record<number, number>>({});
-  const takenUntil = useRef(0);
   useEffect(
     () => () => {
       for (const id of Object.values(timers.current)) window.clearTimeout(id);
@@ -131,7 +134,7 @@ const SudokuBoard = ({
     [],
   );
 
-  const { cells, wrongMasks, remaining } = pub;
+  const { cells, wrongMasks, remaining } = board;
   const noteMode = mode === "note";
 
   const act = (type: string, payload?: unknown) =>
@@ -180,7 +183,7 @@ const SudokuBoard = ({
   }, [serverNotes]);
 
   // events below fire once per sequence number and read the rest as of then
-  const live = useLatest({ lastResult, pub, currentPlayerId, showWrong, cells, shown, sel });
+  const live = useLatest({ lastResult, board, showWrong, cells, shown, sel });
 
   // a rejected action changes no state: drop every optimistic layer
   const seenError = useRef(errorSeq);
@@ -191,7 +194,7 @@ const SudokuBoard = ({
     setOverlay({});
     setHintBusy(false);
   }, [errorSeq]);
-  useEffect(() => setHintBusy(false), [pub.hintsLeft]);
+  useEffect(() => setHintBusy(false), [board.hintsLeft]);
   // a hint request that got no answer (lost message) must not keep the button dead
   useLockRelease(hintBusy, () => setHintBusy(false));
 
@@ -208,33 +211,16 @@ const SudokuBoard = ({
       showWrong(index, lastResult.value);
   }, [resultSeq, live]);
 
-  // someone else's mistake is public: show it in its cell for a moment
-  const seenMistake = useRef(pub.lastMistake?.seq ?? 0);
-  const mistakeSeq = pub.lastMistake?.seq;
-  useEffect(() => {
-    const { pub, currentPlayerId, showWrong } = live.current;
-    const event = pub.lastMistake;
-    if (!event || event.seq === seenMistake.current) return;
-    seenMistake.current = event.seq;
-    if (event.playerId !== currentPlayerId) showWrong(event.row * 9 + event.col, event.value);
-  }, [mistakeSeq, live]);
-
-  // a correct placement (anyone's, or a hint): ring the cell, and mirror the
+  // a correct placement on my board (or a hint): pop the digit, and mirror the
   // server's note auto-clear onto my unconfirmed note edits
-  const seenPlacement = useRef(pub.lastPlacement?.seq ?? 0);
-  const placementSeq = pub.lastPlacement?.seq;
+  const seenPlacement = useRef(board.lastPlacement?.seq ?? 0);
+  const placementSeq = board.lastPlacement?.seq;
   useEffect(() => {
-    const event = live.current.pub.lastPlacement;
+    const event = live.current.board.lastPlacement;
     if (!event || event.seq === seenPlacement.current) return;
     seenPlacement.current = event.seq;
     const index = event.row * 9 + event.col;
     const bit = sudokuNoteBit(event.value);
-    // Someone else filled the cell I was on: let go of it, and swallow the
-    // digit I was about to tap — it must not turn into an armed digit.
-    if (event.playerId !== live.current.currentPlayerId && index === live.current.sel) {
-      setSel(null);
-      takenUntil.current = Date.now() + TAKEN_GUARD_MS;
-    }
     setOverlay((prev) => {
       let next = without(prev, index);
       for (const peer of SUDOKU_PEERS[index] ?? []) {
@@ -287,7 +273,7 @@ const SudokuBoard = ({
 
   /* ---------- actions ---------- */
   const place = (index: number, value: number) => {
-    if (cells[index] !== 0 || index in pending) return;
+    if (readOnly || cells[index] !== 0 || index in pending) return;
     // already proven wrong here: free to see, pointless to send
     if (sudokuHasNote(wrongMasks[index] ?? 0, value)) {
       showWrong(index, value);
@@ -313,7 +299,7 @@ const SudokuBoard = ({
   };
 
   const toggleNote = (index: number, value: number) => {
-    if (cells[index] !== 0) return;
+    if (readOnly || cells[index] !== 0) return;
     const current = shown[index] ?? 0;
     const bit = sudokuNoteBit(value);
     const on = (current & bit) === 0;
@@ -325,7 +311,7 @@ const SudokuBoard = ({
 
   const eraseNotes = (index: number) => {
     const current = shown[index] ?? 0;
-    if (cells[index] !== 0 || current === 0) return;
+    if (readOnly || cells[index] !== 0 || current === 0) return;
     selfRemoved.current[index] = (selfRemoved.current[index] ?? 0) | current;
     setOverlay((prev) => ({ ...prev, [index]: 0 }));
     armOverlayTimeout();
@@ -333,7 +319,7 @@ const SudokuBoard = ({
   };
 
   const askHint = () => {
-    if (pub.hintsLeft <= 0 || hintBusy || pub.emptyCount === 0) return;
+    if (readOnly || board.hintsLeft <= 0 || hintBusy || board.emptyCount === 0) return;
     setHintBusy(true);
     // the selected empty cell if there is one; otherwise the server picks
     act(
@@ -350,8 +336,8 @@ const SudokuBoard = ({
      mode it stays armed — notes cost nothing. The erase slot turns into
      "{d} 취소" while a digit is armed. */
   const inputDigit = (digit: number, asNote: boolean) => {
+    if (readOnly) return;
     if ((remaining[digit - 1] ?? 0) <= 0) return; // all nine are on the board
-    if (Date.now() < takenUntil.current) return;
     if (sel === null || cells[sel] !== 0) {
       setSel(null);
       setArmed((current) => (current === digit ? null : digit));
@@ -464,7 +450,7 @@ const SudokuBoard = ({
   const selEmpty = sel !== null && selValue === 0;
   const selWrong = selEmpty ? (wrongMasks[sel] ?? 0) : 0;
   const selNotes = selEmpty ? (shown[sel] ?? 0) : 0;
-  const hintCells = useMemo(() => new Set(pub.hintCells), [pub.hintCells]);
+  const hintCells = useMemo(() => new Set(board.hintCells), [board.hintCells]);
 
   const cellLabel = (index: number, value: number): string => {
     const where = fmt(t("sudoku.cell"), { r: sudokuRow(index) + 1, c: sudokuCol(index) + 1 });
@@ -536,7 +522,8 @@ const SudokuBoard = ({
         </div>
       </div>
 
-      <div className="su-controls">
+      {/* finished, knocked out or watching: the controls stay in place, dimmed and locked */}
+      <div className="su-controls" data-locked={readOnly ? "1" : undefined}>
         <div className="su-modes">
           <Segmented<Mode>
             label={t("sudoku.mode")}
@@ -587,7 +574,7 @@ const SudokuBoard = ({
                 data-digit={d}
                 aria-pressed={armed === d}
                 aria-label={fmt(t("sudoku.pad.digit"), { d, n: left })}
-                disabled={struck || done}
+                disabled={readOnly || struck || done}
                 onClick={() => inputDigit(d, noteMode)}
               >
                 <b className="su-key__digit">{d}</b>
@@ -613,20 +600,38 @@ const SudokuBoard = ({
           ) : (
             <Button
               className="su-erase"
-              disabled={!selEmpty || selNotes === 0}
+              disabled={readOnly || !selEmpty || selNotes === 0}
               onClick={() => (sel !== null ? eraseNotes(sel) : undefined)}
             >
               {t("sudoku.erase")}
             </Button>
           )}
-          <Button className="su-hint" disabled={pub.hintsLeft <= 0 || hintBusy} onClick={askHint}>
-            {fmt(t("sudoku.hint"), { n: pub.hintsLeft })}
+          <Button
+            className="su-hint"
+            disabled={readOnly || board.hintsLeft <= 0 || hintBusy}
+            onClick={askHint}
+          >
+            {fmt(t("sudoku.hint"), { n: board.hintsLeft })}
           </Button>
         </div>
       </div>
     </div>
   );
 };
+
+/* a spectator sees the shared puzzle (the givens), never anybody's board */
+const givensBoard = (pub: SudokuPublicState): SudokuBoardState => ({
+  cells: [...pub.givens],
+  hintCells: [],
+  wrongMasks: Array<number>(81).fill(0),
+  mistakes: 0,
+  hintsLeft: pub.hintsTotal,
+  remaining: sudokuRemainingCounts(pub.givens),
+  emptyCount: 81 - pub.givenCount,
+  status: "playing",
+  finishedAt: null,
+  lastPlacement: null,
+});
 
 export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
@@ -635,7 +640,7 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
   const frame = { gameId: "sudoku" as const, roomState, currentPlayerId, className: "scr--sudoku" };
 
-  if (!pub || !Array.isArray(pub.cells)) {
+  if (!pub || !Array.isArray(pub.givens) || !Array.isArray(pub.players)) {
     return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
   }
 
@@ -643,24 +648,55 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const priv = privateState as Partial<SudokuPrivateState> | null | undefined;
   const notes = Array.isArray(priv?.notes) && priv.notes.length === 81 ? priv.notes : EMPTY_NOTES;
   const lastResult = priv?.lastResult ?? null;
+  const ownBoard =
+    priv?.board && Array.isArray(priv.board.cells) && priv.board.cells.length === 81
+      ? priv.board
+      : null;
+  const board = ownBoard ?? givensBoard(pub);
 
   const tally = new Map(pub.players.map((p) => [p.playerId, p]));
+  const me = currentPlayerId ? tally.get(currentPlayerId) : undefined;
+  const seated = !!me;
+  const solving = pub.players.filter((p) => p.status === "playing").length;
+  const readOnly = !ownBoard || board.status !== "playing" || pub.phase !== "play";
   const limited = pub.mistakeLimit > 0;
-  const danger = limited && pub.mistakes >= pub.mistakeLimit - 1 && pub.mistakes > 0;
+  const danger =
+    !readOnly && limited && board.mistakes >= pub.mistakeLimit - 1 && board.mistakes > 0;
 
-  const status: FrameStatus = {
-    title: limited
-      ? fmt(t("sudoku.status.mistakes"), { n: pub.mistakes, N: pub.mistakeLimit })
-      : fmt(t("sudoku.status.mistakesFree"), { n: pub.mistakes }),
-    progress: `${81 - pub.emptyCount}/81`,
-    end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
-  };
+  const status: FrameStatus =
+    ownBoard && board.status === "done"
+      ? {
+          title: fmt(t("sudoku.status.done"), { n: me?.place ?? 0 }),
+          detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
+          end: board.finishedAt ? (
+            <Chip kind="timer" icon="clock" className="su-timer">
+              {formatElapsed(board.finishedAt - pub.startedAt)}
+            </Chip>
+          ) : null,
+        }
+      : ownBoard && board.status === "out"
+        ? {
+            title: t("sudoku.status.out"),
+            detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
+            progress: `${81 - board.emptyCount}/81`,
+          }
+        : ownBoard
+          ? {
+              title: limited
+                ? fmt(t("sudoku.status.mistakes"), { n: board.mistakes, N: pub.mistakeLimit })
+                : fmt(t("sudoku.status.mistakesFree"), { n: board.mistakes }),
+              progress: `${81 - board.emptyCount}/81`,
+              end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
+            }
+          : {
+              title: fmt(t("sudoku.status.waiting"), { n: solving }),
+              end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
+            };
 
-  /* a long puzzle nobody wants to finish: anyone at the table may call a vote
-     to stop (connected players only count, like every other end vote) */
+  /* someone taking too long: anyone at the table (finished players too) may
+     call a vote to stop (connected players only count, like every other end vote) */
   const act = (type: string, payload?: unknown) =>
     send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
-  const seated = !!currentPlayerId && tally.has(currentPlayerId);
   const vote = pub.phase === "play" ? (pub.endVote ?? null) : null;
   const connectedIds = pub.players
     .map((p) => p.playerId)
@@ -683,6 +719,14 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
         ]
       : [];
 
+  const seatCount = (id: string): string => {
+    const p = tally.get(id);
+    if (!p) return "";
+    if (p.status === "done") return fmt(t("sudoku.seat.done"), { n: p.place ?? 0 });
+    if (p.status === "out") return t("sudoku.seat.out");
+    return `${pub.givenCount + p.filled}/81`;
+  };
+
   return (
     <GameFrame
       {...frame}
@@ -703,18 +747,17 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
       status={status}
       stageBare
       players={{
-        // everyone fills at once: there is no order to number
+        // everyone solves at once: there is no order to number
         unordered: true,
-        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({
-          count: fmt(t("sudoku.seat.count"), { n: tally.get(p.id)?.placed ?? 0 }),
-        })),
+        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({ count: seatCount(p.id) })),
       }}
     >
       <SudokuBoard
         pub={pub}
+        board={board}
         notes={notes}
         lastResult={lastResult}
-        currentPlayerId={currentPlayerId}
+        readOnly={readOnly}
       />
     </GameFrame>
   );

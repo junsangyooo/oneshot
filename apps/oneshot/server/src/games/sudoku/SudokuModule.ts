@@ -5,10 +5,12 @@ import type {
   GameResult,
   PublicPlayerState,
   SudokuActionFeedbackKind,
+  SudokuBoardState,
   SudokuCellEvent,
   SudokuDifficulty,
   SudokuOptions,
   SudokuPhase,
+  SudokuPlayerStatus,
   SudokuPrivateState,
   SudokuPublicState,
 } from "@oneshot/shared";
@@ -51,22 +53,39 @@ const clampInt = (value: unknown, min: number, max: number, fallback: number): n
 const intInRange = (value: unknown, min: number, max: number, fallback: number): number =>
   typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
 
-type Tally = { placed: number; mistakes: number; hints: number };
+/** One player's own copy of the puzzle. */
+type Board = {
+  cells: number[];
+  wrongMasks: number[];
+  hintCells: Set<number>;
+  notes: number[];
+  mistakes: number;
+  placed: number; // correct digits typed (hints excluded)
+  hints: number; // hints spent
+  hintsLeft: number;
+  status: SudokuPlayerStatus;
+  finishedAt: number | null;
+  place: number | null; // finishing order among completers
+  lastPlacement: (SudokuCellEvent & { hint: boolean }) | null;
+  lastResult: SudokuPrivateState["lastResult"];
+};
 
-// Sudoku(스도쿠) — cooperative: everyone fills ONE shared board, no turns.
+// Sudoku(스도쿠) — race: everyone gets the SAME puzzle and solves it on their
+// own board. No turns.
 //
 // Authoritative: the puzzle is generated from the injected seed and the
 // solution never leaves this module while the game is in play (it is revealed
-// in public state only after the game ended). Pencil notes are per player and
-// private (getStateFor only).
+// in public state only after the game ended). Every board is private
+// (getStateFor only); the public state carries progress counts, never cells.
 //
-// There is no phase that waits on a specific player, so a disconnect or a kick
-// can never stall the game: onPlayerLeave/Return are no-ops and
-// onPlayerRemoved only scrubs that player's id (their filled cells stay).
+// Ranking: completers by finishing order; then everyone else (knocked out by
+// the mistake limit, or still solving when the end vote passed) by cells
+// filled — equal counts share a rank.
 //
-// The room does not forward ActionResult.events, so everything the UI needs is
-// mirrored into state: `lastMistake` / `lastPlacement` (public, seq-stamped)
-// and `lastResult` (private — soft outcomes like "already filled").
+// The game ends when nobody is still solving, or by the end vote. Nothing
+// waits on one player's ACTION, but "nobody is still solving" does wait on a
+// slow or dropped solver: the end vote (connected players only, AGENTS §4-B)
+// is the way out, and finished players are still seated and can vote.
 export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState, SudokuPrivateState> {
   readonly id = "sudoku" as const;
   readonly minPlayers = 1;
@@ -79,24 +98,15 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
   private grade: SudokuDifficulty = defaultSudokuOptions.difficulty;
   private mistakeLimit = defaultSudokuOptions.mistakeLimit;
   private hintsTotal = defaultSudokuOptions.hints;
-  private hintsLeft = defaultSudokuOptions.hints;
   private showTimer = defaultSudokuOptions.showTimer;
 
   private solution: number[] = []; // SECRET while phase === "play"
   private givens: number[] = [];
-  private cells: number[] = [];
-  private filledBy: Array<string | null> = [];
-  private hintCells = new Set<number>();
-  private wrongMasks: number[] = [];
-  private mistakes = 0;
   private startedAt = 0;
   private endedAt: number | null = null;
+  private finishers = 0;
 
-  private tallies = new Map<string, Tally>();
-  private notes = new Map<string, number[]>();
-  private lastResults = new Map<string, NonNullable<SudokuPrivateState["lastResult"]>>();
-  private lastMistake: SudokuCellEvent | null = null;
-  private lastPlacement: (SudokuCellEvent & { hint: boolean }) | null = null;
+  private boards = new Map<string, Board>();
   private seq = 0;
 
   private result: GameResult | null = null;
@@ -119,7 +129,6 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       : defaultSudokuOptions.difficulty;
     this.mistakeLimit = intInRange(raw.mistakeLimit, 0, SUDOKU_MISTAKE_LIMIT_MAX, defaultSudokuOptions.mistakeLimit);
     this.hintsTotal = clampInt(raw.hints, 0, SUDOKU_HINTS_MAX, defaultSudokuOptions.hints);
-    this.hintsLeft = this.hintsTotal;
     this.showTimer = typeof raw.showTimer === "boolean" ? raw.showTimer : defaultSudokuOptions.showTimer;
 
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
@@ -129,20 +138,11 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     this.solution = generated.solution;
     this.grade = generated.grade;
     this.givens = [...generated.puzzle];
-    this.cells = [...generated.puzzle];
-    this.filledBy = Array<string | null>(81).fill(null);
-    this.hintCells = new Set();
-    this.wrongMasks = Array<number>(81).fill(0);
-    this.mistakes = 0;
+    this.boards = new Map(this.players.map((p) => [p.id, this.freshBoard()]));
     this.phase = "play";
     this.startedAt = Date.now();
     this.endedAt = null;
-
-    this.tallies = new Map(this.players.map((p) => [p.id, { placed: 0, mistakes: 0, hints: 0 }]));
-    this.notes = new Map(this.players.map((p) => [p.id, Array<number>(81).fill(0)]));
-    this.lastResults = new Map();
-    this.lastMistake = null;
-    this.lastPlacement = null;
+    this.finishers = 0;
     this.seq = 0;
     this.result = null;
     this.endVote = null;
@@ -151,109 +151,130 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     this.stopped = false;
   }
 
+  private freshBoard(): Board {
+    return {
+      cells: [...this.givens],
+      wrongMasks: Array<number>(81).fill(0),
+      hintCells: new Set(),
+      notes: Array<number>(81).fill(0),
+      mistakes: 0,
+      placed: 0,
+      hints: 0,
+      hintsLeft: this.hintsTotal,
+      status: "playing",
+      finishedAt: null,
+      place: null,
+      lastPlacement: null,
+      lastResult: null,
+    };
+  }
+
   handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult {
     const { playerId, action } = input;
-    if (!this.tallies.has(playerId)) return fail("INVALID_ACTION", "참가자 아님");
+    const board = this.boards.get(playerId);
+    if (!board) return fail("INVALID_ACTION", "참가자 아님");
     // A late input that crossed the end of the game: stale, not an error.
     if (this.phase !== "play") return fail("STALE_ACTION", "이미 끝난 게임");
     switch (action.type) {
-      case SUDOKU_ACTIONS.place:
-        return this.place(playerId, action.payload);
-      case SUDOKU_ACTIONS.note:
-        return this.note(playerId, action.payload);
-      case SUDOKU_ACTIONS.clearNotes:
-        return this.clearNotes(playerId, action.payload);
-      case SUDOKU_ACTIONS.hint:
-        return this.hint(playerId, action.payload);
       case SUDOKU_ACTIONS.proposeEnd:
         return this.proposeEnd(playerId);
       case SUDOKU_ACTIONS.voteEnd:
         return this.voteEnd(playerId, action.payload);
       default:
+    }
+    // My board is finished (completed or knocked out): a late tap is stale.
+    if (board.status !== "playing") return fail("STALE_ACTION", "이미 끝난 판");
+    switch (action.type) {
+      case SUDOKU_ACTIONS.place:
+        return this.place(playerId, board, action.payload);
+      case SUDOKU_ACTIONS.note:
+        return this.note(board, action.payload);
+      case SUDOKU_ACTIONS.clearNotes:
+        return this.clearNotes(board, action.payload);
+      case SUDOKU_ACTIONS.hint:
+        return this.hint(playerId, board, action.payload);
+      default:
         return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 
-  // ---- place a digit: right = permanent + credited, wrong = shared mistake ----
-  private place(playerId: string, payload: unknown): ActionResult {
+  // ---- place a digit on MY board: right = filled, wrong = one of my lives ----
+  private place(playerId: string, board: Board, payload: unknown): ActionResult {
     if (!isSudokuPlacePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자 오류");
     const { row, col, value } = payload;
     const index = sudokuIndex(row, col);
 
-    // Someone got there first — soft result, never a mistake.
-    if (this.cells[index] !== 0) {
-      this.feedback(playerId, "alreadyFilled", index, value);
-      return ok([{ type: "sudoku:alreadyFilled", payload: { playerId, row, col, value } }]);
+    // a repeated send for a cell I already filled — soft, never a mistake
+    if (board.cells[index] !== 0) {
+      this.feedback(board, "alreadyFilled", index, value);
+      return okPrivate();
     }
 
     if (this.solution[index] !== value) {
       const bit = 1 << (value - 1);
-      // Already proven wrong for this cell — everyone can see it, so a repeat costs nothing.
-      if ((this.wrongMasks[index] ?? 0) & bit) {
-        this.feedback(playerId, "knownWrong", index, value);
-        return ok([{ type: "sudoku:knownWrong", payload: { playerId, row, col, value } }]);
+      // Already proven wrong for this cell on my board — a repeat costs nothing.
+      if ((board.wrongMasks[index] ?? 0) & bit) {
+        this.feedback(board, "knownWrong", index, value);
+        return okPrivate();
       }
-      this.wrongMasks[index] = (this.wrongMasks[index] ?? 0) | bit;
-      this.mistakes += 1;
-      this.tally(playerId).mistakes += 1;
-      this.lastMistake = { seq: this.nextSeq(), playerId, row, col, value, at: Date.now() };
-      this.feedback(playerId, "wrong", index, value);
-      if (this.mistakeLimit > 0 && this.mistakes >= this.mistakeLimit) this.finish("lost");
-      return ok([
-        { type: "sudoku:mistake", payload: { playerId, row, col, value, mistakes: this.mistakes } },
-      ]);
+      board.wrongMasks[index] = (board.wrongMasks[index] ?? 0) | bit;
+      board.mistakes += 1;
+      this.feedback(board, "wrong", index, value);
+      if (this.mistakeLimit > 0 && board.mistakes >= this.mistakeLimit) {
+        board.status = "out";
+        board.finishedAt = Date.now();
+        this.checkAllFinished();
+      }
+      return ok([{ type: "sudoku:mistake", payload: { playerId, row, col, value, mistakes: board.mistakes } }]);
     }
 
-    this.tally(playerId).placed += 1;
-    this.fill(index, playerId, false);
-    this.feedback(playerId, "placed", index, value);
+    board.placed += 1;
+    this.fill(board, index, false);
+    this.feedback(board, "placed", index, value);
     return ok([{ type: "sudoku:placed", payload: { playerId, row, col, value } }]);
   }
 
   // ---- private pencil notes ----
-  private note(playerId: string, payload: unknown): ActionResult {
+  private note(board: Board, payload: unknown): ActionResult {
     if (!isSudokuNotePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자 오류");
     const index = sudokuIndex(payload.row, payload.col);
-    if (this.cells[index] !== 0) return fail("INVALID_ACTION", "채워진 칸은 메모 불가", { key: "sudoku.noteFilled" });
-    const mine = this.notesOf(playerId);
+    if (board.cells[index] !== 0) return fail("INVALID_ACTION", "채워진 칸은 메모 불가", { key: "sudoku.noteFilled" });
     const bit = 1 << (payload.value - 1);
-    const current = mine[index] ?? 0;
+    const current = board.notes[index] ?? 0;
     const on = payload.on ?? (current & bit) === 0;
-    mine[index] = on ? current | bit : current & ~bit;
+    board.notes[index] = on ? current | bit : current & ~bit;
     return okPrivate();
   }
 
-  private clearNotes(playerId: string, payload: unknown): ActionResult {
+  private clearNotes(board: Board, payload: unknown): ActionResult {
     if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸 오류");
-    this.notesOf(playerId)[sudokuIndex(payload.row, payload.col)] = 0;
+    board.notes[sudokuIndex(payload.row, payload.col)] = 0;
     return okPrivate();
   }
 
-  // ---- shared hint: reveal one correct cell (the asked one, else a random empty one) ----
-  private hint(playerId: string, payload: unknown): ActionResult {
-    if (this.hintsLeft <= 0) return fail("INVALID_ACTION", "남은 힌트 없음", { key: "sudoku.noHints" });
+  // ---- my hint: reveal one correct cell on my board (the asked one, else a random empty one) ----
+  private hint(playerId: string, board: Board, payload: unknown): ActionResult {
+    if (board.hintsLeft <= 0) return fail("INVALID_ACTION", "남은 힌트 없음", { key: "sudoku.noHints" });
     let index: number;
     if (payload === undefined || payload === null) {
       const empty: number[] = [];
-      for (let i = 0; i < 81; i += 1) if (this.cells[i] === 0) empty.push(i);
+      for (let i = 0; i < 81; i += 1) if (board.cells[i] === 0) empty.push(i);
       if (empty.length === 0) return fail("INVALID_ACTION", "빈 칸 없음");
       index = this.randomizer.pick(empty);
     } else {
       if (!isSudokuCellPayload(payload)) return fail("INVALID_ACTION", "칸 오류");
       index = sudokuIndex(payload.row, payload.col);
-      if (this.cells[index] !== 0) return fail("INVALID_ACTION", "이미 채워진 칸", { key: "sudoku.filled" });
+      if (board.cells[index] !== 0) return fail("INVALID_ACTION", "이미 채워진 칸", { key: "sudoku.filled" });
     }
-    this.hintsLeft -= 1;
-    this.tally(playerId).hints += 1;
-    this.fill(index, playerId, true);
-    const value = this.cells[index] ?? 0;
-    this.feedback(playerId, "hint", index, value);
-    return ok([
-      { type: "sudoku:hint", payload: { playerId, row: sudokuRow(index), col: sudokuCol(index), value } },
-    ]);
+    board.hintsLeft -= 1;
+    board.hints += 1;
+    const value = this.solution[index] ?? 0;
+    this.fill(board, index, true);
+    this.feedback(board, "hint", index, value);
+    return ok([{ type: "sudoku:hint", payload: { playerId, row: sudokuRow(index), col: sudokuCol(index), value } }]);
   }
 
-  // ---- anyone: vote to stop a puzzle nobody wants to finish ----
+  // ---- anyone seated: vote to stop when someone takes too long ----
   private proposeEnd(playerId: string): ActionResult {
     if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
     if (Date.now() < this.voteCooldownUntil) {
@@ -294,7 +315,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     if (tally.agreeCount >= tally.needed) {
       this.endVote = null;
       this.stopped = true;
-      this.finish("lost");
+      this.finish();
       return;
     }
     // Cannot pass any more even if everyone still undecided says yes → rejected.
@@ -305,68 +326,78 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     }
   }
 
-  /** Write the correct digit into a cell and run the note auto-clear for everyone. */
-  private fill(index: number, playerId: string, hint: boolean): void {
+  /** Write the correct digit into my cell and clear my notes it makes pointless. */
+  private fill(board: Board, index: number, hint: boolean): void {
     const value = this.solution[index] ?? 0;
-    this.cells[index] = value;
-    this.wrongMasks[index] = 0;
-    // Hint cells are nobody's contribution.
-    this.filledBy[index] = hint ? null : playerId;
-    if (hint) this.hintCells.add(index);
-
-    // Convenience rule: the placed digit disappears from EVERY player's notes
-    // in the same row / column / box, and the filled cell loses all its notes.
+    board.cells[index] = value;
+    board.wrongMasks[index] = 0;
+    if (hint) board.hintCells.add(index);
+    // Convenience rule: the placed digit disappears from my notes in the same
+    // row / column / box, and the filled cell loses all its notes.
     const bit = 1 << (value - 1);
-    const peers = sudokuPeers(index);
-    for (const mine of this.notes.values()) {
-      mine[index] = 0;
-      for (const peer of peers) mine[peer] = (mine[peer] ?? 0) & ~bit;
-    }
-
-    this.lastPlacement = {
+    board.notes[index] = 0;
+    for (const peer of sudokuPeers(index)) board.notes[peer] = (board.notes[peer] ?? 0) & ~bit;
+    board.lastPlacement = {
       seq: this.nextSeq(),
-      playerId,
       row: sudokuRow(index),
       col: sudokuCol(index),
       value,
       at: Date.now(),
       hint,
     };
-    if (this.cells.every((cell) => cell !== 0)) this.finish("won");
+    if (board.cells.every((cell) => cell !== 0)) {
+      board.status = "done";
+      board.finishedAt = Date.now();
+      this.finishers += 1;
+      board.place = this.finishers;
+      this.checkAllFinished();
+    }
   }
 
-  private finish(phase: "won" | "lost"): void {
-    this.phase = phase;
+  private checkAllFinished(): void {
+    if (this.phase !== "play") return;
+    if (this.players.length > 0 && this.players.every((p) => this.boards.get(p.id)?.status !== "playing")) this.finish();
+  }
+
+  private finish(): void {
+    this.phase = "over";
     this.endVote = null;
     this.endedAt = Date.now();
     this.result = this.buildResult();
   }
 
-  /** Cooperative outcome; the ranking is by contribution (cells placed − mistakes). */
+  private filledOf(board: Board): number {
+    let filled = 0;
+    for (let i = 0; i < 81; i += 1) if (this.givens[i] === 0 && board.cells[i] !== 0) filled += 1;
+    return filled;
+  }
+
+  /** Completers by finishing order; then the rest by cells filled (ties share a rank). */
   private buildResult(): GameResult {
-    const scored = this.players.map((p) => {
-      const t = this.tally(p.id);
-      return { playerId: p.id, score: t.placed - t.mistakes, placed: t.placed, seat: p.seatIndex };
+    const entries = this.players.map((p) => {
+      const board = this.boards.get(p.id) ?? this.freshBoard();
+      return { playerId: p.id, board, filled: this.filledOf(board), seat: p.seatIndex };
     });
-    scored.sort((l, r) => r.score - l.score || r.placed - l.placed || l.seat - r.seat);
-    let rank = 0;
+    const done = entries
+      .filter((e) => e.board.status === "done")
+      .sort((l, r) => (l.board.place ?? 0) - (r.board.place ?? 0));
+    const rest = entries
+      .filter((e) => e.board.status !== "done")
+      .sort((l, r) => r.filled - l.filled || l.board.mistakes - r.board.mistakes || l.seat - r.seat);
+    const ranking: GameResult["ranking"] = done.map((e, i) => ({ playerId: e.playerId, rank: i + 1, scoreDelta: e.filled }));
+    let rank = done.length;
     let previous: number | null = null;
-    const ranking = scored.map((entry, position) => {
-      if (previous === null || entry.score !== previous) {
-        rank = position + 1;
-        previous = entry.score;
+    rest.forEach((e, i) => {
+      if (previous === null || e.filled !== previous) {
+        rank = done.length + i + 1;
+        previous = e.filled;
       }
-      return { playerId: entry.playerId, rank, scoreDelta: entry.score };
+      ranking.push({ playerId: e.playerId, rank, scoreDelta: e.filled });
     });
     return {
       ranking,
-      winnerPlayerIds: this.phase === "won" ? this.players.map((p) => p.id) : [],
-      summary:
-        this.phase === "won"
-          ? "스도쿠를 함께 완성했어요!"
-          : this.stopped
-            ? "투표로 그만뒀어요."
-            : "실수 한도를 넘어 실패했어요.",
+      winnerPlayerIds: ranking.filter((r) => r.rank === 1).map((r) => r.playerId),
+      summary: this.stopped ? "투표로 끝났어요." : "모두 끝났어요.",
     };
   }
 
@@ -375,32 +406,8 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     return this.seq;
   }
 
-  private tally(playerId: string): Tally {
-    let tally = this.tallies.get(playerId);
-    if (!tally) {
-      tally = { placed: 0, mistakes: 0, hints: 0 };
-      this.tallies.set(playerId, tally);
-    }
-    return tally;
-  }
-
-  private notesOf(playerId: string): number[] {
-    let mine = this.notes.get(playerId);
-    if (!mine) {
-      mine = Array<number>(81).fill(0);
-      this.notes.set(playerId, mine);
-    }
-    return mine;
-  }
-
-  private feedback(playerId: string, kind: SudokuActionFeedbackKind, index: number, value: number): void {
-    this.lastResults.set(playerId, {
-      seq: this.nextSeq(),
-      kind,
-      row: sudokuRow(index),
-      col: sudokuCol(index),
-      value,
-    });
+  private feedback(board: Board, kind: SudokuActionFeedbackKind, index: number, value: number): void {
+    board.lastResult = { seq: this.nextSeq(), kind, row: sudokuRow(index), col: sudokuCol(index), value };
   }
 
   getPublicState(): SudokuPublicState {
@@ -409,22 +416,25 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       difficulty: this.difficulty,
       grade: this.grade,
       givens: [...this.givens],
-      cells: [...this.cells],
-      filledBy: [...this.filledBy],
-      hintCells: [...this.hintCells].sort((l, r) => l - r),
-      wrongMasks: [...this.wrongMasks],
-      mistakes: this.mistakes,
+      givenCount: this.givens.filter((cell) => cell !== 0).length,
       mistakeLimit: this.mistakeLimit,
-      hintsLeft: this.hintsLeft,
       hintsTotal: this.hintsTotal,
-      remaining: sudokuRemainingCounts(this.cells),
-      emptyCount: this.cells.filter((cell) => cell === 0).length,
       showTimer: this.showTimer,
       startedAt: this.startedAt,
       endedAt: this.endedAt,
-      players: this.players.map((p) => ({ playerId: p.id, ...this.tally(p.id) })),
-      lastMistake: this.lastMistake ? { ...this.lastMistake } : null,
-      lastPlacement: this.lastPlacement ? { ...this.lastPlacement } : null,
+      // progress only — never anybody's cells
+      players: this.players.map((p) => {
+        const board = this.boards.get(p.id) ?? this.freshBoard();
+        return {
+          playerId: p.id,
+          filled: this.filledOf(board),
+          mistakes: board.mistakes,
+          hints: board.hints,
+          status: board.status,
+          finishedAt: board.finishedAt,
+          place: board.place,
+        };
+      }),
       // Secret while playing — revealed only once the game is over.
       solution: this.phase === "play" ? null : [...this.solution],
       endVote: this.endVote
@@ -440,16 +450,28 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
   }
 
   getStateFor(playerId: string): SudokuPrivateState {
-    const mine = this.notes.get(playerId);
-    const last = this.lastResults.get(playerId);
+    const board = this.boards.get(playerId) ?? this.freshBoard();
+    const view: SudokuBoardState = {
+      cells: [...board.cells],
+      hintCells: [...board.hintCells].sort((l, r) => l - r),
+      wrongMasks: [...board.wrongMasks],
+      mistakes: board.mistakes,
+      hintsLeft: board.hintsLeft,
+      remaining: sudokuRemainingCounts(board.cells),
+      emptyCount: board.cells.filter((cell) => cell === 0).length,
+      status: board.status,
+      finishedAt: board.finishedAt,
+      lastPlacement: board.lastPlacement ? { ...board.lastPlacement } : null,
+    };
     return {
-      notes: mine ? [...mine] : Array<number>(81).fill(0),
-      lastResult: last ? { ...last } : null,
+      board: view,
+      notes: [...board.notes],
+      lastResult: board.lastResult ? { ...board.lastResult } : null,
     };
   }
 
-  // No phase waits on a specific player; a temporary drop only changes who
-  // can vote, so an open vote is re-counted against the connected players.
+  // Nobody's action is awaited; a temporary drop only changes who can vote,
+  // so an open vote is re-counted against the connected players.
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
     if (this.endVote) this.resolveEndVote();
@@ -460,13 +482,11 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     if (this.endVote) this.resolveEndVote();
   }
 
-  // Permanent removal: the cells they filled STAY on the board, but every
-  // reference to their id is scrubbed so no ghost remains in public state.
+  // Permanent removal: their board goes with them, no id is left behind, and
+  // if they were the last one still solving the game ends now.
   onPlayerRemoved(playerId: string): void {
     this.players = this.players.filter((p) => p.id !== playerId);
-    this.tallies.delete(playerId);
-    this.notes.delete(playerId);
-    this.lastResults.delete(playerId);
+    this.boards.delete(playerId);
     this.disconnected.delete(playerId);
     if (this.endVote) {
       this.endVote.votes.delete(playerId);
@@ -474,9 +494,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       if (this.endVote.proposedBy === playerId) this.endVote = null;
       else this.resolveEndVote();
     }
-    this.filledBy = this.filledBy.map((by) => (by === playerId ? null : by));
-    if (this.lastMistake?.playerId === playerId) this.lastMistake = { ...this.lastMistake, playerId: null };
-    if (this.lastPlacement?.playerId === playerId) this.lastPlacement = { ...this.lastPlacement, playerId: null };
+    this.checkAllFinished();
     // A finished game's ranking must not list the removed player either.
     if (this.result) this.result = this.buildResult();
   }

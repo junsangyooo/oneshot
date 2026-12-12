@@ -104,6 +104,8 @@
 .scr--sudoku .su-key.is-struck { border-color: var(--border-disabled); background: var(--bg-disabled); color: var(--status-error); box-shadow: none; cursor: default; }
 .scr--sudoku .su-key.is-struck .su-key__digit { text-decoration: line-through; }
 .scr--sudoku .su-key:disabled { transform: none; }
+/* my board is finished (or I am watching): the pad and modes stay where they are, dimmed */
+.scr--sudoku .su-controls[data-locked] { opacity: 0.5; pointer-events: none; }
 
 /* tablet: the nine digits in one row */
 .gf[data-band="tablet"].scr--sudoku .su-controls { grid-template-columns: repeat(10, minmax(0, 1fr)); gap: var(--space-inline); }

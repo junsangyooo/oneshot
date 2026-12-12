@@ -1,10 +1,12 @@
 // Sudoku(스도쿠) — shared wire types + pure helpers (client-reusable).
 //
-// Cooperative: 1–8 players fill ONE shared classic 9×9 board together. No
-// turns — anyone may act at any time. The server is authoritative: it
-// generates the puzzle from the injected seed, keeps the solution to itself
-// (it is NEVER in public/private state while the game is in play), and judges
-// every placement.
+// Race: 1–8 players get the SAME classic 9×9 puzzle and each solves it on
+// their own board. No turns. Whoever completes it first ranks first; a player
+// who reaches the mistake limit is out. The game ends when nobody is still
+// solving (or by the end vote). The server is authoritative: it generates the
+// puzzle from the injected seed, keeps the solution to itself (it is NEVER in
+// public/private state while the game is in play), and judges every placement.
+// Each board is private (getStateFor); the public state only carries progress.
 //
 // Board encoding: every board-shaped array has 81 entries in row-major order
 // (index = row * 9 + col, rows/cols 0-based). Digits are 1..9, 0 = empty.
@@ -23,9 +25,9 @@ export const SUDOKU_HINTS_MAX = 9;
 
 export type SudokuOptions = {
   difficulty: SudokuDifficulty;
-  /** Shared lives. 0 = unlimited (the game can then only be won). */
+  /** Each player's lives. 0 = unlimited (nobody can be knocked out). */
   mistakeLimit: number;
-  /** Shared hint budget (0 = hints off). */
+  /** Each player's hints (0 = hints off). */
   hints: number;
   showTimer: boolean;
 };
@@ -37,55 +39,66 @@ export const defaultSudokuOptions: SudokuOptions = {
   showTimer: true,
 };
 
-export type SudokuPhase = "play" | "won" | "lost";
+export type SudokuPhase = "play" | "over";
+/** playing → done (completed the board) | out (hit the mistake limit) */
+export type SudokuPlayerStatus = "playing" | "done" | "out";
 
 export type SudokuPlayerPublic = {
   playerId: string;
-  placed: number; // correct cells this player filled
-  mistakes: number; // wrong placements by this player
-  hints: number; // hints this player spent
+  /** cells this player has filled on their own board (correct digits + hints; givens excluded) */
+  filled: number;
+  mistakes: number;
+  hints: number;
+  status: SudokuPlayerStatus;
+  /** epoch ms when they completed or were knocked out */
+  finishedAt: number | null;
+  /** finishing order among those who completed (1 = first); null otherwise */
+  place: number | null;
 };
 
 export type SudokuCellEvent = {
   seq: number; // monotonically increasing — a new seq means a new event to animate
-  playerId: string | null; // null once that player was removed from the room
   row: number;
   col: number;
   value: number;
   at: number; // epoch ms
 };
 
+/** One player's own board (private). */
+export type SudokuBoardState = {
+  cells: number[]; // 81 — givens + every digit this player placed correctly (and hints)
+  hintCells: number[]; // cell indices revealed by this player's hints
+  /** 81 — bitmask of digits already proven wrong for that (still empty) cell.
+   * Re-trying one of these costs no life. */
+  wrongMasks: number[];
+  mistakes: number;
+  hintsLeft: number;
+  remaining: number[]; // 9 — remaining[d-1] = how many of digit d are still missing
+  emptyCount: number;
+  status: SudokuPlayerStatus;
+  finishedAt: number | null;
+  lastPlacement: (SudokuCellEvent & { hint: boolean }) | null;
+};
+
 export type SudokuPublicState = {
   phase: SudokuPhase;
   difficulty: SudokuDifficulty; // what the host asked for
   grade: SudokuDifficulty; // what the generator actually achieved (closest fallback)
-  givens: number[]; // 81 — the printed clues (0 = not a given)
-  cells: number[]; // 81 — current board: givens + every correctly placed digit
-  /** 81 — who filled the cell. null for givens, empty cells, hint cells and
-   * cells whose placer has since been removed from the room. */
-  filledBy: Array<string | null>;
-  hintCells: number[]; // cell indices revealed by a hint
-  /** 81 — bitmask of digits already proven wrong for that (still empty) cell.
-   * Re-trying one of these costs no life. */
-  wrongMasks: number[];
-  mistakes: number; // shared mistakes used
-  mistakeLimit: number; // 0 = unlimited
-  hintsLeft: number;
-  hintsTotal: number;
-  remaining: number[]; // 9 — remaining[d-1] = how many of digit d are still missing
-  emptyCount: number;
+  givens: number[]; // 81 — the printed clues everyone shares (0 = not a given)
+  givenCount: number;
+  mistakeLimit: number; // per player, 0 = unlimited
+  hintsTotal: number; // per player
   showTimer: boolean;
   startedAt: number; // epoch ms
   endedAt: number | null;
-  players: SudokuPlayerPublic[]; // seat order
-  lastMistake: SudokuCellEvent | null; // the wrong cell/value, visible to everyone
-  lastPlacement: (SudokuCellEvent & { hint: boolean }) | null;
+  players: SudokuPlayerPublic[]; // seat order — progress only, never a board
   /** The full solution — null while phase === "play"; revealed once the game ended. */
-  solution: number[] | null;  /** Open "stop here" vote (a long puzzle nobody wants to finish). Passing it
-   * ends the game as not completed, with the solution revealed. */
+  solution: number[] | null;
+  /** Open "stop here" vote (someone is taking too long). Passing it ends the
+   * game; whoever has not finished ranks by cells filled. */
   endVote?: SudokuEndVote | null;
   endVoteCooldownUntil?: number | null; // epoch ms; re-propose blocked until then
-  /** true when the game ended by that vote (phase is then "lost") */
+  /** true when the game ended by that vote */
   stopped?: boolean;
 };
 
@@ -94,13 +107,14 @@ export type SudokuVoteEndPayload = { agree: boolean };
 
 export type SudokuActionFeedbackKind =
   | "placed" // correct — the cell is now filled
-  | "wrong" // wrong — a shared mistake was counted
-  | "alreadyFilled" // someone got there first (soft, not a mistake)
+  | "wrong" // wrong — one of my lives is gone
+  | "alreadyFilled" // a repeated send for a cell already filled (soft, not a mistake)
   | "knownWrong" // that digit was already proven wrong there (soft, not a mistake)
   | "hint"; // a hint revealed this cell
 
 export type SudokuPrivateState = {
-  notes: number[]; // 81 — my pencil-note bitmasks (private, per player)
+  board: SudokuBoardState; // my own board
+  notes: number[]; // 81 — my pencil-note bitmasks
   /** Outcome of MY most recent place/hint action (soft results arrive here, not as errors). */
   lastResult: { seq: number; kind: SudokuActionFeedbackKind; row: number; col: number; value: number } | null;
 };
@@ -110,7 +124,7 @@ export const SUDOKU_ACTIONS = {
   note: "sudoku:note", // { row, col, value, on? } — on omitted = toggle
   clearNotes: "sudoku:clearNotes", // { row, col }
   hint: "sudoku:hint", // { row?, col? } — omitted = server picks an empty cell
-  proposeEnd: "sudoku:proposeEnd", // anyone: open the vote to stop (cooldown after a reject)
+  proposeEnd: "sudoku:proposeEnd", // anyone seated (finished too): open the vote to stop (cooldown after a reject)
   voteEnd: "sudoku:voteEnd", // { agree }
 } as const;
 
