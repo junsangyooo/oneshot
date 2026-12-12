@@ -13,7 +13,7 @@ import { SettingsModal } from "../ui/SettingsSheet";
 import { useLatest } from "../ui/useLatest";
 import { GameDetailSheet } from "../room/GameDetailSheet";
 import { parseRoomCode } from "./roomCode";
-import { gameMetaLine, gameStyle, isAdultGame, listedGames, titleOf } from "../room/gameInfo";
+import { gameMetaLine, isAdultGame, listedGames, titleOf } from "../room/gameInfo";
 
 /* The home preview shows the games in GAME_ORDER that the catalog marks
    "available"; flipping a game's status surfaces it here automatically. */
@@ -47,7 +47,10 @@ export const HomeScreen = () => {
   const codeNow = useLatest(code);
   const busy = checking || connectionState === "connecting";
   const hasCode = code.length > 0;
-  const profile = useMemo(() => ({ avatarKey: identity.avatarId, themeId: theme }), [identity.avatarId, theme]);
+  const profile = useMemo(
+    () => ({ avatarKey: identity.avatarId, themeId: theme }),
+    [identity.avatarId, theme],
+  );
 
   const onCode = (raw: string) => {
     // a pasted invite link, "#CODE" or a code with spaces all mean that room
@@ -55,7 +58,8 @@ export const HomeScreen = () => {
     setCode(parsed.code);
     setCodeError(null);
     // a whole link is as clear as pressing Join (the nickname still has to be there)
-    if (parsed.fromLink && parsed.code !== code && nickname.trim().length > 0) void doJoin(parsed.code);
+    if (parsed.fromLink && parsed.code !== code && nickname.trim().length > 0)
+      void doJoin(parsed.code);
   };
 
   /* the trimmed nickname, or null after flagging the field */
@@ -126,67 +130,78 @@ export const HomeScreen = () => {
       <TopBar
         brand
         title="OneShot"
-        actions={<IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />}
+        actions={
+          <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
+        }
       />
 
       <div className="home-body">
         <div className="home-lead">
           <h1 className="home-title">{t("home.title")}</h1>
 
+          {/* one form (Enter routes through onSubmit), two cards: who you are on
+              top — it applies to both ways in — then create or join below */}
           <form className="home-form" onSubmit={onSubmit} autoComplete="off" noValidate>
-            <TextField
-              label={t("home.nickname")}
-              value={nickname}
-              maxLength={12}
-              error={nickError}
-              inputRef={nickRef}
-              onChange={(value) => {
-                setNickname(value);
-                setNickError(null);
-                // stored as typed, so a refresh never loses it
-                identity.setNickname(value.trim());
-              }}
-            />
+            <div className="home-card home-card--who">
+              <TextField
+                label={t("home.nickname")}
+                value={nickname}
+                maxLength={12}
+                error={nickError}
+                inputRef={nickRef}
+                onChange={(value) => {
+                  setNickname(value);
+                  setNickError(null);
+                  // stored as typed, so a refresh never loses it
+                  identity.setNickname(value.trim());
+                }}
+              />
+            </div>
             {/* hidden default submit so Enter always routes through onSubmit */}
             <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
-            <Button
-              kind={hasCode ? "secondary" : "primary"}
-              size="lg"
-              block
-              loading={pending === "create"}
-              disabled={busy}
-              onClick={() => void doCreate()}
-            >
-              {t("home.create")}
-            </Button>
+            <div className="home-card home-card--how">
+              <Button
+                kind={hasCode ? "secondary" : "primary"}
+                size="lg"
+                block
+                loading={pending === "create"}
+                disabled={busy}
+                onClick={() => void doCreate()}
+              >
+                {t("home.create")}
+              </Button>
 
-            <div className="home-or" role="separator">
-              <span>{t("home.or")}</span>
+              <div className="home-or" role="separator">
+                <span>{t("home.or")}</span>
+              </div>
+
+              <CodeField
+                label={t("home.code")}
+                value={code}
+                length={CODE_LENGTH}
+                error={codeError}
+                hint={hasCode ? undefined : fmt(t("home.codeHint"), { n: CODE_LENGTH })}
+                inputRef={codeRef}
+                onChange={onCode}
+              />
+              <Button
+                kind={hasCode ? "primary" : "secondary"}
+                size="md"
+                block
+                loading={pending === "join"}
+                disabled={busy}
+                onClick={() => void doJoin()}
+              >
+                {t("home.join")}
+              </Button>
             </div>
-
-            <CodeField
-              label={t("home.code")}
-              value={code}
-              length={CODE_LENGTH}
-              error={codeError}
-              hint={hasCode ? undefined : fmt(t("home.codeHint"), { n: CODE_LENGTH })}
-              inputRef={codeRef}
-              onChange={onCode}
-            />
-            <Button
-              kind={hasCode ? "primary" : "secondary"}
-              size="md"
-              block
-              loading={pending === "join"}
-              disabled={busy}
-              onClick={() => void doJoin()}
-            >
-              {t("home.join")}
-            </Button>
           </form>
         </div>
 
-        <section className="home-games" aria-label={fmt(t("home.games"), { n: PREVIEW_GAMES.length })}>
+        <section
+          className="home-games"
+          aria-label={fmt(t("home.games"), { n: PREVIEW_GAMES.length })}
+        >
           <h2 className="home-games__title">{fmt(t("home.games"), { n: PREVIEW_GAMES.length })}</h2>
           <div className="home-games__grid">
             {PREVIEW_GAMES.map((game) => (
@@ -195,7 +210,6 @@ export const HomeScreen = () => {
                 id={game.id}
                 title={titleOf(lang, game)}
                 meta={gameMetaLine(lang, game)}
-                tag={gameStyle(lang, game.id)}
                 adult={isAdultGame(game.id)}
                 onPress={() => setDetail(game)}
               />

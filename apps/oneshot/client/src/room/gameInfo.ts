@@ -32,9 +32,6 @@ export const gameMetaLine = (lang: Lang, game: GameCatalogItem, count?: number):
     .filter(Boolean)
     .join(" · ");
 
-export const gameStyle = (lang: Lang, id: GameId): string =>
-  lookup(lang, `gamestyle.${id}`) ?? "";
-
 export const isAdultGame = (id: GameId): boolean => ADULT_GAMES.has(id);
 
 /** The three "how to play" lines; `keyLine` is the counter-intuitive rule shown bold. */

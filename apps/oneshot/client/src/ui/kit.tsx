@@ -567,7 +567,6 @@ export const GameCard = ({
   id,
   title,
   meta,
-  tag,
   adult = false,
   selected = false,
   onPress,
@@ -576,8 +575,6 @@ export const GameCard = ({
   title: string;
   /** "2명~ · 10~30분" */
   meta: string;
-  /** short style tag, e.g. "말로 하는 추리" */
-  tag: string;
   adult?: boolean;
   selected?: boolean;
   onPress?: () => void;
@@ -601,7 +598,6 @@ export const GameCard = ({
         <Icon name="users" />
         <span>{meta}</span>
       </span>
-      <span className="ui-gamecard__tag">{tag}</span>
     </>
   );
   const className = cx("ui-gamecard", selected && "is-selected");

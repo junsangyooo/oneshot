@@ -116,8 +116,9 @@ describe("hub copy helpers", () => {
     expect(playersLabel("ko", { minPlayers: 3, maxPlayers: null })).toBe("3명~");
     expect(playersLabel("ko", { minPlayers: 2, maxPlayers: 8 })).toBe("2~8명");
     expect(playersLabel("en", { minPlayers: 2, maxPlayers: 2 })).toBe("2");
-    expect(fitReason("ko", { minPlayers: 3, maxPlayers: null }, 2)).toBe("3명부터 · 1명 더");
-    expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 11)).toBe("8명까지 · 3명 초과");
+    expect(fitReason("ko", { minPlayers: 3, maxPlayers: null }, 2)).toBe("3명 이상");
+    expect(fitReason("en", { minPlayers: 3, maxPlayers: null }, 2)).toBe("3+ players");
+    expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 11)).toBe("8명까지");
     expect(fitReason("ko", { minPlayers: 2, maxPlayers: 8 }, 8)).toBeNull();
   });
   it("ships three how-to lines (ko and en) and full rules for every game with art", () => {
@@ -128,7 +129,8 @@ describe("hub copy helpers", () => {
         expect(howto.keyLine).toBeGreaterThan(0);
         expect(gameRules(lang, id).length, `${id} ${lang} rules`).toBeGreaterThan(0);
         expect(lookup(lang, `gametime.${id}`)).toBeTruthy();
-        expect(lookup(lang, `gamestyle.${id}`)).toBeTruthy();
+        // cards carry no one-line style tag any more
+        expect(lookup(lang, `gamestyle.${id}`)).toBeUndefined();
       }
     }
   });

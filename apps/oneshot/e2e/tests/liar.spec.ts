@@ -13,7 +13,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
 
 // Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "이 게임 고르기". The room's default game is
+// 1180px, inline above it), then "선택". The room's default game is
 // already selected and has no pick button, so there is nothing to do for it.
 const pickGame = async (host: Page, title: string): Promise<void> => {
   if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {

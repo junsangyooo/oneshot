@@ -183,7 +183,6 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
         currentPlayerId={currentPlayerId}
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
-        onSettings={() => setSettingsOpen(true)}
       />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </main>

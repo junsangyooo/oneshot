@@ -115,15 +115,18 @@ export const InviteRow = ({ roomCode, onOpenSheet }: { roomCode: string; onOpenS
         <span className="invite-card__label">{t("lobby.code")}</span>
         <span className="room-code">{roomCode}</span>
       </div>
-      <Button icon="copy" className="invite-copy-code" onClick={invite.copyCode}>
-        {t("lobby.copyCode")}
-      </Button>
-      {canShare() ? (
-        <IconButton icon="share" label={t("lobby.share")} className="invite-share" onClick={invite.share} />
-      ) : (
-        <IconButton icon="link" label={t("lobby.copyLink")} className="invite-copy-link" onClick={invite.copyLink} />
-      )}
-      <IconButton icon="qr" label={t("lobby.qr")} className="invite-open" onClick={onOpenSheet} />
+      {/* one group: if the row is too narrow the three move down together */}
+      <div className="invite-row__actions">
+        <Button icon="copy" className="invite-copy-code" onClick={invite.copyCode}>
+          {t("lobby.copyCode")}
+        </Button>
+        {canShare() ? (
+          <IconButton icon="share" label={t("lobby.share")} className="invite-share" onClick={invite.share} />
+        ) : (
+          <IconButton icon="link" label={t("lobby.copyLink")} className="invite-copy-link" onClick={invite.copyLink} />
+        )}
+        <IconButton icon="qr" label={t("lobby.qr")} className="invite-open" onClick={onOpenSheet} />
+      </div>
     </section>
   );
 };

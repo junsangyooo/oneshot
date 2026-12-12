@@ -236,7 +236,6 @@ button.ui-gamecard:active { transform: translate(var(--press-shift-x), var(--pre
 .ui-gamecard__name { font-family: var(--type-display-family); font-size: var(--type-heading-2-size); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-gamecard__meta { display: flex; align-items: center; gap: var(--space-tight); color: var(--text-muted); font-size: var(--type-caption-size); }
 .ui-gamecard__meta .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
-.ui-gamecard__tag { color: var(--text-muted); font-size: var(--type-caption-size); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- Sheet / Modal ---------- */
 .ui-scrim {

@@ -11,10 +11,10 @@
 /* ---------- shared bits ---------- */
 .room-code { font-family: var(--type-numeral-family); font-size: var(--type-heading-1-size); line-height: 1.1; letter-spacing: 0.02em; }
 .lobby-code, .join-code { font-family: var(--type-numeral-family); }
-.home-form, .join-form, .join-preview, .invite-card, .invite-row, .selected-game, .state-card {
+.home-card, .join-form, .join-preview, .invite-card, .invite-row, .selected-game, .state-card {
   border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised);
 }
-.home-form, .join-form, .invite-card--hero, .selected-game { box-shadow: var(--shadow-raised); }
+.home-card, .join-form, .invite-card--hero, .selected-game { box-shadow: var(--shadow-raised); }
 .lobby-guest-note {
   display: flex; align-items: center; justify-content: center; gap: var(--space-inline); margin: 0;
   min-height: var(--size-control-md); color: var(--text-muted); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size);
@@ -81,7 +81,8 @@
 }
 .home-lead { display: grid; gap: var(--space-block); min-width: 0; }
 .home-title { margin: 0; font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-heading-1-size); line-height: 1.25; text-wrap: balance; }
-.home-form { display: grid; gap: var(--space-control); padding: var(--space-block); min-width: 0; }
+.home-form { display: grid; gap: var(--space-block); min-width: 0; }
+.home-card { display: grid; gap: var(--space-control); padding: var(--space-block); min-width: 0; }
 .home-or { display: flex; align-items: center; gap: var(--space-control); color: var(--text-muted); font-size: var(--type-caption-size); }
 .home-or::before, .home-or::after { content: ""; flex: 1 1 0; height: var(--border-width-hairline); background: var(--text-muted); }
 .home-games { display: grid; gap: var(--space-control); min-width: 0; }
@@ -139,9 +140,10 @@
 .invite-card__code { display: grid; gap: var(--space-tight); min-width: 0; }
 .invite-card .room-code { font-size: var(--type-display-size); }
 .invite-card__label { color: var(--text-muted); font-size: var(--type-caption-size); }
-.invite-actions { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: var(--space-inline); }
-.invite-actions .ui-btn { padding: 0 var(--space-inline); font-size: var(--type-label-size); }
-.invite-actions--stacked { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+/* labels never break inside a button: when the row is too narrow the buttons wrap instead */
+.invite-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-inline); }
+.invite-actions .ui-btn { flex: 1 1 auto; padding: 0 var(--space-inline); font-size: var(--type-label-size); white-space: nowrap; }
+.invite-actions--stacked { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
 .invite-actions--stacked .invite-share { grid-column: 1 / -1; }
 /* alone in the room: the invite is the whole point of the screen */
 .invite-card--hero { grid-template-columns: minmax(0, 1fr); justify-items: center; }
@@ -150,9 +152,13 @@
 .invite-card--hero .room-code, .invite-sheet .room-code { font-size: var(--type-display-size); }
 .invite-card__title { margin: 0; font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-heading-1-size); }
 .invite-sheet .ui-sheet__body { justify-items: center; }
-.invite-row { display: flex; align-items: center; gap: var(--space-inline); padding: var(--space-control) var(--space-block); }
-.invite-row__code { flex: 1 1 auto; display: grid; min-width: 0; }
-.invite-row .ui-btn { padding: 0 var(--space-control); font-size: var(--type-label-size); }
+/* the code and the button labels never break; when they cannot share one line the buttons drop below */
+.invite-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-inline); padding: var(--space-control) var(--space-block); }
+.invite-row__code { flex: 1 0 auto; display: grid; }
+.invite-row .room-code { white-space: nowrap; }
+.invite-row__actions { flex: 1 0 auto; display: flex; justify-content: flex-end; gap: var(--space-inline); }
+.invite-row .invite-copy-code { flex: 1 0 auto; }
+.invite-row .ui-btn { padding: 0 var(--space-control); font-size: var(--type-label-size); white-space: nowrap; }
 
 .seat-grid { display: grid; gap: var(--space-inline); }
 .seat-grid--card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -177,8 +183,7 @@
 /* picker (sheet on phone/tablet, inline panel on wide) */
 .picker { display: grid; gap: var(--space-block); }
 .picker__group { display: grid; gap: var(--space-inline); }
-.picker__label { margin: 0; font-size: var(--type-label-size); font-weight: var(--type-body-strong-style); }
-.picker__label small { margin-left: var(--space-tight); color: var(--text-muted); font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
+.picker__rule { margin: 0; border: 0; height: var(--border-width-hairline); background: var(--text-muted); }
 .picker__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-inline); }
 .picker-unfit {
   display: flex; align-items: center; gap: var(--space-control); min-height: var(--size-control-lg); min-width: 0;
@@ -214,11 +219,11 @@
 /* ---------- GAME DETAIL ---------- */
 .detail-head { display: flex; align-items: center; gap: var(--space-control); }
 .detail-head__thumb { flex: 0 0 auto; width: calc(var(--size-control-lg) + var(--space-inline)); height: calc(var(--size-control-lg) + var(--space-inline)); border: var(--border-width) solid var(--border-default); }
-.detail-head__text { display: grid; gap: var(--space-tight); min-width: 0; }
-.detail-head__style { color: var(--text-muted); }
-.detail-head__meta { display: flex; align-items: center; gap: var(--space-tight); color: var(--text-muted); font-size: var(--type-caption-size); }
-.detail-head__meta .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
-.detail-head__meta .ui-chip { margin-left: var(--space-inline); }
+.detail-head__facts { display: grid; gap: var(--space-tight); justify-items: start; margin: 0; min-width: 0; }
+.detail-head__fact { display: flex; align-items: center; gap: var(--space-inline); }
+.detail-head__fact dt { display: flex; color: var(--text-muted); }
+.detail-head__fact dt .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.detail-head__fact dd { margin: 0; font-family: var(--type-numeral-family); font-size: var(--type-body-size); color: var(--text-primary); }
 .detail-unfit { justify-self: stretch; justify-content: flex-start; min-height: var(--size-touch); border-radius: var(--radius-control); white-space: normal; }
 .detail-howto { display: grid; gap: var(--space-inline); }
 .detail-howto__title { margin: 0; font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-heading-2-size); }

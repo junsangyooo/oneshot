@@ -342,10 +342,10 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
               </Button>
             ) : undefined
           ) : (
-            <p className="lobby-guest-note">
-              <Icon name="flag" />
-              <span>{t("detail.hostPicks")}</span>
-            </p>
+            // only the host picks: guests see the same button, locked
+            <Button kind="primary" size="lg" block className="detail-pick" disabled>
+              {t("detail.pick")}
+            </Button>
           )
         }
       />
@@ -366,7 +366,6 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
         currentPlayerId={currentPlayerId}
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
-        onSettings={() => setSettingsOpen(true)}
       />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

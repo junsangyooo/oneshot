@@ -9,8 +9,8 @@ import { allMembers, memberOf, successorOf } from "./members";
 
 /* The room's ⋯ menu (SCR-LOBBY menu-host / menu-guest), shared by the lobby
    and the results screen.
-   Host: hand the room over · close the room · leave · settings.
-   Guest: leave · settings.
+   Host: hand the room over · sit this one out · close the room · leave.
+   Guest: sit this one out · leave. Settings live on the top bar's gear.
    Every destructive item goes through a confirm; leaving as the host says who
    takes over. */
 
@@ -55,13 +55,11 @@ export const RoomMenu = ({
   currentPlayerId,
   open,
   onClose,
-  onSettings,
 }: {
   roomState: PartyRoomState;
   currentPlayerId: string | null;
   open: boolean;
   onClose: () => void;
-  onSettings: () => void;
 }) => {
   const t = useT();
   const send = useRoomStore((s) => s.send);
@@ -91,16 +89,6 @@ export const RoomMenu = ({
         {ownsRoom && others.length > 0 ? (
           <MenuItem id="transfer" icon="crown" name={t("menu.transfer")} onSelect={then(() => setTransferOpen(true))} />
         ) : null}
-        {ownsRoom ? (
-          <MenuItem
-            id="close"
-            icon="close"
-            danger
-            name={t("lobby.closeRoom")}
-            sub={t("lobby.closeRoom.sub")}
-            onSelect={then(() => setCloseOpen(true))}
-          />
-        ) : null}
         {roomState.phase !== "game" && me ? (
           <button
             type="button"
@@ -118,6 +106,16 @@ export const RoomMenu = ({
             </span>
           </button>
         ) : null}
+        {ownsRoom ? (
+          <MenuItem
+            id="close"
+            icon="close"
+            danger
+            name={t("lobby.closeRoom")}
+            sub={t("lobby.closeRoom.sub")}
+            onSelect={then(() => setCloseOpen(true))}
+          />
+        ) : null}
         <MenuItem
           id="leave"
           icon="leave"
@@ -126,7 +124,6 @@ export const RoomMenu = ({
           sub={isHost && next ? fmt(t("leave.body.host"), { name: next.nickname }) : undefined}
           onSelect={then(() => setLeaveOpen(true))}
         />
-        <MenuItem id="settings" icon="gear" name={t("lobby.settings")} onSelect={then(onSettings)} />
       </Sheet>
 
       {/* hand the room over: pick a member (offline members cannot take it) */}

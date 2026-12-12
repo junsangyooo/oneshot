@@ -1,11 +1,11 @@
 import type { GameCatalogItem, GameId } from "@oneshot/shared";
-import { fmt, useLangStore, useT } from "../i18n";
+import { useLangStore } from "../i18n";
 import { GameCard, GameGlyph } from "../ui/kit";
-import { fitReason, gameMetaLine, gameStyle, isAdultGame, listedGames, titleOf } from "./gameInfo";
+import { fitReason, gameMetaLine, isAdultGame, listedGames, titleOf } from "./gameInfo";
 
-/* SCR-PICKER body: games that fit the room right now, then the ones that do
-   not (dimmed, each with its reason). Tapping any card opens its detail;
-   nothing is pre-selected by the client — `selectedId` is the room's state. */
+/* SCR-PICKER body: games that fit the room right now, a rule, then the ones
+   that do not (dimmed, each with its reason) — no headings, the cards say it.
+   Tapping any card opens its detail; nothing is pre-selected by the client — `selectedId` is the room's state. */
 export const GamePicker = ({
   catalog,
   playerCount,
@@ -17,7 +17,6 @@ export const GamePicker = ({
   selectedId: GameId | null;
   onOpen: (game: GameCatalogItem) => void;
 }) => {
-  const t = useT();
   const lang = useLangStore((s) => s.lang);
   const games = listedGames(catalog);
   const fit = games.filter((g) => fitReason(lang, g, playerCount) === null);
@@ -26,9 +25,6 @@ export const GamePicker = ({
   return (
     <div className="picker">
       <section className="picker__group">
-        <h3 className="picker__label">
-          {t("picker.fit")} <small>{fmt(t("picker.count"), { n: fit.length })}</small>
-        </h3>
         <div className="picker__grid">
           {fit.map((game) => (
             <GameCard
@@ -36,7 +32,6 @@ export const GamePicker = ({
               id={game.id}
               title={titleOf(lang, game)}
               meta={gameMetaLine(lang, game, playerCount)}
-              tag={gameStyle(lang, game.id)}
               adult={isAdultGame(game.id)}
               selected={game.id === selectedId}
               onPress={() => onOpen(game)}
@@ -45,11 +40,9 @@ export const GamePicker = ({
         </div>
       </section>
 
+      {unfit.length > 0 && fit.length > 0 ? <hr className="picker__rule" /> : null}
       {unfit.length > 0 ? (
         <section className="picker__group">
-          <h3 className="picker__label">
-            {t("picker.unfit")} <small>{fmt(t("picker.count"), { n: unfit.length })}</small>
-          </h3>
           <div className="picker__grid picker__grid--unfit">
             {unfit.map((game) => (
               <button

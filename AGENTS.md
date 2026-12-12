@@ -132,7 +132,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
    - 한국어 줄바꿈은 `word-break: keep-all`(문서 기본값, `base.css`)이다. 글자 단위로 끊기게 덮어쓰지 않는다.
 
 4. **사용자 노출 텍스트를 JSX/마크업에 하드코딩하지 않는다.** `i18n/index.ts`의 `ko`/`en` dict에 키를 추가하고
-   `const t = useT(); t("my.key")` 로 쓴다. 게임 이름은 `gameTitle(lang,id,fallback)`, 카드 문구는 `room/gameInfo.ts`(`gameStyle`·`gameHowto` 등)가 `gamestyle.<id>`·`gametag.<id>`·`gamedesc.<id>` 키를 읽는다.
+   `const t = useT(); t("my.key")` 로 쓴다. 게임 이름은 `gameTitle(lang,id,fallback)`, 카드·상세 시트 문구는 `room/gameInfo.ts`(`gameMetaLine`·`gameHowto` 등)가 `gametime.<id>`·`howto.<id>.N` 키를 읽는다. 게임마다 붙이던 한 줄 꼬리표(`gamestyle`)는 없앴다 — 카드는 이름·인원·시간만 보여 준다.
    - 값이 들어가는 문구는 `fmt(t("lobby.players"), { n })`처럼 `{이름}` 자리표시를 쓴다. 한국어 조사는 자리표시 안에 쌍으로 적는다: `{name:이/가}` · `{game:은/는}` — `fmt`가 들어온 값의 받침을 보고 고른다(`shared/src/josa.ts`). 자리표시 뒤에 조사를 직접 붙여 쓰지 않는다("1번와 2번는"이 그렇게 나왔다).
    - **문구는 적을수록 좋다**(`product/_work/copy/rules.md`): 화면이 이미 보여 주는 걸 말로 반복하는 캡션, 사용법·안심 문구,
      마케팅 문장은 넣지 않는다. 잠긴 이유·오류와 해결 방법·되돌릴 수 없는 결과는 남긴다.
@@ -268,7 +268,6 @@ await b.close();
 |---|---|---|
 | `id` | kebab-case 식별자 (예: `"liar"`) | `domain.ts` `GameId`, 전체 |
 | 이름 ko / en | 표시 이름 | i18n `game.<id>` (ko·en) + catalog `title`(ko fallback) |
-| 태그라인 ko / en | 한 줄 설명 | i18n `gametag.<id>` (ko·en) |
 | `glyph` | 유니코드 1자 아이콘 (예: `♔`) — 썸네일·글리프 SVG가 없을 때의 대체 글자 | `GAME_META` |
 | `minPlayers` / `maxPlayers` | 인원(무제한이면 `null`) | catalog |
 | `complexity` | `1｜2｜3` | catalog |
@@ -316,8 +315,8 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
 
 ### (C) 클라이언트 표시 메타 + 다국어
 6. `client/src/design/games.ts` — `GAME_META`에 `foo: { glyph }` + `GAME_ORDER`에 추가.
-7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, `gametag.foo`, 그리고 고르기 카드·상세 시트가 읽는
-   `gametime.foo`(대략 시간) · `gamestyle.foo`(짧은 꼬리표) · `howto.foo.1`~`3`(이렇게 놀아요 3줄) 추가.
+7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, 그리고 고르기 카드·상세 시트가 읽는
+   `gametime.foo`(대략 시간) · `howto.foo.1`~`3`(이렇게 놀아요 3줄) 추가. 한 줄 꼬리표·태그라인은 만들지 않는다.
    3줄 중 반직관 규칙이 몇 번째인지는 `room/gameInfo.ts`의 `KEY_LINE`에 적는다(굵게 표시). 19+ 게임은 `ADULT_GAMES`에 넣는다.
 
 ### (D) 게임 화면 — 게임 틀 위에 (테마-세이프)

@@ -60,13 +60,13 @@ test("host creates, guest joins, host reaches kinggame setup", async ({ browser 
   const code = await createRoom(host, "민수");
   // alone, the default game (왕게임, 2+) cannot start — and the lobby says why
   await expect(host.locator(".lobby-start")).toBeDisabled();
-  await expect(host.locator(".lobby-lock").first()).toContainText("2명부터");
+  await expect(host.locator(".lobby-lock").first()).toContainText("2명 이상 필요");
 
   await joinRoom(guest, code, "지영");
 
-  // the guest has no start button at all — only a line saying the host starts
+  // the guest has no start button at all — only a line saying the room waits on the host
   await expect(guest.locator(".lobby-start")).toHaveCount(0);
-  await expect(guest.getByText("방장 시작 대기")).toBeVisible();
+  await expect(guest.getByText("대기 중…")).toBeVisible();
   // host is marked with a flag (the crown is reserved for the king game)
   await expect(host.locator(".ui-seat.is-host .ui-seat__flag")).toHaveCount(1);
   await expect(host.locator(".ui-seat.is-me")).toHaveCount(1);
@@ -111,12 +111,11 @@ test("guests read the game list and detail but cannot pick", async ({ browser })
   const code = await createRoom(host, "호스트");
   await joinRoom(guest, code, "게스트");
 
-  // guest opens the selected game's rules: read-only, no pick button
+  // guest opens the selected game's rules: read-only, the pick button is locked
   await guest.locator(".selected-game__rules").click();
   await expect(guest.locator(".detail-sheet")).toBeVisible();
   await expect(guest.locator(".detail-howto__list li")).toHaveCount(3);
-  await expect(guest.locator(".detail-pick")).toHaveCount(0);
-  await expect(guest.getByText("방장만 선택 가능")).toBeVisible();
+  await expect(guest.locator(".detail-pick")).toBeDisabled();
   // full rules expand in flow
   const toggle = guest.locator(".detail-rules__toggle");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
