@@ -104,7 +104,7 @@ test("a late joiner watches the running game and is dealt in from the next one",
   // results: the watcher is not ranked; guests read one line and may leave
   await expect(late.locator(".result-row")).toHaveCount(2);
   await expect(late.locator(".result-row.is-me")).toHaveCount(0);
-  await expect(late.getByText("방장이 고르는 중")).toBeVisible();
+  await expect(late.getByText("방장 선택 중")).toBeVisible();
   await expect(late.locator(".results-dock .results-leave")).toBeVisible();
 
   // one more game: now the late joiner has a seat

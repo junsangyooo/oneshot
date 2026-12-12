@@ -272,7 +272,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
                     <div className="selected-game__start">
                       {sitOutButton}
                       <span className="lobby-guest-note">
-                        <Icon name="flag" />
+                        <Icon name="spinner" className="ui-spin" />
                         <span>{t("lobby.hostStarts")}</span>
                       </span>
                     </div>
@@ -307,14 +307,14 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
               startButton
             ) : sitOutButton ? null : (
               <p className="lobby-guest-note">
-                <Icon name="flag" />
+                <Icon name="spinner" className="ui-spin" />
                 <span>{t("lobby.hostStarts")}</span>
               </p>
             )}
           </div>
           {!isHost && sitOutButton ? (
             <p className="lobby-guest-note">
-              <Icon name="flag" />
+              <Icon name="spinner" className="ui-spin" />
               <span>{t("lobby.hostStarts")}</span>
             </p>
           ) : null}

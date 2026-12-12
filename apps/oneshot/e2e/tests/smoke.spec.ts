@@ -66,7 +66,7 @@ test("host creates, guest joins, host reaches kinggame setup", async ({ browser 
 
   // the guest has no start button at all — only a line saying the room waits on the host
   await expect(guest.locator(".lobby-start")).toHaveCount(0);
-  await expect(guest.getByText("대기 중…")).toBeVisible();
+  await expect(guest.getByText("대기 중", { exact: true })).toBeVisible();
   // host is marked with a flag (the crown is reserved for the king game)
   await expect(host.locator(".ui-seat.is-host .ui-seat__flag")).toHaveCount(1);
   await expect(host.locator(".ui-seat.is-me")).toHaveCount(1);
@@ -185,7 +185,7 @@ test("results: only the host gets next-action buttons; 'pick next game' opens th
   // guest: one line about what the host is doing; the only button is "leave"
   await expect(guest.locator(".results-dock .ui-btn")).toHaveCount(1);
   await expect(guest.locator(".results-dock .results-leave")).toHaveText("방 나가기");
-  await expect(guest.getByText("방장이 고르는 중")).toBeVisible();
+  await expect(guest.getByText("방장 선택 중")).toBeVisible();
   await expect(guest.locator(".results-replay, .results-next")).toHaveCount(0);
   // host: [다른 게임] [한 판 더 — primary] / back to lobby
   await expect(host.locator(".results-replay")).toHaveText("한 판 더");

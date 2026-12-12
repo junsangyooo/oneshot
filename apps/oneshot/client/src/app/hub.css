@@ -20,6 +20,7 @@
   min-height: var(--size-control-md); color: var(--text-muted); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size);
 }
 .lobby-guest-note .ui-icon, .lobby-lock .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.lobby-guest-note .ui-spin { animation-duration: 2.4s; }   /* a calm "still waiting", not a loading bar */
 .lobby-lock {
   display: flex; align-items: center; gap: var(--space-tight); margin: 0;
   color: var(--status-warning); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size);
