@@ -524,6 +524,9 @@ export const GameFrame = ({
   const statusInBar = band === "landscape";
   const voteInBar = band === "wide";
   const voteBand = endVote ? <VoteBand vote={endVote} /> : null;
+  // wide screens and landscape phones carry the spectating chip in the top bar
+  // (on a landscape phone a floating band would cover the board's top row)
+  const chipInBar = band === "wide" || band === "landscape";
   const spectatorChip = watching ? (
     <Chip icon="eye" className="gf-spectating">
       {t("frame.spectating")}
@@ -639,11 +642,11 @@ export const GameFrame = ({
                 {isAdult ? <Chip kind="adult">19+</Chip> : null}
               </span>
             </div>
-            {statusInBar || (voteInBar && voteBand) || (band === "wide" && spectatorChip) ? (
+            {statusInBar || (voteInBar && voteBand) || (chipInBar && spectatorChip) ? (
               <div className="gf-top__mid">
                 {statusInBar ? <StatusLine status={shownStatus} inline /> : null}
                 {voteInBar ? voteBand : null}
-                {band === "wide" ? spectatorChip : null}
+                {chipInBar ? spectatorChip : null}
               </div>
             ) : null}
             <div className="ui-topbar__actions">
@@ -697,7 +700,7 @@ export const GameFrame = ({
           {rail ? <aside className="gf-rail">{display$(seats, variant)}</aside> : null}
           <div className="gf-main">
             {!voteInBar && voteBand ? <div className="gf-band">{voteBand}</div> : null}
-            {band !== "wide" && spectatorChip ? (
+            {!chipInBar && spectatorChip ? (
               <div className="gf-band">{spectatorChip}</div>
             ) : null}
             {offer ? <div className="gf-band gf-offer">{offer}</div> : null}

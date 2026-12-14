@@ -682,7 +682,10 @@ const AlloutHand = ({
     };
   }, [el, cards.length]);
 
-  const step = box.width > 0 ? handStep(box.width - 4, box.card, cards.length) : box.card + 6;
+  // a fanned card shows its left strip only: keep that strip wide enough for a
+  // two-character value ("12", "+2") on the 76px tablet / wide card too
+  const step = box.width > 0 ? handStep(box.width - 4, box.card, cards.length, Math.max(44, Math.round(box.card * 0.7))) : box.card + 6;
+  const fanned = step < box.card;
   const scrolls = box.width > 0 && box.card + step * (cards.length - 1) > box.width + 1;
   // cards whose first 44px are still off to the right
   const shown = box.width > 0 ? Math.floor((box.left + box.width - 44) / step) + 1 : cards.length;
@@ -695,7 +698,7 @@ const AlloutHand = ({
     <div className="ao-handwrap">
       <div
         ref={setEl}
-        className={`ao-hand${scrolls ? " is-scroll" : ""}`}
+        className={`ao-hand${scrolls ? " is-scroll" : ""}${fanned ? " is-fan" : ""}`}
         data-cards={cards.length}
         data-step={Math.round(step)}
         style={{ "--ao-step": `${step - box.card}px` } as CSSProperties}
@@ -769,5 +772,11 @@ const AlloutRoundResult = ({
       ),
     };
   });
-  return <RoundResult rows={rows} />;
+  // 9+ rows on a phone (or two columns on a landscape phone) outgrow the stage:
+  // shrink to fit like dice does, never clip a row (AGENTS §8-1)
+  return (
+    <FitBox fitKey={rows.length} className="ao-resultfit">
+      <RoundResult rows={rows} />
+    </FitBox>
+  );
 };

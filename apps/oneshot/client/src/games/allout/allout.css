@@ -59,6 +59,9 @@
 .scr--allout .ao-hand.is-scroll::-webkit-scrollbar { display: none; }
 .scr--allout .ao-hand.is-scroll .ao-card { touch-action: pan-x; }
 .scr--allout .ao-hand .ao-card + .ao-card { margin-left: var(--ao-step, 0px); }
+/* overlapped: the value sits in the strip that stays visible (a centred "12"
+   was cut by the next card on a tablet) */
+.scr--allout .ao-hand.is-fan .ao-card { justify-items: start; padding-left: var(--space-tight); }
 .scr--allout .ao-hand__more {
   position: absolute; top: 0; right: 0; bottom: var(--space-tight); display: grid; place-items: center; padding: 0 var(--space-snug);
   min-width: var(--size-touch); margin: 0; border: 0; border-left: var(--border-width) solid var(--border-default); color: var(--text-primary); font-family: inherit; cursor: pointer;

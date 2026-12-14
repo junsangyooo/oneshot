@@ -688,21 +688,25 @@ const HandResult = ({
   }
   const nextPairs = pub.penalty && !isFinal ? taxPairsOf(ranking) : [];
   const nameOf = (id: string) => roomState.players[id]?.nickname ?? "—";
+  // 9+ rows on a phone (or two columns on a landscape phone) outgrow the stage:
+  // shrink to fit like dice does, never clip a row (AGENTS §8-1)
   return (
-    <RoundResult
-      rows={rows}
-      note={
-        nextPairs.length > 0 ? (
-          <div className="up-exchange">
-            <span className="up-exchange__label">{t("upstage.result.exchange")}</span>
-            {nextPairs.map((pair) => (
-              <span className="up-exchange__line" key={pair.receiver}>
-                {fmt(t("upstage.result.exchangeLine"), { from: nameOf(pair.giver), to: nameOf(pair.receiver), n: pair.count })}
-              </span>
-            ))}
-          </div>
-        ) : undefined
-      }
-    />
+    <FitBox fitKey={`${rows.length}-${nextPairs.length}`} className="up-resultfit">
+      <RoundResult
+        rows={rows}
+        note={
+          nextPairs.length > 0 ? (
+            <div className="up-exchange">
+              <span className="up-exchange__label">{t("upstage.result.exchange")}</span>
+              {nextPairs.map((pair) => (
+                <span className="up-exchange__line" key={pair.receiver}>
+                  {fmt(t("upstage.result.exchangeLine"), { from: nameOf(pair.giver), to: nameOf(pair.receiver), n: pair.count })}
+                </span>
+              ))}
+            </div>
+          ) : undefined
+        }
+      />
+    </FitBox>
   );
 };

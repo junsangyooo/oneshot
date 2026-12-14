@@ -41,7 +41,9 @@
 .scr--king .king-num {
   min-width: 0; min-height: calc(var(--size-touch) / var(--gf-fit, 1)); aspect-ratio: 5 / 6; display: grid; place-items: center; padding: 0;
   border: var(--border-width) solid var(--card-edge); border-radius: var(--radius-tile); background: var(--card-face); color: var(--card-ink); box-shadow: var(--shadow-raised);
-  font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-heading-1-size); line-height: 1;
+  /* the numeral-hand size (pop 24 / arcade 18 here): the arcade pixel face is ~1em
+     a glyph, so heading-1 broke "10" / "11" onto two lines in a 48px card */
+  font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: calc(var(--type-numeral-hand-size) * 1.5); line-height: 1; white-space: nowrap;
   cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
 }
 .scr--king .king-composer.is-keypad .king-num { aspect-ratio: auto; height: var(--size-control-md); }

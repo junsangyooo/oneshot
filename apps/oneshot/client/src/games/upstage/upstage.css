@@ -135,6 +135,8 @@
 .gf[data-band="tablet"].scr--upstage .up-stack__pick, .gf[data-band="wide"].scr--upstage .up-stack__pick,
 .gf[data-band="tablet"].scr--upstage .up-stack__n, .gf[data-band="wide"].scr--upstage .up-stack__n { font-size: var(--type-caption-size); }
 .gf[data-band="landscape"].scr--upstage .up-stack__pick { bottom: 0; }
+/* a 46px stack: the value sits under the ×n badge instead of behind it ("12" was covered) */
+.gf[data-band="landscape"].scr--upstage .up-stack { padding-top: calc(var(--type-card-label-size) * 1.1 + var(--space-hairline) * 3); }
 /* 7 stacks of 44px must fit beside the dock column (328px): tighter gaps */
 .gf[data-band="landscape"].scr--upstage .up-hand__row { gap: var(--space-hairline); padding-right: var(--space-hairline); }
 

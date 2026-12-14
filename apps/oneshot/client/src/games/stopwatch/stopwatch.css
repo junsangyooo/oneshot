@@ -6,8 +6,15 @@
   height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr);
   gap: var(--space-block); padding: var(--space-control);
 }
-.gf[data-band="wide"].scr--stopwatch .sw-stage,
-.gf[data-band="landscape"].scr--stopwatch .sw-stage { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+.gf[data-band="wide"].scr--stopwatch .sw-stage { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+/* landscape phone: the stage is short and only ~300px wide — side by side the
+   runs wrapped into a column taller than the stage and the board lost its names.
+   So the watch becomes one compact strip on top (clock beside the runs, wrapping
+   to two lines only if it must) and the board gets the full width below. */
+.gf[data-band="landscape"].scr--stopwatch .sw-stage {
+  grid-template-rows: auto; grid-auto-rows: minmax(0, 1fr); align-content: center;
+  gap: var(--space-inline); padding: var(--space-inline);
+}
 
 .scr--stopwatch .sw-watch {
   container-type: inline-size;
@@ -39,6 +46,22 @@
 .scr--stopwatch .sw-formula { font-family: var(--type-numeral-family); font-size: var(--size-24); color: var(--text-primary); }
 
 .scr--stopwatch .sw-board { min-height: 0; }
+
+.gf[data-band="landscape"].scr--stopwatch .sw-watch {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  column-gap: var(--space-block); row-gap: var(--space-snug); padding: var(--space-snug) var(--space-inline);
+}
+.gf[data-band="landscape"].scr--stopwatch .sw-clock,
+[data-theme="arcade"] .gf[data-band="landscape"].scr--stopwatch .sw-clock { font-size: var(--size-40); }
+.gf[data-band="landscape"].scr--stopwatch .sw-runs { flex-wrap: nowrap; gap: var(--space-snug); }
+.gf[data-band="landscape"].scr--stopwatch .sw-run { min-width: var(--size-40); padding: 0 var(--space-snug); }
+.gf[data-band="landscape"].scr--stopwatch .sw-run b { font-size: var(--size-24); }
+/* the board's two landscape columns are ~150px each: without the avatar the name
+   keeps its room beside the score and formula (as the frame's micro rows do) */
+.gf[data-band="landscape"].scr--stopwatch .sw-board .result-row { grid-template-columns: var(--size-24) minmax(0, 1fr) auto; }
+.gf[data-band="landscape"].scr--stopwatch .sw-board .result-row .ui-avatar { display: none; }
+.gf[data-band="landscape"].scr--stopwatch .sw-op,
+.gf[data-band="landscape"].scr--stopwatch .sw-formula { font-size: var(--size-20); }
 
 /* target time: six choices need the full width under their label */
 .scr--stopwatch .sw-setup-target .gf-setrow { flex-wrap: wrap; }

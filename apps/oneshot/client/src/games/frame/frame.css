@@ -240,8 +240,8 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf[data-band="landscape"] .gf-rail .gf-seat.is-pressable { min-height: var(--size-touch); }
 .gf[data-band="landscape"] .gf-rail .ui-avatar { width: var(--size-24); height: var(--size-24); }
 .gf[data-band="landscape"] .gf-rail .gf-seat__name { font-size: var(--type-card-label-size); }
-/* the count rides on the avatar so six seats fit the rail's height */
-.gf[data-band="landscape"] .gf-rail .gf-seat__count { position: absolute; top: 0; left: 0; padding: 0 var(--space-hairline); border: var(--border-width-hairline) solid var(--border-default); background: var(--bg-raised); color: var(--text-primary); font-size: var(--type-card-label-size); line-height: 1.2; }
+/* the count rides on the avatar's lower edge (not its face) so six seats fit the rail's height */
+.gf[data-band="landscape"] .gf-rail .gf-seat__count { position: absolute; top: calc(var(--size-24) - var(--size-10)); left: 50%; transform: translateX(-50%); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--space-hairline); border: var(--border-width-hairline) solid var(--border-default); background: var(--bg-raised); color: var(--text-primary); font-size: var(--type-card-label-size); line-height: 1.2; }
 .gf[data-band="landscape"] .gf-rail .gf-seat__pin { width: var(--size-14); height: var(--size-14); border-width: var(--border-width-hairline); }
 .gf[data-band="landscape"] .gf-rail .gf-seat__pin .ui-icon { width: var(--size-10); height: var(--size-10); }
 .gf[data-band="landscape"] .gf-rail .ui-chip--me { display: none; }
@@ -434,3 +434,21 @@ button.gf-seat:hover { background: var(--bg-raised); }
 /* landscape phones, list only: two columns keep 8 rows readable */
 .gf[data-band="landscape"] .gf-watch[data-open="0"] .gf-watch__list { max-width: none; }
 .gf[data-band="landscape"] .gf-watch[data-open="0"] .gf-watch__rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* landscape phone top bar: the spectating chip shares the row with the status, shrinking first */
+.gf[data-band="landscape"] .gf-top__mid .gf-spectating { flex: 0 100 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* landscape watch rail: two columns so every pick keeps a 44px target (8 players = 4 rows) */
+.gf[data-band="landscape"] .gf-watch[data-open="1"][data-rail="1"] { --gf-watch-list: calc((var(--size-56) + var(--size-16)) * 2); }
+.gf[data-band="landscape"] .gf-watch__rail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: var(--size-touch); align-content: start; height: auto; }
+.gf[data-band="landscape"] .gf-watch__railpick { max-height: none; height: var(--size-touch); }
+
+/* landscape results with many rows: the note goes under the ranking, each row is name over score */
+.gf[data-band="landscape"] .gf-result:has(> .gf-result__note) { flex-direction: column; }
+.gf[data-band="landscape"] .gf-result > .gf-result__note { flex: 0 0 auto; align-self: stretch; }
+.gf[data-band="landscape"] .gf-result:has(> .gf-result__note) > .gf-result__rows { flex: 0 0 auto; }
+.gf-result .result-row__name .ui-chip { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.gf[data-band="landscape"] .gf-result--dense .result-row { grid-template-columns: var(--size-24) auto minmax(0, 1fr); grid-template-rows: auto auto; row-gap: 0; }
+.gf[data-band="landscape"] .gf-result--dense .result-row > .result-row__rank,
+.gf[data-band="landscape"] .gf-result--dense .result-row > .ui-avatar { grid-row: span 2; }
+.gf[data-band="landscape"] .gf-result--dense .result-row > .result-row__score { grid-column: 3; justify-self: start; line-height: 1.1; }
