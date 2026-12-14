@@ -361,16 +361,25 @@ test.describe("sudoku", () => {
     await expect(statusTitle(host)).toHaveText("탈락");
     await expect(host.locator(".scr--sudoku .gf-status")).toContainText("1명 푸는 중");
     await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("탈락");
-    // the knocked-out board is frozen: the pad is locked
-    await expect(key(host, 1)).toBeDisabled();
-    await expect(host.locator(".scr--sudoku .su-hint")).toBeDisabled();
+    // knocked out: the pad is gone, the standings open on my own frozen board
+    await expect(host.locator(".scr--sudoku .su-key")).toHaveCount(0);
+    await expect(host.locator(".gf-watch__view .su-board--watch")).toBeVisible();
+    await expect(guest.locator(".gf-watch")).toHaveCount(0);
+    // the guest's board, live: one more digit shows up on the host's screen
+    await host.getByRole("button", { name: "지영 판 보기" }).click();
+    const watched = host.locator(".gf-watch__view .su-cell[data-value]");
+    const before = await watched.count();
     // the guest plays on
     await expect(statusTitle(guest)).toHaveText("실수 0/5");
     await expect(guest.locator(".scr--sudoku")).toBeVisible();
 
     // ---- the guest solves the whole board (digit keys) → the game ends ----
     const todo = clues.map((v, i) => (v === 0 ? i : -1)).filter((i) => i >= 0);
+    await cell(guest, todo[0]!).click();
+    await guest.keyboard.press(`Digit${solution[todo[0]!]}`);
+    await expect(watched).toHaveCount(before + 1);
     for (const [n, i] of todo.entries()) {
+      if (n === 0) continue;
       await cell(guest, i).click();
       await guest.keyboard.press(`Digit${solution[i]}`);
       // the last digit ends the game: the board gives way to the results

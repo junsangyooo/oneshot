@@ -15,7 +15,12 @@ import { countLoopSolutions } from "../../server/src/games/loop/loopSolver";
      Dock: `.lp-undo` (되돌리기).
    - input: tap a side cycles line → ✕ → empty; drag dot to dot draws (or
      erases, starting over a line); keyboard arrows move, Shift+arrow draws.
-   - race: same puzzle, own boards; seats say "푸는 중" / "n등".
+   - race: same puzzle, own boards; seats say "푸는 중" / "n등" / "기권".
+   - end mode (lobby sheet 종료 방식): 모두 끝날 때 (default) — whoever is
+     done (or gave up, or a spectator) gets the watch view `.gf-watch`: the
+     standings, a tap on "<이름> 판 보기" opens that board in `.gf-watch__view`;
+     1등이 나올 때 — the first finish ends the game.
+   - give up: ⋯ 메뉴 → 기권 → confirm.
 
    The solution never reaches the client while the game is in play, so the
    test solves the printed puzzle itself (it has exactly one solution). */
@@ -74,13 +79,16 @@ const walk = async (page: Page, n: number, from: number, to: number) => {
   for (let i = 0; i < Math.abs(t.y - f.y); i += 1) await page.keyboard.press(t.y > f.y ? "ArrowDown" : "ArrowUp");
 };
 
-const startLoop = async (host: Page, guests: Page[], size: string) => {
+const startLoop = async (host: Page, guests: Page[], size: string, finish?: "1등이 나올 때") => {
   await pickGame(host, "루프");
   await expect(host.locator(".lp-lobby")).toBeVisible();
+  await expect(host.locator(".lp-lobby")).toContainText("모두 완주");
   await host.locator(".lp-lobby .su-lobby__edit").click();
   await host.getByRole("radio", { name: size, exact: true }).click();
+  if (finish) await host.getByRole("radio", { name: finish, exact: true }).click();
   await host.getByRole("button", { name: "닫기" }).last().click();
   await expect(host.locator(".lp-lobby__size")).toHaveText(size);
+  if (finish) for (const page of [host, ...guests]) await expect(page.locator(".lp-lobby")).toContainText("1등 즉시 종료");
   for (const guest of guests) {
     // guests see the host's choice, read-only
     await expect(guest.locator(".lp-lobby__size")).toHaveText(size);
@@ -140,6 +148,9 @@ test.describe("loop", () => {
       await tapEdge(host, n, solution[0]!);
       await expect(board(host)).toHaveClass(/is-done/);
       await expect(statusTitle(host)).toHaveText("완성 · 1등");
+      // done → the standings, opened on my own finished board
+      await expect(host.locator(".gf-watch__view .lp-board")).toHaveClass(/is-done/);
+      await expect(guest.locator(".gf-watch")).toHaveCount(0);
       await expect(host.locator(".lp-undo")).toHaveCount(0);
       await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("1등");
       // every number is satisfied on a solved board (a 0 never steps back: it starts out "met")
@@ -166,7 +177,7 @@ test.describe("loop", () => {
     }
   });
 
-  test("a late joiner watches the bare puzzle; the vote ends it and the unfinished rank by progress", async ({ browser }) => {
+  test("a late joiner watches the standings and opens a board live; the vote ends it and the unfinished rank by progress", async ({ browser }) => {
     const { contexts, pages, code } = await openSeats(browser, ["호스트", "지영"]);
     const [host, guest] = pages as [Page, Page];
     try {
@@ -184,9 +195,19 @@ test.describe("loop", () => {
       await watcher.getByLabel("닉네임", { exact: true }).fill("민수");
       await watcher.getByRole("button", { name: /관전하며 대기/ }).click();
       await expect(watcher.locator(".gf[data-watching='1']")).toBeVisible({ timeout: 10_000 });
-      await expect(watcher.locator(".lp-clue")).toHaveCount(await host.locator(".lp-clue").count());
-      await expect(lines(watcher)).toHaveCount(0);
+      // the standings first; a tap opens that player's board, live
+      await expect(watcher.locator(".gf-watch")).toBeVisible();
+      await expect(watcher.locator(".gf-watch__view")).toHaveCount(0);
+      await expect(watcher.locator(".gf-watch__pick, .gf-watch__railpick")).toHaveCount(2);
       await expect(watcher.locator(".lp-undo")).toHaveCount(0);
+      await watcher.getByRole("button", { name: "호스트 판 보기" }).click();
+      await expect(watcher.locator(".gf-watch__view .lp-line")).toHaveCount(Math.floor(solution.length / 2));
+      await tapEdge(host, n, solution[solution.length - 1]!);
+      await expect(watcher.locator(".gf-watch__view .lp-line")).toHaveCount(Math.floor(solution.length / 2) + 1);
+      await watcher.getByRole("button", { name: "판 닫기" }).click();
+      await expect(watcher.locator(".gf-watch__view")).toHaveCount(0);
+      // the players still solving never see the watch view
+      await expect(guest.locator(".gf-watch")).toHaveCount(0);
 
       // the end vote
       await host.getByRole("button", { name: "메뉴", exact: true }).click();
@@ -201,6 +222,65 @@ test.describe("loop", () => {
       await expect(rows.nth(1)).toContainText("지영");
       await expect(rows.nth(1)).toContainText("0%");
       await expect(rows.nth(1)).toContainText("미완성");
+    } finally {
+      await closeAll(contexts);
+    }
+  });
+
+  test("wait for everyone: the finisher watches any board; give-ups end it; nobody solving sees another board", async ({ browser }) => {
+    const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
+    const [host, guest, third] = pages as [Page, Page, Page];
+    try {
+      await startLoop(host, [guest, third], "5×5");
+      const { n, solution } = await readPuzzle(host);
+      await tapEdge(guest, n, solution[0]!);
+      await tapEdge(guest, n, solution[1]!);
+      for (const e of solution) await tapEdge(host, n, e);
+      await expect(statusTitle(host)).toHaveText("완성 · 1등");
+      await expect(host.locator(".gf-watch__view .lp-board")).toHaveClass(/is-done/);
+      await host.getByRole("button", { name: "지영 판 보기" }).click();
+      await expect(host.locator(".gf-watch__view .lp-line")).toHaveCount(2);
+      for (const page of [guest, third]) await expect(page.locator(".gf-watch")).toHaveCount(0);
+
+      // 지영 gives up: the board locks, the standings open
+      await guest.getByRole("button", { name: "메뉴", exact: true }).click();
+      await guest.locator('[role="menuitem"][data-item="giveUp"]').click();
+      await expect(guest.getByRole("dialog")).toContainText("기권할까요?");
+      await guest.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
+      await expect(statusTitle(guest)).toHaveText("기권");
+      await expect(guest.locator(".gf-watch")).toBeVisible();
+      await expect(host.locator(".gf-seat", { hasText: "지영" })).toContainText("기권");
+      await expect(third.locator(".gf-watch")).toHaveCount(0);
+
+      // the last solver gives up → the results
+      await third.getByRole("button", { name: "메뉴", exact: true }).click();
+      await third.locator('[role="menuitem"][data-item="giveUp"]').click();
+      await third.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
+      for (const page of pages) await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+      const rows = host.locator(".result-row");
+      await expect(rows.nth(0)).toContainText("호스트");
+      await expect(rows.nth(1)).toContainText("지영");
+      await expect(rows.nth(1)).toContainText("기권");
+      await expect(rows.nth(2)).toContainText("민수");
+    } finally {
+      await closeAll(contexts);
+    }
+  });
+
+  test("first finish ends it: the results come at once, the rest ranked by progress", async ({ browser }) => {
+    const { contexts, pages } = await openSeats(browser, ["호스트", "지영"]);
+    const [host, guest] = pages as [Page, Page];
+    try {
+      await startLoop(host, [guest], "5×5", "1등이 나올 때");
+      const { n, solution } = await readPuzzle(guest);
+      await tapEdge(host, n, solution[0]!);
+      for (const e of solution) await tapEdge(guest, n, e);
+      for (const page of pages) await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+      await expect(host.locator(".results-summary")).toContainText("1등 즉시 종료");
+      const rows = host.locator(".result-row");
+      await expect(rows.nth(0)).toContainText("지영");
+      await expect(rows.nth(1)).toContainText("호스트");
+      await expect(rows.nth(1)).toContainText(/\d+%/);
     } finally {
       await closeAll(contexts);
     }

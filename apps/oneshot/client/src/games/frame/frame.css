@@ -346,3 +346,91 @@ button.gf-seat:hover { background: var(--bg-raised); }
 
 /* /_frame preview only */
 .scr--frame-gallery .gallery-hand { height: var(--size-56); border: var(--border-width) dashed var(--border-disabled); border-radius: var(--radius-control); }
+
+/* =========================================================
+   WATCH VIEW (WatchView.tsx) — standings + anyone's board.
+   Closed: the standings fill the stage. Open: they slide left
+   (rows from the tablet up, an avatar rail on phones) and the
+   picked board fills the right. Never scrolls: the rows shrink
+   to fit (FitBox), the board is a square sized by its box.
+   ========================================================= */
+.gf-watch { --gf-watch-list: 100%; flex: 1 1 0; min-height: 0; min-width: 0; display: flex; gap: var(--gf-gap); word-break: keep-all; }
+.gf-watch__list {
+  flex: 0 0 var(--gf-watch-list); min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--space-tight);
+  transition: flex-basis var(--motion-duration-base) var(--motion-easing);
+}
+.gf-watch[data-open="0"] .gf-watch__list { margin-inline: auto; max-width: calc(var(--size-56) * 10); }
+.gf-watch[data-open="1"] { --gf-watch-list: calc(var(--size-56) * 5); }
+.gf[data-band="wide"] .gf-watch[data-open="1"] { --gf-watch-list: calc(var(--size-56) * 6); }
+.gf-watch[data-open="1"][data-rail="1"] { --gf-watch-list: calc(var(--size-56) + var(--space-tight)); }
+
+.gf-watch__title { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-size: var(--type-label-size); font-weight: var(--type-body-strong-style); color: var(--text-muted); }
+.gf-watch__title .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.gf-watch__fit { flex: 1 1 0; min-height: 0; }
+.gf-watch__rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-tight); }
+
+/* a row is a button around the shared result row: tap → that board */
+.gf-watch__pick {
+  display: flex; align-items: center; gap: var(--space-tight); width: 100%; margin: 0; padding: 0 var(--space-inline) 0 0;
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised);
+  color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.gf-watch__pick .result-row { flex: 1 1 0; min-width: 0; border: 0; background: transparent; box-shadow: none; }
+.gf-watch__pick > .ui-icon { flex: 0 0 auto; width: var(--size-icon-sm); height: var(--size-icon-sm); color: var(--text-muted); }
+.gf-watch__pick:hover { background: var(--bg-subtle); }
+.gf-watch__pick.is-me { border-color: var(--me-default); }
+.gf-watch__pick.is-picked { border-color: var(--accent-default); box-shadow: var(--shadow-raised); }
+.gf-watch__pick.is-picked > .ui-icon { color: var(--accent-default); }
+.gf-watch__pick:focus-visible, .gf-watch__railpick:focus-visible { outline: var(--border-width) solid var(--focus-ring); outline-offset: 2px; }
+
+/* a board is open (tablet and up): compact rows — rank · avatar · name (+ status) · short value */
+.gf-watch__pick--compact { min-height: var(--size-touch); padding: var(--space-hairline) var(--space-inline); gap: var(--space-tight); }
+.gf-watch__rank { flex: 0 0 var(--size-20); text-align: center; font-family: var(--type-numeral-family); font-size: var(--type-label-size); }
+.gf-watch__rank .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.gf-watch__who { flex: 1 1 0; min-width: 0; display: grid; line-height: 1.2; }
+.gf-watch__who small { color: var(--text-muted); font-size: var(--type-caption-size); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gf-watch__nick { font-weight: var(--type-body-strong-style); }
+.gf-watch__short { flex: 0 0 auto; font-family: var(--type-numeral-family); white-space: nowrap; }
+
+/* phone rail: rank + avatar + a short value, one column; rows give way before they overflow */
+.gf-watch__rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-tight); min-height: 0; height: 100%; }
+.gf-watch__rail > li { flex: 0 1 auto; min-height: 0; display: flex; }
+.gf-watch__railpick {
+  flex: 1 1 auto; min-height: 0; display: grid; justify-items: center; align-content: center; gap: var(--space-hairline); width: 100%;
+  margin: 0; padding: var(--space-tight) var(--space-hairline); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card);
+  background: var(--bg-raised); color: var(--text-primary); font: inherit; cursor: pointer; overflow: hidden; -webkit-tap-highlight-color: transparent;
+}
+.gf-watch__railpick.is-picked { border-color: var(--accent-default); background: var(--accent-subtle); }
+.gf-watch__railpick.is-me { border-color: var(--me-default); }
+.gf-watch__railhead { display: flex; align-items: center; gap: var(--space-hairline); }
+.gf-watch__railrank { font-family: var(--type-numeral-family); font-size: var(--type-caption-size); line-height: 1; }
+.gf-watch__railrank .ui-icon { width: var(--size-14); height: var(--size-14); }
+.gf-watch__railvalue { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--type-numeral-family); font-size: var(--type-caption-size); color: var(--text-muted); }
+/* landscape phones are short: one line per player (rank · avatar · value) */
+.gf[data-band="landscape"] .gf-watch__rail { gap: var(--space-hairline); }
+.gf[data-band="landscape"] .gf-watch__railpick { grid-auto-flow: column; justify-content: center; align-items: center; gap: var(--space-hairline); padding-block: 0; max-height: var(--size-touch); }
+.gf[data-band="landscape"] .gf-watch__railpick .ui-avatar { width: var(--size-20); height: var(--size-20); }
+.gf[data-band="landscape"] .gf-watch[data-open="1"][data-rail="1"] { --gf-watch-list: calc(var(--size-56) + var(--size-24)); }
+
+/* the picked board */
+.gf-watch__view {
+  flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--space-tight);
+  animation: gf-watch-in var(--motion-duration-base) var(--motion-easing);
+}
+@keyframes gf-watch-in { from { opacity: 0; transform: translateX(var(--space-section)); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .gf-watch__view { animation: none; }
+  .gf-watch__list { transition: none; }
+}
+.gf-watch__head { display: flex; align-items: center; gap: var(--space-tight); min-width: 0; }
+.gf-watch__name { flex: 1 1 0; min-width: 0; font-weight: var(--type-body-strong-style); }
+.gf-watch__value { display: grid; justify-items: end; font-family: var(--type-numeral-family); white-space: nowrap; }
+.gf-watch__value small { color: var(--text-muted); font-family: var(--type-body-family); font-size: var(--type-caption-size); }
+.gf-watch__close { flex: 0 0 auto; }
+.gf-watch__board { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
+.gf-watch__board > * { flex: 1 1 0; min-width: 0; min-height: 0; }
+.gf[data-band="landscape"] .gf-watch__head .ui-avatar { width: var(--size-24); height: var(--size-24); }
+.gf[data-band="landscape"] .gf-watch__head .ui-iconbtn { min-width: var(--size-36); min-height: var(--size-36); }
+/* landscape phones, list only: two columns keep 8 rows readable */
+.gf[data-band="landscape"] .gf-watch[data-open="0"] .gf-watch__list { max-width: none; }
+.gf[data-band="landscape"] .gf-watch[data-open="0"] .gf-watch__rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }

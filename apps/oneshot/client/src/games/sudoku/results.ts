@@ -18,9 +18,11 @@ export const sudokuResultView = (roomState: PartyRoomState, lang: Lang): SudokuR
   const pub = roomState.activeGame?.publicState as SudokuPublicState | undefined;
   if (!pub || !Array.isArray(pub.players)) return null;
   const tr = (key: string) => lookup(lang, key) ?? "";
-  const facts = [tr(`sudoku.difficulty.${pub.difficulty}`), pub.stopped ? tr("sudoku.result.stopped") : null].filter(
-    Boolean,
-  );
+  const facts = [
+    tr(`sudoku.difficulty.${pub.difficulty}`),
+    pub.finish === "first" ? tr("race.result.first") : null,
+    pub.stopped ? tr("sudoku.result.stopped") : null,
+  ].filter(Boolean);
   const byId = new Map(pub.players.map((p) => [p.playerId, p]));
   return {
     summary: facts.join(" · "),
@@ -32,8 +34,10 @@ export const sudokuResultView = (roomState: PartyRoomState, lang: Lang): SudokuR
       return `${pub.givenCount + p.filled}/81`;
     },
     subOf: (playerId) => {
-      const n = byId.get(playerId)?.mistakes ?? 0;
-      return n > 0 ? fmt(tr("sudoku.status.mistakesFree"), { n }) : undefined;
+      const p = byId.get(playerId);
+      const n = p?.mistakes ?? 0;
+      const mistakes = n > 0 ? fmt(tr("sudoku.status.mistakesFree"), { n }) : null;
+      return [p?.status === "gaveUp" ? tr("race.seat.gaveUp") : null, mistakes].filter(Boolean).join(" · ") || undefined;
     },
   };
 };

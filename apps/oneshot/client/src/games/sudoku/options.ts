@@ -1,5 +1,5 @@
 import type { SudokuDifficulty, SudokuOptions } from "@oneshot/shared";
-import { SUDOKU_DIFFICULTIES, SUDOKU_HINTS_MAX, defaultSudokuOptions } from "@oneshot/shared";
+import { SUDOKU_DIFFICULTIES, SUDOKU_HINTS_MAX, defaultSudokuOptions, isRaceFinish } from "@oneshot/shared";
 
 /* The host's sudoku options. The server has no in-game setup step: options
    travel with `room:selectGame` and are read once when the game starts, so the
@@ -25,6 +25,7 @@ export const sanitizeSudokuOptions = (raw: unknown): SudokuOptions => {
         ? Math.min(SUDOKU_HINTS_MAX, Math.max(0, r.hints))
         : defaultSudokuOptions.hints,
     showTimer: typeof r.showTimer === "boolean" ? r.showTimer : defaultSudokuOptions.showTimer,
+    finish: isRaceFinish(r.finish) ? r.finish : defaultSudokuOptions.finish,
   };
 };
 

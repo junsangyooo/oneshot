@@ -73,7 +73,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`) — §9 |
 | 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 재연결 루프) · `client/src/transport/ColyseusRoomTransport.ts`(닫힘 코드 → 오류 이벤트) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API) |
 | 설정 시트 | `client/src/ui/SettingsSheet.tsx` (`SettingsModal`, 게임 화면도 이걸 쓴다) |
-| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`, CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
+| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`·`WatchView`(실시간 순위 + 남의 판 보기)·`RaceFinishBlock`/`RaceFinishChip`(경주 게임 종료 방식), CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
 | 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/upstage/handKit.tsx`, 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/chess/duel.tsx`(체스·오목) |
 | 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`, `normalizeThemeId`) |
 | 다국어 | `client/src/i18n/index.ts` (`useT`, `fmt`, `gameTitle`, `gameRules`) |
@@ -807,6 +807,11 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 - **방장만** 다음 행동을 고른다: [다른 게임] + **[한 판 더](1차)**, 그 아래 [고르지 않고 로비로]. [한 판 더]는 `startBlock`이 있으면 잠긴다.
 - 참가자는 "방장 선택 중" 한 줄 + [방 나가기]. ⋯ 메뉴는 로비와 같다(`RoomMenu`).
 - 루프(퍼즐 루프 방식)도 스도쿠와 같은 경쟁이다: 같은 문제(시드로 만든, 답이 하나뿐인 문제 — 보통은 추리만으로, 어려움은 가정이 필요)를 각자 판에서 풀고, 선이 답과 같아지는 순간 서버가 완성으로 친다. 진행 중에는 공개 상태에 "푸는 중/완성"만 있다(맞은 선 수를 보이면 한 줄씩 떠볼 수 있다). 투표로 끝나면 못 푼 사람은 맞은 선 − 틀린 선 순.
+- **경주 게임(스도쿠·루프)의 종료 방식**은 방장이 로비 옵션에서 고른다(`finish`: `"all"` 모두 끝날 때(기본) · `"first"` 1등이 나올 때, `shared/src/games/race.ts`).
+  `all`이면 다 풀거나 탈락하거나 **기권**(⋯ 메뉴, 확인 창)한 사람이 `WatchView`로 넘어가 순위에서 이름을 눌러 다른 사람의 판을 실시간으로 본다(폰은 왼쪽 아바타 레일 + 오른쪽 큰 판, 태블릿 이상은 짧은 행 목록 + 판). 모두 끝내거나 기권해야 끝난다.
+  `first`면 처음 완성하는 순간 끝나고 나머지는 게임별 진행(스도쿠 채운 칸 · 루프 맞은 선 − 틀린 선)으로 순위가 난다.
+  **남의 판은 아직 푸는 사람에게 절대 가지 않는다**: 서버 모듈의 `getStateFor`가 내 상태가 `playing`이 아닐 때만 `watch`를 싣고, 관전자는 `GameModule.getSpectatorState()`로 받는다.
+  `privateOnly` 액션 뒤에는 방이 `getWatchers()`(판을 보는 좌석)와 관전자에게도 다시 보낸다(`PartyRoomCore.sendWatchStates`). 다른 게임에 관전 화면을 붙일 때도 이 두 훅과 `WatchView`를 쓴다.
 - 스도쿠는 경쟁이다: 모두 같은 문제를 각자 판에서 푼다. 순위는 먼저 다 푼 순서, 그 아래는 탈락·미완성자를 채운 칸 수로. 모두 다 풀거나 탈락해야 끝나고, 오래 걸리면 끝내기 투표(다 푼 사람도 투표한다). 각자의 판은 비밀 상태로만 가고 공개 상태에는 진행 수만 있다.
 - 1:1 게임은 자기 결과 화면(`DuelResult`)을 그리되 같은 버튼 규칙을 따른다. 색을 지정해 둔 대국은 [한 판 더]에서 흑백이 바뀐다(랜덤은 그대로).
 - **[한 판 더]는 설정을 기억한다.** 게임 안 설정 단계의 값은 `games/frame/useSetupMemory.ts`(탭 단위 sessionStorage)로 되살린다 — 새 설정 항목을 만들면 여기에 넣는다.

@@ -13,6 +13,7 @@
 // Pencil notes are a 9-bit mask per cell (bit d-1 set = digit d noted).
 
 import type { EndVoteTally } from "../schema/domain";
+import type { RaceFinish } from "./race";
 
 export const SUDOKU_SIZE = 9;
 export const SUDOKU_CELLS = 81;
@@ -30,6 +31,8 @@ export type SudokuOptions = {
   /** Each player's hints (0 = hints off). */
   hints: number;
   showTimer: boolean;
+  /** when the race ends (race.ts) */
+  finish: RaceFinish;
 };
 
 export const defaultSudokuOptions: SudokuOptions = {
@@ -37,11 +40,12 @@ export const defaultSudokuOptions: SudokuOptions = {
   mistakeLimit: 3,
   hints: 3,
   showTimer: true,
+  finish: "all",
 };
 
 export type SudokuPhase = "play" | "over";
-/** playing → done (completed the board) | out (hit the mistake limit) */
-export type SudokuPlayerStatus = "playing" | "done" | "out";
+/** playing → done (completed the board) | out (hit the mistake limit) | gaveUp */
+export type SudokuPlayerStatus = "playing" | "done" | "out" | "gaveUp";
 
 export type SudokuPlayerPublic = {
   playerId: string;
@@ -89,6 +93,7 @@ export type SudokuPublicState = {
   mistakeLimit: number; // per player, 0 = unlimited
   hintsTotal: number; // per player
   showTimer: boolean;
+  finish: RaceFinish;
   startedAt: number; // epoch ms
   endedAt: number | null;
   players: SudokuPlayerPublic[]; // seat order — progress only, never a board
@@ -112,7 +117,15 @@ export type SudokuActionFeedbackKind =
   | "knownWrong" // that digit was already proven wrong there (soft, not a mistake)
   | "hint"; // a hint revealed this cell
 
+/** What a watcher sees of one board: its cells and pencil notes. */
+export type SudokuWatchBoard = { cells: number[]; notes: number[]; hintCells: number[] };
+/** Every seated board — only for those allowed to watch (finished, knocked
+ * out, gave up, or spectators); never for anyone still solving. */
+export type SudokuWatch = { boards: Record<string, SudokuWatchBoard> };
+
 export type SudokuPrivateState = {
+  /** boards of the whole table, once I may watch (else null) */
+  watch?: SudokuWatch | null;
   board: SudokuBoardState; // my own board
   notes: number[]; // 81 — my pencil-note bitmasks
   /** Outcome of MY most recent place/hint action (soft results arrive here, not as errors). */
@@ -126,7 +139,11 @@ export const SUDOKU_ACTIONS = {
   hint: "sudoku:hint", // { row?, col? } — omitted = server picks an empty cell
   proposeEnd: "sudoku:proposeEnd", // anyone seated (finished too): open the vote to stop (cooldown after a reject)
   voteEnd: "sudoku:voteEnd", // { agree }
+  giveUp: "sudoku:giveUp", // stop solving: my board locks, I watch
 } as const;
+
+/** What a spectator receives instead of a private board. */
+export type SudokuSpectatorState = { watch: SudokuWatch };
 
 export type SudokuPlacePayload = { row: number; col: number; value: number };
 export type SudokuNotePayload = { row: number; col: number; value: number; on?: boolean };

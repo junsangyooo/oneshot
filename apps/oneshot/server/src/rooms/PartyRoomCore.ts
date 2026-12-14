@@ -445,9 +445,30 @@ export class PartyRoomCore {
     };
   }
 
-  /** Spectators get nothing private — public state only. */
+  /** Seated players get their own state. Spectators get nothing private —
+   * except a race game's watch state (every board), which it offers to them. */
   getPrivateStateFor(playerId: string): unknown {
-    return this.isParticipant(playerId) ? this.activeGame?.getStateFor(playerId) : undefined;
+    if (this.isParticipant(playerId)) return this.activeGame?.getStateFor(playerId);
+    if (this.roomState.phase === "game" && this.spectators[playerId]) return this.activeGame?.getSpectatorState?.();
+    return undefined;
+  }
+
+  /** Race games: the actor's change also reaches whoever is watching boards. */
+  private sendWatchStates(exceptPlayerId: string | null): void {
+    const game = this.activeGame;
+    if (!game || this.roomState.phase !== "game") return;
+    for (const watcherId of game.getWatchers?.() ?? []) {
+      if (watcherId !== exceptPlayerId && this.isParticipant(watcherId)) {
+        this.callbacks.sendPrivateState(watcherId, game.getStateFor(watcherId));
+      }
+    }
+    this.sendSpectatorStates();
+  }
+
+  private sendSpectatorStates(): void {
+    const state = this.activeGame?.getSpectatorState?.();
+    if (state === undefined || this.roomState.phase !== "game") return;
+    for (const spectatorId of Object.keys(this.spectators)) this.callbacks.sendPrivateState(spectatorId, state);
   }
 
   hasOnlinePlayers(): boolean {
@@ -673,6 +694,7 @@ export class PartyRoomCore {
       // Nothing public changed: update only the actor, so the table cannot
       // even tell that someone acted (no broadcast, no actionSeq bump).
       this.callbacks.sendPrivateState(playerId, this.activeGame.getStateFor(playerId));
+      this.sendWatchStates(playerId);
       return;
     }
 
@@ -1294,10 +1316,12 @@ export class PartyRoomCore {
     const state = this.publicState();
     this.callbacks.broadcastRoomState(state);
     if (this.activeGame && this.roomState.phase === "game") {
-      // Private state goes to the table only — spectators never get any.
+      // Private state goes to the table; spectators get only what a race
+      // game offers them to watch (getSpectatorState), never a private board.
       for (const playerId of Object.keys(state.players)) {
         this.callbacks.sendPrivateState(playerId, this.activeGame.getStateFor(playerId));
       }
+      this.sendSpectatorStates();
     }
     // Notices go out after the state they talk about.
     const notices = this.pendingNotices;

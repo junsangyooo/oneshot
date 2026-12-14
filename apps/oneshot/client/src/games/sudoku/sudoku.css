@@ -141,3 +141,9 @@
 .su-setup__block .ui-seg__opt { flex: 1 1 0; min-width: 0; padding: 0 var(--space-tight); }
 .su-setup__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-control); min-height: var(--size-control-lg); border-top: var(--border-width) solid var(--border-default); padding-top: var(--space-inline); }
 .su-setup__label { font-weight: var(--type-body-strong-style); }
+
+/* watching someone else's board (WatchView): nothing to press */
+.scr--sudoku .su-board--watch .su-cell { cursor: default; }
+
+/* a watched board sits right under its name */
+.scr--sudoku .gf-watch__board .su-boardbox { place-items: start center; }

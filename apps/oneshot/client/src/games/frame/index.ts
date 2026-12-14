@@ -7,3 +7,6 @@ export { FitBox } from "./FitBox";
 export { HandCover, useHandCover } from "./cover";
 export { ACTION_LOCK_MS, useLockRelease } from "./useLockRelease";
 export { isBool, isIntIn, isOneOf, isTurnSeconds, useSetupMemory } from "./useSetupMemory";
+export { WatchView } from "./WatchView";
+export type { WatchEntry } from "./WatchView";
+export { RaceFinishBlock, RaceFinishChip } from "./RaceFinishSetup";

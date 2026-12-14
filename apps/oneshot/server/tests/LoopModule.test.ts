@@ -35,7 +35,8 @@ const makePlayers = (count: number): PublicPlayerState[] =>
 const act = (m: LoopModule, playerId: string, type: string, payload?: unknown) =>
   m.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost: playerId === "p1" });
 
-const setup = (count: number, options: LoopOptions = { size: 5, difficulty: "normal" }, seed = "seed") => {
+const setup = (count: number, partial: Partial<LoopOptions> = {}, seed = "seed") => {
+  const options: LoopOptions = { size: 5, difficulty: "normal", finish: "all", ...partial };
   const m = new LoopModule();
   m.start({ players: makePlayers(count), options, randomSeed: seed });
   const puzzle = generateLoop(seed, options.size, options.difficulty);
@@ -174,7 +175,7 @@ describe("loop module", () => {
   });
 
   it("the end vote counts connected players; the unfinished rank by how close they got", () => {
-    const { m, puzzle, draw, solve, pub } = setup(4, { size: 7, difficulty: "normal" });
+    const { m, puzzle, draw, solve, pub } = setup(4, { size: 7 });
     solve("p4");
     draw("p2", puzzle.solution.slice(0, 10)); // 10 right
     const wrong = [...Array(loopEdgeCount(7)).keys()].filter((e) => !puzzle.solution.includes(e));
@@ -204,10 +205,60 @@ describe("loop module", () => {
     expect(JSON.stringify(state)).not.toContain("p3");
   });
 
+  it("finish all: whoever is done watches every board live; nobody still solving ever sees one", () => {
+    const { m, puzzle, draw, solve, pub } = setup(3);
+    draw("p2", [puzzle.solution[0]!]);
+    expect(m.getStateFor("p2").watch).toBeNull();
+    expect(m.getWatchers()).toEqual([]);
+    solve("p1");
+    expect(m.getWatchers()).toEqual(["p1"]);
+    const watch = m.getStateFor("p1").watch!;
+    expect(Object.keys(watch.boards).sort()).toEqual(["p1", "p2", "p3"]);
+    expect(watch.boards.p2!.marks[puzzle.solution[0]!]).toBe(LOOP_LINE);
+    expect(watch.boards.p1!.progress).toBe(100);
+    expect(watch.boards.p2!.progress).toBeGreaterThan(0);
+    expect(m.getStateFor("p2").watch).toBeNull(); // still solving
+    expect(m.getStateFor("p3").watch).toBeNull();
+    expect((m.getSpectatorState() as { watch: unknown }).watch).toEqual(watch);
+    expect(pub().phase).toBe("play");
+  });
+
+  it("finish all: a give-up locks my board, lets me watch, and the last one standing ends it", () => {
+    const { m, solve, draw, puzzle, pub } = setup(3);
+    solve("p1");
+    expect(act(m, "p2", LOOP_ACTIONS.giveUp)).toEqual({ ok: true });
+    expect(pub().players[1]!.status).toBe("gaveUp");
+    expect(m.getStateFor("p2").watch).not.toBeNull();
+    expect(draw("p2", [puzzle.solution[0]!])).toMatchObject({ code: "STALE_ACTION" });
+    expect(act(m, "p2", LOOP_ACTIONS.giveUp)).toMatchObject({ code: "STALE_ACTION" });
+    expect(m.isOver()).toBeNull();
+    draw("p3", puzzle.solution.slice(0, 4));
+    act(m, "p3", LOOP_ACTIONS.giveUp);
+    const result = m.isOver();
+    expect(result?.ranking.map((r) => r.playerId)).toEqual(["p1", "p3", "p2"]); // p3 drew more right lines
+    expect(m.getWatchers()).toEqual([]);
+    expect(m.getSpectatorState()).toBeUndefined();
+  });
+
+  it("finish first: the first finish ends the game; the rest rank by right lines", () => {
+    const { m, puzzle, draw, solve, pub } = setup(3, { finish: "first", size: 7 });
+    expect(pub().finish).toBe("first");
+    draw("p1", puzzle.solution.slice(0, 3));
+    draw("p3", puzzle.solution.slice(0, 9));
+    solve("p2");
+    expect(pub().phase).toBe("over");
+    expect(m.isOver()?.ranking.map((r) => [r.playerId, r.rank])).toEqual([
+      ["p2", 1],
+      ["p3", 2],
+      ["p1", 3],
+    ]);
+    expect(pub().players.find((p) => p.playerId === "p3")?.progress).toBeGreaterThan(0);
+  });
+
   it("bots: 1–8 players on every size finish the race", () => {
     for (const n of LOOP_SIZES) {
       for (let count = 1; count <= 8; count += 3) {
-        const { m, solve } = setup(count, { size: n, difficulty: "normal" }, `bot${n}${count}`);
+        const { m, solve } = setup(count, { size: n }, `bot${n}${count}`);
         for (let i = count; i >= 1; i -= 1) solve(`p${i}`);
         expect(m.isOver()?.ranking[0]?.playerId).toBe(`p${count}`);
       }

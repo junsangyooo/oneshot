@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { SudokuBoardState, SudokuPrivateState, SudokuPublicState } from "@oneshot/shared";
+import type { SudokuBoardState, SudokuPlayerPublic, SudokuPrivateState, SudokuPublicState, SudokuWatchBoard } from "@oneshot/shared";
 import {
   SUDOKU_ACTIONS,
   SUDOKU_PEERS,
@@ -12,11 +12,11 @@ import {
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
-import { Button, Chip, Segmented } from "../../ui/kit";
+import { Button, Chip, ConfirmDialog, Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
 import { useCountdown } from "../../ui/useCountdown";
-import { GameFrame, seatsFromRoom, useFrame, useLockRelease } from "../frame";
-import type { FrameMenuItem, FrameStatus } from "../frame";
+import { GameFrame, WatchView, seatsFromRoom, useFrame, useLockRelease } from "../frame";
+import type { FrameMenuItem, FrameStatus, WatchEntry } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "./options";
 
@@ -619,6 +619,79 @@ const SudokuBoard = ({
   );
 };
 
+/* Someone else's board, as a watcher sees it: digits and pencil notes only. */
+const SudokuWatchGrid = ({ givens, board }: { givens: number[]; board: SudokuWatchBoard }) => {
+  const t = useT();
+  const hinted = new Set(board.hintCells);
+  return (
+    <div className="su-boardbox su-watchbox">
+      <div className="su-board su-board--watch" role="img" aria-label={t("sudoku.board")}>
+        {ROWS.map((row) => (
+          <div key={row} className="su-row">
+            {DIGITS.map((n) => {
+              const index = row * 9 + n - 1;
+              const value = board.cells[index] ?? 0;
+              const given = (givens[index] ?? 0) !== 0;
+              return (
+                <div
+                  key={index}
+                  className={`su-cell${given ? " is-given" : value ? " is-placed" : ""}${hinted.has(index) ? " is-hint" : ""}`}
+                  data-cell={index}
+                  data-r={sudokuRow(index)}
+                  data-c={sudokuCol(index)}
+                  data-value={value || undefined}
+                >
+                  {value ? (
+                    <span className="su-digit">{value}</span>
+                  ) : (board.notes[index] ?? 0) !== 0 ? (
+                    <Notes mask={board.notes[index] ?? 0} out={0} hot={null} />
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+/** live standings: completers by finishing order, then by cells filled (ties share) */
+const sudokuStandings = (
+  t: (key: string) => string,
+  pub: SudokuPublicState,
+  roomState: GameScreenProps["roomState"],
+  currentPlayerId: string | null,
+): WatchEntry[] => {
+  const done = pub.players.filter((p) => p.status === "done").sort((l, r) => (l.place ?? 0) - (r.place ?? 0));
+  const rest = pub.players.filter((p) => p.status !== "done").sort((l, r) => r.filled - l.filled || l.mistakes - r.mistakes);
+  const statusLabel = (p: SudokuPlayerPublic) =>
+    p.status === "out" ? t("sudoku.seat.out") : p.status === "gaveUp" ? t("race.seat.gaveUp") : t("race.seat.solving");
+  let rank = done.length;
+  let previous: number | null = null;
+  return [...done, ...rest].map((p, i) => {
+    if (p.status === "done") rank = p.place ?? i + 1;
+    else if (previous === null || p.filled !== previous) {
+      rank = done.length + rest.indexOf(p) + 1;
+      previous = p.filled;
+    }
+    const member = roomState.players[p.playerId];
+    const cells = `${pub.givenCount + p.filled}/81`;
+    return {
+      id: p.playerId,
+      rank,
+      nickname: member?.nickname ?? "",
+      avatarKey: member?.avatarKey ?? null,
+      me: p.playerId === currentPlayerId,
+      first: p.status === "done" && p.place === 1,
+      offline: member?.connectionStatus === "offline",
+      value: p.status === "done" && p.finishedAt ? formatElapsed(p.finishedAt - pub.startedAt) : cells,
+      sub: p.status === "done" ? null : statusLabel(p),
+      short: p.status === "done" ? fmt(t("sudoku.seat.done"), { n: p.place ?? 0 }) : String(pub.givenCount + p.filled),
+    };
+  });
+};
+
 /* a spectator sees the shared puzzle (the givens), never anybody's board */
 const givensBoard = (pub: SudokuPublicState): SudokuBoardState => ({
   cells: [...pub.givens],
@@ -638,6 +711,7 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const send = useRoomStore((s) => s.send);
   const pub = roomState.activeGame?.publicState as SudokuPublicState | undefined;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
+  const [confirmGiveUp, setConfirmGiveUp] = useState(false);
   const frame = { gameId: "sudoku" as const, roomState, currentPlayerId, className: "scr--sudoku" };
 
   if (!pub || !Array.isArray(pub.givens) || !Array.isArray(pub.players)) {
@@ -646,6 +720,8 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
 
   // the private slot can still hold another game's state for a moment
   const priv = privateState as Partial<SudokuPrivateState> | null | undefined;
+  // the table's boards — only once I am no longer solving, or as a spectator
+  const watch = priv?.watch && typeof priv.watch.boards === "object" ? priv.watch : null;
   const notes = Array.isArray(priv?.notes) && priv.notes.length === 81 ? priv.notes : EMPTY_NOTES;
   const lastResult = priv?.lastResult ?? null;
   const ownBoard =
@@ -663,8 +739,15 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const danger =
     !readOnly && limited && board.mistakes >= pub.mistakeLimit - 1 && board.mistakes > 0;
 
+  const watching = !!watch && pub.phase === "play" && (!ownBoard || board.status !== "playing");
   const status: FrameStatus =
-    ownBoard && board.status === "done"
+    ownBoard && board.status === "gaveUp"
+      ? {
+          title: t("race.status.gaveUp"),
+          detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
+          progress: `${81 - board.emptyCount}/81`,
+        }
+      : ownBoard && board.status === "done"
       ? {
           title: fmt(t("sudoku.status.done"), { n: me?.place ?? 0 }),
           detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
@@ -716,6 +799,9 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
                 : undefined,
             onSelect: () => act(SUDOKU_ACTIONS.proposeEnd),
           },
+          ...(ownBoard && board.status === "playing"
+            ? [{ id: "giveUp", label: t("race.giveUp"), icon: "close" as const, onSelect: () => setConfirmGiveUp(true) }]
+            : []),
         ]
       : [];
 
@@ -724,6 +810,7 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
     if (!p) return "";
     if (p.status === "done") return fmt(t("sudoku.seat.done"), { n: p.place ?? 0 });
     if (p.status === "out") return t("sudoku.seat.out");
+    if (p.status === "gaveUp") return t("race.seat.gaveUp");
     return `${pub.givenCount + p.filled}/81`;
   };
 
@@ -752,12 +839,29 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
         seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({ count: seatCount(p.id) })),
       }}
     >
-      <SudokuBoard
-        pub={pub}
-        board={board}
-        notes={notes}
-        lastResult={lastResult}
-        readOnly={readOnly}
+      {watching && watch ? (
+        <WatchView
+          entries={sudokuStandings(t, pub, roomState, currentPlayerId)}
+          initialPick={ownBoard ? currentPlayerId : null}
+          renderBoard={(id) => {
+            const other = watch.boards[id];
+            return other ? <SudokuWatchGrid givens={pub.givens} board={other} /> : null;
+          }}
+        />
+      ) : (
+        <SudokuBoard pub={pub} board={board} notes={notes} lastResult={lastResult} readOnly={readOnly} />
+      )}
+      <ConfirmDialog
+        open={confirmGiveUp && !readOnly}
+        onClose={() => setConfirmGiveUp(false)}
+        onConfirm={() => {
+          setConfirmGiveUp(false);
+          act(SUDOKU_ACTIONS.giveUp);
+        }}
+        title={t("race.giveUp.title")}
+        body={t("race.giveUp.body")}
+        confirmLabel={t("race.giveUp.confirm")}
+        cancelLabel={t("race.giveUp.cancel")}
       />
     </GameFrame>
   );

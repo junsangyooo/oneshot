@@ -48,6 +48,15 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
   onPlayerRemoved(playerId: string): void;
   isOver(): GameResult | null;
 
+  // ---- optional hooks (race games: watching other boards) ----
+  /** Seated players who may see everyone's board right now (they finished,
+   * were knocked out or gave up). After a private-only action the room also
+   * re-sends THEIR private state, so they watch live. Never someone still solving. */
+  getWatchers?(): string[];
+  /** What spectators receive as their private state (every board to watch).
+   * Without this hook spectators get no private state at all. */
+  getSpectatorState?(): unknown;
+
   // ---- optional hooks (room-level timer, host skip) ----
   /** Called by the room a few times a second with the server clock. Run any
    * expired deadline (turn timer, dealing window, forced move) and return true

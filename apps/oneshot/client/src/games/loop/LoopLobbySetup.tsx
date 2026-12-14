@@ -1,9 +1,10 @@
 import { useState } from "react";
 import type { LoopDifficulty, LoopOptions } from "@oneshot/shared";
-import { LOOP_DIFFICULTIES, LOOP_SIZES, defaultLoopOptions, sanitizeLoopOptions } from "@oneshot/shared";
+import { LOOP_DIFFICULTIES, LOOP_SIZES, defaultLoopOptions, isRaceFinish, sanitizeLoopOptions } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Icon, Segmented, Sheet } from "../../ui/kit";
 import { useLobbyOptions, useLobbySync } from "../chess/duel";
+import { RaceFinishBlock, RaceFinishChip } from "../frame/RaceFinishSetup";
 
 const STORAGE_KEY = "oneshot.loop.options";
 
@@ -25,7 +26,9 @@ const saveOptions = (options: LoopOptions): void => {
 };
 
 const parseOptions = (raw: Record<string, unknown>): LoopOptions | null =>
-  LOOP_SIZES.includes(raw.size as number) && LOOP_DIFFICULTIES.includes(raw.difficulty as LoopDifficulty)
+  LOOP_SIZES.includes(raw.size as number) &&
+  LOOP_DIFFICULTIES.includes(raw.difficulty as LoopDifficulty) &&
+  isRaceFinish(raw.finish)
     ? sanitizeLoopOptions(raw)
     : null;
 
@@ -61,6 +64,7 @@ export const LoopLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => 
       <div className="su-lobby__chips">
         <Chip className="lp-lobby__size">{fmt(t("loop.size"), { n: options.size })}</Chip>
         <Chip className="lp-lobby__difficulty">{t(`loop.difficulty.${options.difficulty}`)}</Chip>
+        <RaceFinishChip finish={options.finish} />
       </div>
 
       <Sheet
@@ -93,6 +97,7 @@ export const LoopLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => 
           />
           <p className="lp-setup__hint">{t(`loop.difficulty.${options.difficulty}.hint`)}</p>
         </div>
+        <RaceFinishBlock game="loop" value={options.finish} onChange={(finish) => patch({ finish })} />
       </Sheet>
     </section>
   );

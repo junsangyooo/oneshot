@@ -4,6 +4,7 @@ import { SUDOKU_DIFFICULTIES, SUDOKU_HINTS_MAX } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Icon, Segmented, Sheet, Stepper, Toggle } from "../../ui/kit";
 import { useLobbyOptions, useLobbySync } from "../chess/duel";
+import { RaceFinishBlock, RaceFinishChip } from "../frame/RaceFinishSetup";
 import { SUDOKU_MISTAKE_CHOICES, loadSudokuOptions, sanitizeSudokuOptions, saveSudokuOptions } from "./options";
 
 const parseOptions = (raw: Record<string, unknown>): SudokuOptions | null =>
@@ -43,6 +44,7 @@ export const SudokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) =
         <Chip className="su-lobby__difficulty">{t(`sudoku.difficulty.${options.difficulty}`)}</Chip>
         <Chip>{`${t("sudoku.setup.mistakes")} ${mistakeLabel(options.mistakeLimit)}`}</Chip>
         <Chip>{fmt(t("sudoku.hint"), { n: options.hints })}</Chip>
+        <RaceFinishChip finish={options.finish} />
         {options.showTimer ? <Chip icon="clock">{t("sudoku.setup.timer")}</Chip> : null}
       </div>
 
@@ -66,6 +68,7 @@ export const SudokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) =
             onChange={(difficulty) => patch({ difficulty })}
           />
         </div>
+        <RaceFinishBlock game="sudoku" value={options.finish} onChange={(finish) => patch({ finish })} />
         <div className="su-setup__block">
           <span className="su-setup__label">{t("sudoku.setup.mistakes")}</span>
           <Segmented<string>

@@ -9,7 +9,10 @@ import type {
   LoopPlayerStatus,
   LoopPrivateState,
   LoopPublicState,
+  LoopSpectatorState,
+  LoopWatch,
   PublicPlayerState,
+  RaceFinish,
 } from "@oneshot/shared";
 import { END_VOTE_COOLDOWN_MS, LOOP_ACTIONS, LOOP_LINE, isLoopSetPayload, sanitizeLoopOptions } from "@oneshot/shared";
 import type { ActionResult, GameModule } from "../GameModule";
@@ -43,8 +46,11 @@ type Board = {
 // state says only who has finished. (A live progress number would let a
 // player probe each line.)
 //
-// Ranking: completers by finishing order; when the end vote stops the game,
-// everyone else by how close they got (right lines − wrong lines).
+// Ranking: completers by finishing order; everyone else by how close they got
+// (right lines − wrong lines).
+// finish "all": the game ends when everyone finished or gave up (or by the
+// end vote); whoever is no longer solving watches every board live.
+// finish "first": it ends the moment someone finishes.
 export class LoopModule implements GameModule<LoopOptions, LoopPublicState, LoopPrivateState> {
   readonly id = "loop" as const;
   readonly minPlayers = 1;
@@ -53,6 +59,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
   private phase: LoopPhase = "play";
   private size = 7;
   private difficulty: LoopDifficulty = "normal";
+  private finishRule: RaceFinish = "all";
   private clues: number[] = [];
   private solution = new Set<number>(); // SECRET while phase === "play"
   private startedAt = 0;
@@ -72,6 +79,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     const options = sanitizeLoopOptions(input.options);
     this.size = options.size;
     this.difficulty = options.difficulty;
+    this.finishRule = options.finish;
     const puzzle = generateLoop(input.randomSeed, this.size, this.difficulty);
     this.clues = puzzle.clues;
     this.solution = new Set(puzzle.solution);
@@ -104,6 +112,12 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
         return this.voteEnd(playerId, action.payload);
       case LOOP_ACTIONS.set:
         return this.set(board, action.payload);
+      case LOOP_ACTIONS.giveUp:
+        if (board.status !== "playing") return fail("STALE_ACTION", "이미 끝난 판");
+        board.status = "gaveUp";
+        board.finishedAt = Date.now();
+        this.checkAllFinished();
+        return ok();
       default:
         return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
@@ -120,7 +134,8 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     board.finishedAt = Date.now();
     this.finishers += 1;
     board.place = this.finishers;
-    this.checkAllFinished();
+    if (this.finishRule === "first") this.finish();
+    else this.checkAllFinished();
     return ok();
   }
 
@@ -194,7 +209,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
 
   private checkAllFinished(): void {
     if (this.phase !== "play") return;
-    if (this.players.length > 0 && this.players.every((p) => this.boards.get(p.id)?.status === "done")) this.finish();
+    if (this.players.length > 0 && this.players.every((p) => this.boards.get(p.id)?.status !== "playing")) this.finish();
   }
 
   private finish(): void {
@@ -235,6 +250,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
       phase: this.phase,
       size: this.size,
       difficulty: this.difficulty,
+      finish: this.finishRule,
       clues: [...this.clues],
       startedAt: this.startedAt,
       endedAt: this.endedAt,
@@ -264,7 +280,33 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
 
   getStateFor(playerId: string): LoopPrivateState {
     const board = this.boards.get(playerId) ?? this.freshBoard();
-    return { marks: [...board.marks], seq: board.seq };
+    return {
+      // the table's boards, once I am no longer solving (never before)
+      watch: this.phase === "play" && board.status !== "playing" && this.boards.has(playerId) ? this.watchView() : null,
+      marks: [...board.marks],
+      seq: board.seq,
+    };
+  }
+
+  private watchView(): LoopWatch {
+    return {
+      boards: Object.fromEntries(
+        this.players.map((p) => {
+          const board = this.boards.get(p.id) ?? this.freshBoard();
+          return [p.id, { marks: [...board.marks], progress: this.progressOf(board) }];
+        }),
+      ),
+    };
+  }
+
+  /** seated players who may watch: anyone no longer solving */
+  getWatchers(): string[] {
+    if (this.phase !== "play") return [];
+    return this.players.filter((p) => this.boards.get(p.id)?.status !== "playing").map((p) => p.id);
+  }
+
+  getSpectatorState(): LoopSpectatorState | undefined {
+    return this.phase === "play" ? { watch: this.watchView() } : undefined;
   }
 
   // nobody's action is awaited; a drop only changes who can vote

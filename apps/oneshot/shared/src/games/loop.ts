@@ -15,6 +15,8 @@
 //          then vertical n·(n+1):   e = H + r * (n+1) + c (dot (r,c) → (r+1,c)), H = (n+1)·n
 //   cells  n², index = r * n + c
 import type { EndVoteTally } from "../schema/domain";
+import type { RaceFinish } from "./race";
+import { defaultRaceFinish, isRaceFinish } from "./race";
 
 export type LoopDifficulty = "normal" | "hard";
 export const LOOP_DIFFICULTIES: readonly LoopDifficulty[] = ["normal", "hard"];
@@ -22,8 +24,8 @@ export const LOOP_SIZES: readonly number[] = [5, 7, 10];
 export const LOOP_SIZE_DEFAULT = 7;
 
 /** chosen in the lobby (travels with room:selectGame, read once at start) */
-export type LoopOptions = { size: number; difficulty: LoopDifficulty };
-export const defaultLoopOptions: LoopOptions = { size: LOOP_SIZE_DEFAULT, difficulty: "normal" };
+export type LoopOptions = { size: number; difficulty: LoopDifficulty; finish: RaceFinish };
+export const defaultLoopOptions: LoopOptions = { size: LOOP_SIZE_DEFAULT, difficulty: "normal", finish: defaultRaceFinish };
 
 /** what a player put on an edge */
 export const LOOP_EMPTY = 0;
@@ -32,7 +34,7 @@ export const LOOP_CROSS = 2;
 export type LoopMark = 0 | 1 | 2;
 
 export type LoopPhase = "play" | "over";
-export type LoopPlayerStatus = "playing" | "done";
+export type LoopPlayerStatus = "playing" | "done" | "gaveUp";
 
 export type LoopPlayerPublic = {
   playerId: string;
@@ -51,6 +53,7 @@ export type LoopPublicState = {
   phase: LoopPhase;
   size: number; // n
   difficulty: LoopDifficulty;
+  finish: RaceFinish;
   /** n² — the printed numbers everyone shares, −1 = no number */
   clues: number[];
   startedAt: number;
@@ -63,7 +66,15 @@ export type LoopPublicState = {
   stopped: boolean;
 };
 
+/** What a watcher sees of one board. progress = right − wrong lines, 0–100. */
+export type LoopWatchBoard = { marks: number[]; progress: number };
+/** Every seated board — only for those allowed to watch (finished, gave up,
+ * or spectators); never for anyone still solving. */
+export type LoopWatch = { boards: Record<string, LoopWatchBoard> };
+
 export type LoopPrivateState = {
+  /** boards of the whole table, once I may watch (else null) */
+  watch?: LoopWatch | null;
   /** my board: one LoopMark per edge */
   marks: number[];
   /** my last accepted change (echo for the sender) */
@@ -77,7 +88,11 @@ export const LOOP_ACTIONS = {
   set: "loop:set", // { changes: [{ e, v }] } — my board only
   proposeEnd: "loop:proposeEnd",
   voteEnd: "loop:voteEnd",
+  giveUp: "loop:giveUp", // stop solving: my board locks, I watch
 } as const;
+
+/** What a spectator receives instead of a private board. */
+export type LoopSpectatorState = { watch: LoopWatch };
 
 // ---------------- geometry ----------------
 
@@ -136,6 +151,7 @@ export const sanitizeLoopOptions = (raw: unknown): LoopOptions => {
     difficulty: LOOP_DIFFICULTIES.includes(v.difficulty as LoopDifficulty)
       ? (v.difficulty as LoopDifficulty)
       : defaultLoopOptions.difficulty,
+    finish: isRaceFinish(v.finish) ? v.finish : defaultLoopOptions.finish,
   };
 };
 

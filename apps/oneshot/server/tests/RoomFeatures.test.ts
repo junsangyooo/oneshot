@@ -987,3 +987,30 @@ describe("selected game options are room state (UX QA sudoku F1 / chess F4)", ()
     expect(h.core.toState().selectedGameOptions).toEqual({ difficulty: "easy" });
   });
 });
+
+describe("race games: watching boards", () => {
+  it("a private stroke reaches the actor, the players who are done and the spectators — never another solver", () => {
+    const h = createHarness();
+    const a = join(h, "a");
+    const b = join(h, "b");
+    const c = join(h, "c");
+    h.core.handleMessage(a.playerId, { type: "room:selectGame", gameId: "loop", options: { size: 5, difficulty: "normal", finish: "all" } });
+    h.core.handleMessage(a.playerId, { type: "room:startGame" });
+    expect(h.core.toState().phase).toBe("game");
+    const late = join(h, "late"); // joins mid-game → spectator
+    expect(Object.keys(h.core.toState().spectators ?? {})).toContain(late.playerId);
+    // the spectator is offered the boards to watch; a seated solver gets only their own
+    expect(h.core.getPrivateStateFor(late.playerId)).toMatchObject({ watch: { boards: expect.any(Object) } });
+    expect(h.core.getPrivateStateFor(b.playerId)).toMatchObject({ watch: null });
+
+    // a gives up → a watches
+    action(h, a.playerId, "loop:giveUp");
+    expect(h.core.getPrivateStateFor(a.playerId)).toMatchObject({ watch: { boards: expect.any(Object) } });
+
+    h.privateTo.length = 0;
+    action(h, b.playerId, "loop:set", { changes: [{ e: 0, v: 1 }] });
+    expect(h.errors).toEqual([]);
+    expect(new Set(h.privateTo)).toEqual(new Set([b.playerId, a.playerId, late.playerId]));
+    expect(h.privateTo).not.toContain(c.playerId);
+  });
+});

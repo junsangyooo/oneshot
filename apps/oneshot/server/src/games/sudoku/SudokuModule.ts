@@ -13,6 +13,9 @@ import type {
   SudokuPlayerStatus,
   SudokuPrivateState,
   SudokuPublicState,
+  SudokuSpectatorState,
+  SudokuWatch,
+  RaceFinish,
 } from "@oneshot/shared";
 import {
   END_VOTE_COOLDOWN_MS,
@@ -21,6 +24,7 @@ import {
   SUDOKU_HINTS_MAX,
   SUDOKU_MISTAKE_LIMIT_MAX,
   defaultSudokuOptions,
+  isRaceFinish,
   isSudokuCellPayload,
   isSudokuNotePayload,
   isSudokuPlacePayload,
@@ -82,7 +86,9 @@ type Board = {
 // the mistake limit, or still solving when the end vote passed) by cells
 // filled — equal counts share a rank.
 //
-// The game ends when nobody is still solving, or by the end vote. Nothing
+// finish "all": the game ends when nobody is still solving (done, out or gave
+// up), or by the end vote; whoever is no longer solving watches every board.
+// finish "first": it ends the moment someone completes the board. Nothing
 // waits on one player's ACTION, but "nobody is still solving" does wait on a
 // slow or dropped solver: the end vote (connected players only, AGENTS §4-B)
 // is the way out, and finished players are still seated and can vote.
@@ -99,6 +105,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
   private mistakeLimit = defaultSudokuOptions.mistakeLimit;
   private hintsTotal = defaultSudokuOptions.hints;
   private showTimer = defaultSudokuOptions.showTimer;
+  private finishRule: RaceFinish = defaultSudokuOptions.finish;
 
   private solution: number[] = []; // SECRET while phase === "play"
   private givens: number[] = [];
@@ -130,6 +137,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     this.mistakeLimit = intInRange(raw.mistakeLimit, 0, SUDOKU_MISTAKE_LIMIT_MAX, defaultSudokuOptions.mistakeLimit);
     this.hintsTotal = clampInt(raw.hints, 0, SUDOKU_HINTS_MAX, defaultSudokuOptions.hints);
     this.showTimer = typeof raw.showTimer === "boolean" ? raw.showTimer : defaultSudokuOptions.showTimer;
+    this.finishRule = isRaceFinish(raw.finish) ? raw.finish : defaultSudokuOptions.finish;
 
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
     this.randomizer = new Randomizer(`${input.randomSeed}:play`);
@@ -182,9 +190,14 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
         return this.voteEnd(playerId, action.payload);
       default:
     }
-    // My board is finished (completed or knocked out): a late tap is stale.
+    // My board is finished (completed, knocked out, gave up): a late tap is stale.
     if (board.status !== "playing") return fail("STALE_ACTION", "이미 끝난 판");
     switch (action.type) {
+      case SUDOKU_ACTIONS.giveUp:
+        board.status = "gaveUp";
+        board.finishedAt = Date.now();
+        this.checkAllFinished();
+        return ok();
       case SUDOKU_ACTIONS.place:
         return this.place(playerId, board, action.payload);
       case SUDOKU_ACTIONS.note:
@@ -350,7 +363,8 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       board.finishedAt = Date.now();
       this.finishers += 1;
       board.place = this.finishers;
-      this.checkAllFinished();
+      if (this.finishRule === "first") this.finish();
+      else this.checkAllFinished();
     }
   }
 
@@ -420,6 +434,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       mistakeLimit: this.mistakeLimit,
       hintsTotal: this.hintsTotal,
       showTimer: this.showTimer,
+      finish: this.finishRule,
       startedAt: this.startedAt,
       endedAt: this.endedAt,
       // progress only — never anybody's cells
@@ -464,10 +479,33 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       lastPlacement: board.lastPlacement ? { ...board.lastPlacement } : null,
     };
     return {
+      // the table's boards, once I am no longer solving (never before)
+      watch: this.phase === "play" && board.status !== "playing" && this.boards.has(playerId) ? this.watchView() : null,
       board: view,
       notes: [...board.notes],
       lastResult: board.lastResult ? { ...board.lastResult } : null,
     };
+  }
+
+  private watchView(): SudokuWatch {
+    return {
+      boards: Object.fromEntries(
+        this.players.map((p) => {
+          const board = this.boards.get(p.id) ?? this.freshBoard();
+          return [p.id, { cells: [...board.cells], notes: [...board.notes], hintCells: [...board.hintCells].sort((l, r) => l - r) }];
+        }),
+      ),
+    };
+  }
+
+  /** seated players who may watch: anyone no longer solving */
+  getWatchers(): string[] {
+    if (this.phase !== "play") return [];
+    return this.players.filter((p) => this.boards.get(p.id)?.status !== "playing").map((p) => p.id);
+  }
+
+  getSpectatorState(): SudokuSpectatorState | undefined {
+    return this.phase === "play" ? { watch: this.watchView() } : undefined;
   }
 
   // Nobody's action is awaited; a temporary drop only changes who can vote,

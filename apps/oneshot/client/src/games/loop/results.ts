@@ -12,6 +12,7 @@ export const loopResultView = (roomState: PartyRoomState, lang: Lang) => {
   const facts = [
     fmt(tr("loop.size"), { n: pub.size }),
     tr(`loop.difficulty.${pub.difficulty}`),
+    pub.finish === "first" ? tr("race.result.first") : null,
     pub.stopped ? tr("loop.result.stopped") : null,
   ].filter(Boolean);
   const byId = new Map(pub.players.map((p) => [p.playerId, p]));
@@ -23,6 +24,10 @@ export const loopResultView = (roomState: PartyRoomState, lang: Lang) => {
       if (p.status === "done" && p.finishedAt) return formatElapsed(p.finishedAt - pub.startedAt);
       return p.progress !== null ? `${p.progress}%` : undefined;
     },
-    subOf: (playerId: string) => (byId.get(playerId)?.status === "done" ? undefined : tr("loop.result.unfinished")),
+    subOf: (playerId: string) => {
+      const status = byId.get(playerId)?.status;
+      if (status === "done") return undefined;
+      return status === "gaveUp" ? tr("race.seat.gaveUp") : tr("loop.result.unfinished");
+    },
   };
 };

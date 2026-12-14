@@ -43,3 +43,6 @@
 
 /* lobby: difficulty hint under the choice (sheet) */
 .lp-setup__hint { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
+
+/* a watched board sits right under its name */
+.scr--loop .gf-watch__board .lp-boardbox { place-items: start center; }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from "react";
-import type { LoopPrivateState, LoopPublicState } from "@oneshot/shared";
+import type { LoopPrivateState, LoopPublicState, LoopWatch } from "@oneshot/shared";
 import {
   LOOP_ACTIONS,
   LOOP_CROSS,
@@ -15,10 +15,10 @@ import {
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
-import { Button, Chip } from "../../ui/kit";
+import { Button, Chip, ConfirmDialog } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
-import { ActionDock, GameFrame, seatsFromRoom } from "../frame";
-import type { FrameMenuItem, FrameStatus } from "../frame";
+import { ActionDock, GameFrame, WatchView, seatsFromRoom } from "../frame";
+import type { FrameMenuItem, FrameStatus, WatchEntry } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "../sudoku/options";
 
@@ -315,12 +315,48 @@ const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo }: BoardP
   );
 };
 
+/** live standings for watchers: completers by finishing order, then by progress */
+const loopStandings = (
+  t: (key: string) => string,
+  pub: LoopPublicState,
+  watch: LoopWatch,
+  roomState: GameScreenProps["roomState"],
+  currentPlayerId: string | null,
+): WatchEntry[] => {
+  const progress = (id: string) => watch.boards[id]?.progress ?? 0;
+  const done = pub.players.filter((p) => p.status === "done").sort((l, r) => (l.place ?? 0) - (r.place ?? 0));
+  const rest = pub.players.filter((p) => p.status !== "done").sort((l, r) => progress(r.playerId) - progress(l.playerId));
+  let rank = done.length;
+  let previous: number | null = null;
+  return [...done, ...rest].map((p, i) => {
+    if (p.status === "done") rank = p.place ?? i + 1;
+    else if (previous === null || progress(p.playerId) !== previous) {
+      rank = done.length + rest.indexOf(p) + 1;
+      previous = progress(p.playerId);
+    }
+    const member = roomState.players[p.playerId];
+    return {
+      id: p.playerId,
+      rank,
+      nickname: member?.nickname ?? "",
+      avatarKey: member?.avatarKey ?? null,
+      me: p.playerId === currentPlayerId,
+      first: p.status === "done" && p.place === 1,
+      offline: member?.connectionStatus === "offline",
+      value: p.status === "done" && p.finishedAt ? formatElapsed(p.finishedAt - pub.startedAt) : `${progress(p.playerId)}%`,
+      sub: p.status === "done" ? null : p.status === "gaveUp" ? t("race.seat.gaveUp") : t("race.seat.solving"),
+      short: p.status === "done" ? fmt(t("loop.seat.done"), { n: p.place ?? 0 }) : `${progress(p.playerId)}%`,
+    };
+  });
+};
+
 export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const send = useRoomStore((s) => s.send);
   const errorSeq = useRoomStore((s) => s.errorSeq);
   const pub = roomState.activeGame?.publicState as LoopPublicState | undefined;
   const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
+  const [confirmGiveUp, setConfirmGiveUp] = useState(false);
   const frame = { gameId: "loop" as const, roomState, currentPlayerId, className: "scr--loop" };
 
   const n = pub?.size ?? 0;
@@ -328,6 +364,8 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const priv = privateState as Partial<LoopPrivateState> | null | undefined;
   const serverMarks = Array.isArray(priv?.marks) && priv.marks.length === E ? priv.marks : null;
   const serverSeq = typeof priv?.seq === "number" ? priv.seq : 0;
+  // the table's boards — only once I am no longer solving, or as a spectator
+  const watch = priv?.watch && typeof priv.watch.boards === "object" ? priv.watch : null;
 
   /* optimistic layer: my strokes show at once; the server's echo replaces
      them once it has seen every stroke I sent (or rejected one) */
@@ -364,7 +402,9 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const me = currentPlayerId ? tally.get(currentPlayerId) : undefined;
   const seated = !!me && !!serverMarks;
   const done = me?.status === "done";
-  const readOnly = !seated || done || pub.phase !== "play";
+  const gaveUp = me?.status === "gaveUp";
+  const readOnly = !seated || done || gaveUp || pub.phase !== "play";
+  const watching = !!watch && pub.phase === "play" && (!seated || done || gaveUp);
   const solving = pub.players.filter((p) => p.status === "playing").length;
 
   const act = (type: string, payload?: unknown) =>
@@ -396,7 +436,12 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           </Chip>
         ) : null,
       }
-    : seated
+    : gaveUp
+      ? {
+          title: t("race.status.gaveUp"),
+          detail: solving > 0 ? fmt(t("loop.status.waiting"), { n: solving }) : undefined,
+        }
+      : seated
       ? {
           title: fmt(t("loop.status.lines"), { n: lines }),
           detail: fmt(t("loop.status.waiting"), { n: solving }),
@@ -423,13 +468,17 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
                 : undefined,
             onSelect: () => act(LOOP_ACTIONS.proposeEnd),
           },
+          ...(!readOnly
+            ? [{ id: "giveUp", label: t("race.giveUp"), icon: "close" as const, onSelect: () => setConfirmGiveUp(true) }]
+            : []),
         ]
       : [];
 
   const seatCount = (id: string): string => {
     const p = tally.get(id);
     if (!p) return "";
-    return p.status === "done" ? fmt(t("loop.seat.done"), { n: p.place ?? 0 }) : t("loop.seat.solving");
+    if (p.status === "done") return fmt(t("loop.seat.done"), { n: p.place ?? 0 });
+    return p.status === "gaveUp" ? t("race.seat.gaveUp") : t("loop.seat.solving");
   };
 
   return (
@@ -467,14 +516,40 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         )
       }
     >
-      <LoopBoard
-        n={n}
-        clues={pub.clues}
-        marks={marks}
-        readOnly={readOnly}
-        done={done}
-        onStroke={(changes) => apply(changes, true)}
-        onUndo={onUndo}
+      {watching && watch ? (
+        <WatchView
+          entries={loopStandings(t, pub, watch, roomState, currentPlayerId)}
+          initialPick={seated ? currentPlayerId : null}
+          renderBoard={(id) => {
+            const other = watch.boards[id];
+            const finished = tally.get(id)?.status === "done";
+            return other ? (
+              <LoopBoard n={n} clues={pub.clues} marks={other.marks} readOnly done={finished} onStroke={() => {}} onUndo={() => {}} />
+            ) : null;
+          }}
+        />
+      ) : (
+        <LoopBoard
+          n={n}
+          clues={pub.clues}
+          marks={marks}
+          readOnly={readOnly}
+          done={done}
+          onStroke={(changes) => apply(changes, true)}
+          onUndo={onUndo}
+        />
+      )}
+      <ConfirmDialog
+        open={confirmGiveUp && !readOnly}
+        onClose={() => setConfirmGiveUp(false)}
+        onConfirm={() => {
+          setConfirmGiveUp(false);
+          act(LOOP_ACTIONS.giveUp);
+        }}
+        title={t("race.giveUp.title")}
+        body={t("race.giveUp.body")}
+        confirmLabel={t("race.giveUp.confirm")}
+        cancelLabel={t("race.giveUp.cancel")}
       />
     </GameFrame>
   );

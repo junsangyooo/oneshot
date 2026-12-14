@@ -624,3 +624,57 @@ describe("Sudoku — stop vote", () => {
     expect(pub.stopped).toBe(false);
   });
 });
+
+describe("Sudoku — race finish rule and watching", () => {
+  it("finish all: a finished player watches every board; nobody still solving sees one", () => {
+    const { module, solution } = startGame(3, { difficulty: "easy" });
+    const empties = emptyCells(module);
+    place(module, "player-2", empties[0]!, solution[empties[0]!]!);
+    expect(module.getStateFor("player-2").watch).toBeNull();
+    expect(module.getWatchers()).toEqual([]);
+    solveAll(module, "player-1", solution);
+    expect(module.getWatchers()).toEqual(["player-1"]);
+    const watch = module.getStateFor("player-1").watch!;
+    expect(Object.keys(watch.boards).sort()).toEqual(["player-1", "player-2", "player-3"]);
+    expect(watch.boards["player-2"]!.cells[empties[0]!]).toBe(solution[empties[0]!]);
+    expect(module.getStateFor("player-2").watch).toBeNull();
+    expect(module.getStateFor("player-3").watch).toBeNull();
+    expect((module.getSpectatorState() as { watch: unknown }).watch).toEqual(watch);
+    expect(module.isOver()).toBeNull();
+  });
+
+  it("finish all: give-up locks my board, lets me watch, and the last one standing ends it", () => {
+    const { module, solution } = startGame(3, { difficulty: "easy", mistakeLimit: 0 });
+    solveAll(module, "player-1", solution);
+    expect(act(module, "player-2", SUDOKU_ACTIONS.giveUp)).toEqual({ ok: true });
+    expect(pubOf(module, "player-2").status).toBe("gaveUp");
+    expect(module.getStateFor("player-2").watch).not.toBeNull();
+    const empty = emptyCells(module, "player-2")[0]!;
+    expect(place(module, "player-2", empty, solution[empty]!)).toMatchObject({ code: "STALE_ACTION" });
+    expect(module.isOver()).toBeNull();
+    for (const index of emptyCells(module, "player-3").slice(0, 5)) place(module, "player-3", index, solution[index]!);
+    act(module, "player-3", SUDOKU_ACTIONS.giveUp);
+    expect(module.isOver()?.ranking.map((r) => r.playerId)).toEqual(["player-1", "player-3", "player-2"]);
+    expect(module.getWatchers()).toEqual([]);
+    expect(module.getSpectatorState()).toBeUndefined();
+  });
+
+  it("finish first: the first completed board ends the game; the rest rank by cells filled", () => {
+    const { module, solution } = startGame(3, { difficulty: "easy", finish: "first" });
+    expect(module.getPublicState().finish).toBe("first");
+    for (const index of emptyCells(module, "player-3").slice(0, 6)) place(module, "player-3", index, solution[index]!);
+    for (const index of emptyCells(module, "player-1").slice(0, 2)) place(module, "player-1", index, solution[index]!);
+    solveAll(module, "player-2", solution);
+    expect(module.getPublicState().phase).toBe("over");
+    expect(module.isOver()?.ranking.map((r) => [r.playerId, r.rank])).toEqual([
+      ["player-2", 1],
+      ["player-3", 2],
+      ["player-1", 3],
+    ]);
+  });
+
+  it("a hostile finish option falls back to waiting for everyone", () => {
+    const { module } = startGame(1, { finish: "nope" as never });
+    expect(module.getPublicState().finish).toBe("all");
+  });
+});
