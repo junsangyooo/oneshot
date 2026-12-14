@@ -552,6 +552,20 @@ describe("Sudoku — stop vote", () => {
     expect(module.isOver()!.ranking).toHaveLength(3);
   });
 
+  it("stopped with nobody finished: a tie at the top has no winner, a single leader wins", () => {
+    const tied = startGame(3).module;
+    act(tied, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    vote(tied, "player-2", true);
+    expect(tied.isOver()!.winnerPlayerIds).toEqual([]);
+
+    const { module, solution } = startGame(3);
+    const empty = emptyCells(module, "player-3")[0]!;
+    place(module, "player-3", empty, solution[empty]!);
+    act(module, "player-1", SUDOKU_ACTIONS.proposeEnd);
+    vote(module, "player-2", true);
+    expect(module.isOver()!.winnerPlayerIds).toEqual(["player-3"]);
+  });
+
   it("a finished (or knocked-out) player can still call and cast the vote", () => {
     const { module, solution } = startGame(2, { difficulty: "easy" });
     solveAll(module, "player-1", solution);

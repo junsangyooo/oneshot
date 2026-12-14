@@ -18,6 +18,8 @@ export const loopResultView = (roomState: PartyRoomState, lang: Lang) => {
   const byId = new Map(pub.players.map((p) => [p.playerId, p]));
   return {
     summary: facts.join(" · "),
+    // nobody finished and the top is tied: the race has no winner
+    headline: roomState.activeGame?.result && roomState.activeGame.result.winnerPlayerIds.length === 0 ? tr("race.result.noWinner") : undefined,
     valueOf: (playerId: string) => {
       const p = byId.get(playerId);
       if (!p) return undefined;

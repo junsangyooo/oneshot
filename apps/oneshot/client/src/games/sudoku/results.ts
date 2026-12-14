@@ -8,6 +8,7 @@ import { formatElapsed } from "./options";
    says how that player ended — their time, "탈락", or how far they got. */
 export type SudokuResultView = {
   summary: string;
+  headline?: string;
   /** row value for a player ("3:12" · "탈락" · "62/81") */
   valueOf: (playerId: string) => string | undefined;
   /** small second value: that player's wrong attempts ("실수 2") */
@@ -26,6 +27,8 @@ export const sudokuResultView = (roomState: PartyRoomState, lang: Lang): SudokuR
   const byId = new Map(pub.players.map((p) => [p.playerId, p]));
   return {
     summary: facts.join(" · "),
+    // nobody finished and the top is tied: the race has no winner
+    headline: roomState.activeGame?.result && roomState.activeGame.result.winnerPlayerIds.length === 0 ? tr("race.result.noWinner") : undefined,
     valueOf: (playerId) => {
       const p = byId.get(playerId);
       if (!p) return undefined;

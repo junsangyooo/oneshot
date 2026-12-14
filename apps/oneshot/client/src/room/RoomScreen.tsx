@@ -12,6 +12,7 @@ import { SettingsModal } from "../ui/SettingsSheet";
 import { GameDetailSheet } from "./GameDetailSheet";
 import { GamePicker } from "./GamePicker";
 import { InviteCard, InviteRow, InviteSheet } from "./Invite";
+import { LinkLostBar } from "./LinkLostBar";
 import { gameMetaLine, isAdultGame, titleOf } from "./gameInfo";
 
 type RoomScreenProps = {
@@ -45,6 +46,8 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
   const send = useRoomStore((state) => state.send);
   const pickerRequested = useRoomStore((state) => state.pickerRequested);
   const setPickerRequested = useRoomStore((state) => state.setPickerRequested);
+  // the socket is being recovered: nothing can be sent, the top bar says so
+  const linkLost = useRoomStore((state) => state.linkLost);
   const wide = useWide();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -181,7 +184,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
       size="lg"
       block
       className="lobby-start"
-      disabled={lockReason !== null}
+      disabled={lockReason !== null || linkLost}
       onClick={() => send({ type: "room:startGame" })}
     >
       {t("lobby.start")}
@@ -199,16 +202,20 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
 
   return (
     <main className={`scr scr--lobby ${wide ? "is-wide" : ""}`}>
-      <TopBar
-        title={fmt(t("lobby.title"), { name: host?.nickname ?? "" })}
-        sub={<span className="lobby-code">#{roomState.roomCode}</span>}
-        actions={
-          <>
-            <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
-            <IconButton icon="dots" label={t("lobby.menu")} onClick={() => setMenuOpen(true)} />
-          </>
-        }
-      />
+      {linkLost ? (
+        <LinkLostBar />
+      ) : (
+        <TopBar
+          title={fmt(t("lobby.title"), { name: host?.nickname ?? "" })}
+          sub={<span className="lobby-code">#{roomState.roomCode}</span>}
+          actions={
+            <>
+              <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
+              <IconButton icon="dots" label={t("lobby.menu")} onClick={() => setMenuOpen(true)} />
+            </>
+          }
+        />
+      )}
 
       <div className="lobby-body">
         <div className="lobby-side">

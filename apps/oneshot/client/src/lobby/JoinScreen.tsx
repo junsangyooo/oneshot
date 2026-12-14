@@ -73,8 +73,9 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
     return <StateScreen kind="roomNotFound" onHome={home} onRetry={create} />;
   }
 
-  // mid-game joiners watch and are seated when the next game starts
-  const running = summary?.phase === "game";
+  // mid-game joiners watch and are seated when the next game starts (a game
+  // still in its setup step seats them now: the server says which)
+  const running = summary?.joinsAsSpectator ?? summary?.phase === "game";
   const runningGame = summary?.activeGameId ?? summary?.selectedGameId;
   const canResume = !!summary?.resumeCandidate && askedName.length > 0;
 
@@ -114,7 +115,7 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
 
   const phaseText = summary
     ? summary.phase === "game" && runningGame
-      ? fmt(t("join.phase.game"), {
+      ? fmt(t(summary.joinsAsSpectator === false ? "join.phase.setup" : "join.phase.game"), {
           game: gameTitle(lang, runningGame, gameCatalog.find((g) => g.id === runningGame)?.title ?? runningGame),
         })
       : t(`join.phase.${summary.phase}`)

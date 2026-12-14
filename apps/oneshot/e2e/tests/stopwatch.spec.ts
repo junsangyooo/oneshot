@@ -69,16 +69,22 @@ test.describe("stopwatch", () => {
     await guest.keyboard.press("Space");
     await expect(statusTitle(guest)).toHaveText("측정 2/2");
     const g1 = (await guest.locator(".sw-clock").innerText()).trim();
-    const g2 = await oneRun(guest, 280);
-    const guestScore = Number(g1.slice(-1)) + Number(g2.slice(-1));
+    // the last stop ends the game at once: the clock may already be gone, so
+    // the second digit is read back from the results row
+    await press(guest).click();
+    await expect(press(guest)).toHaveText("정지");
+    await guest.waitForTimeout(280);
+    await press(guest).click();
 
     // ---- everyone is done: the results ----
     for (const page of pages) {
       await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
       await expect(page.locator(".results-summary")).toContainText("덧셈");
       await expect(page.locator(".result-row", { hasText: "호스트" })).toContainText(`${t1.slice(-1)} + ${t2.slice(-1)}`);
-      await expect(page.locator(".result-row", { hasText: "지영" })).toContainText(`${g1.slice(-1)} + ${g2.slice(-1)}`);
+      await expect(page.locator(".result-row", { hasText: "지영" })).toContainText(new RegExp(`${g1.slice(-1)} \\+ \\d`));
     }
+    const g2 = /\+ (\d)/.exec(await host.locator(".result-row", { hasText: "지영" }).innerText())![1]!;
+    const guestScore = Number(g1.slice(-1)) + Number(g2);
     const winner = hostScore > guestScore ? "호스트" : hostScore < guestScore ? "지영" : null;
     if (winner) await expect(host.locator(".results-headline")).toHaveText(`${winner} 우승!`);
 

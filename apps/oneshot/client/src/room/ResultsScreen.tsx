@@ -7,7 +7,9 @@ import { ResultRow } from "../games/frame/phase";
 import { resultMarks } from "../games/resultMarks";
 import { GAME_RESULT_VIEWS } from "../games/registry";
 import { Avatar, Button, Icon, IconButton, TopBar } from "../ui/kit";
+import { titleOf } from "./gameInfo";
 import { allMembers, memberOf } from "./members";
+import { LinkLostBar } from "./LinkLostBar";
 import { RoomMenu } from "./RoomMenu";
 import { SettingsModal } from "../ui/SettingsSheet";
 
@@ -27,6 +29,8 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const setLeaveOpen = useRoomStore((state) => state.setLeaveAsk);
+  // the socket is being recovered: nothing can be sent, the top bar says so
+  const linkLost = useRoomStore((state) => state.linkLost);
 
   const me = memberOf(roomState, currentPlayerId);
   const isHost = me?.isHost ?? false;
@@ -62,6 +66,28 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
       ? roomState.startBlock === null
       : !!game && seated >= game.minPlayers && (game.maxPlayers === null || !!game.extraWatch || seated <= game.maxPlayers);
   const coop = !!view?.hideChampion;
+  /* A locked [한 판 더] says why, in the lobby's words: someone left (too few)
+     or a sitter stood back up (too many — someone has to watch again). */
+  const seatedNow = roomState.startBlock?.seated ?? seated;
+  const tooMany =
+    roomState.startBlock?.reason === "TOO_MANY_PLAYERS" ||
+    (roomState.startBlock === undefined && !!game && game.maxPlayers !== null && seatedNow > game.maxPlayers);
+  const replayLock =
+    !canReplay && game
+      ? tooMany
+        ? {
+            text: fmt(t("lobby.lock.max"), { game: titleOf(lang, game), max: game.maxPlayers ?? 0, n: seatedNow }),
+            sub: fmt(t("lobby.lock.max.sub"), { need: seatedNow - (game.maxPlayers ?? 0) }),
+          }
+        : {
+            text: fmt(t("lobby.lock.min"), {
+              game: titleOf(lang, game),
+              min: game.minPlayers,
+              need: game.minPlayers - seatedNow,
+            }),
+            sub: null,
+          }
+      : null;
 
   // Same game again: back to the lobby (selection is kept) and straight into its setup.
   const replay = () => {
@@ -75,20 +101,24 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
 
   return (
     <main className="scr scr--results">
-      <TopBar
-        title={
-          <span className="results-game">
-            {fmt(t("results.title"), { game: gameTitle(lang, gameId, game?.title ?? gameId) })}
-          </span>
-        }
-        sub={`#${roomState.roomCode}`}
-        actions={
-          <>
-            <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
-            <IconButton icon="dots" label={t("results.menu")} onClick={() => setMenuOpen(true)} />
-          </>
-        }
-      />
+      {linkLost ? (
+        <LinkLostBar />
+      ) : (
+        <TopBar
+          title={
+            <span className="results-game">
+              {fmt(t("results.title"), { game: gameTitle(lang, gameId, game?.title ?? gameId) })}
+            </span>
+          }
+          sub={`#${roomState.roomCode}`}
+          actions={
+            <>
+              <IconButton icon="gear" label={t("home.config")} onClick={() => setSettingsOpen(true)} />
+              <IconButton icon="dots" label={t("results.menu")} onClick={() => setMenuOpen(true)} />
+            </>
+          }
+        />
+      )}
 
       <div className="results-body">
         <div className="results-lead">
@@ -148,11 +178,27 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
       <footer className="results-dock">
         {isHost ? (
           <>
+            {replayLock ? (
+              <p className="lobby-lock results-lock">
+                <Icon name="warning" />
+                <span className="lobby-lock__text">
+                  <span>{replayLock.text}</span>
+                  {replayLock.sub ? <small>{replayLock.sub}</small> : null}
+                </span>
+              </p>
+            ) : null}
             <div className="results-dock__row">
-              <Button size="lg" className="results-next" onClick={next}>
+              <Button size="lg" className="results-next" disabled={linkLost} onClick={next}>
                 {t("results.other")}
               </Button>
-              <Button kind="primary" icon="replay" size="lg" className="results-replay" disabled={!canReplay} onClick={replay}>
+              <Button
+                kind="primary"
+                icon="replay"
+                size="lg"
+                className="results-replay"
+                disabled={!canReplay || linkLost}
+                onClick={replay}
+              >
                 {t("results.replay")}
               </Button>
             </div>
@@ -160,6 +206,7 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
               kind="ghost"
               size="sm"
               className="results-to-lobby"
+              disabled={linkLost}
               onClick={() => send({ type: "room:returnToLobby" })}
             >
               {t("results.toLobby")}

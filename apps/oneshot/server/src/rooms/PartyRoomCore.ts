@@ -172,7 +172,10 @@ export class PartyRoomCore {
     if (input.resume) {
       return this.resume({ nickname: input.nickname });
     }
-    const asSpectator = this.roomState.phase === "game";
+    // A game still in its setup step seats a newcomer (nothing is dealt yet);
+    // past it, a join watches until the game is over.
+    const intoSetup = this.setupTakesNewcomer();
+    const asSpectator = this.roomState.phase === "game" && !intoSetup;
 
     const requested = this.parseNickname(input.nickname);
     if (!requested) {
@@ -203,6 +206,11 @@ export class PartyRoomCore {
 
     if (firstPlayer) {
       this.roomState.hostPlayerId = playerId;
+    }
+    if (intoSetup && !this.restartSetup()) {
+      // the game would not take the bigger table: watch it like any late join
+      this.spectators[playerId] = this.roomState.players[playerId]!;
+      delete this.roomState.players[playerId];
     }
 
     this.sessionsByPlayerId.set(playerId, {
@@ -439,8 +447,9 @@ export class PartyRoomCore {
       exists: true,
       hostNickname: this.member(this.effectiveHostPlayerId())?.nickname ?? "",
       spectatorCount: Object.keys(this.spectators).length,
-      // A new join right now would watch until the running game is over.
-      joinsAsSpectator: this.roomState.phase === "game",
+      // A new join right now would watch until the running game is over
+      // (a game still in its setup step seats them instead).
+      joinsAsSpectator: this.roomState.phase === "game" && !this.setupTakesNewcomer(),
       resumeCandidate: nickname ? this.isResumeCandidate(nickname) : false,
     };
   }
@@ -861,6 +870,68 @@ export class PartyRoomCore {
     this.roomState.phase = "results";
     this.seatSpectators();
     this.releaseSitOuts();
+    return true;
+  }
+
+  /** The running game is still in its setup step (the host picking options,
+   * nothing dealt) and has a seat for one more. Then a friend who arrives a
+   * moment after [게임 시작] plays this game instead of watching all of it.
+   * Two-seat games pick their own table; a full capped game keeps them
+   * watching. */
+  private setupTakesNewcomer(): boolean {
+    const active = this.roomState.activeGame;
+    if (this.roomState.phase !== "game" || !this.activeGame || !active) {
+      return false;
+    }
+    if ((this.activeGame.getPublicState() as { phase?: unknown } | undefined)?.phase !== "setup") {
+      return false;
+    }
+    const game = this.findCatalogItem(active.gameId);
+    if (!game || game.extraWatch) {
+      return false;
+    }
+    return game.maxPlayers === null || this.getPlayers().length < game.maxPlayers;
+  }
+
+  /** Start the game in setup again with everyone now seated. Every game keeps
+   * its setup choices on the host's device until the one action that leaves
+   * setup, so restarting loses nothing anyone chose. False = not restarted. */
+  private restartSetup(): boolean {
+    const active = this.roomState.activeGame;
+    const game = active ? this.findCatalogItem(active.gameId) : null;
+    const module = game ? getGameModule(game.id) : null;
+    if (!active || !game || !module) {
+      return false;
+    }
+    const seated = this.getPlayers().sort((left, right) => left.seatIndex - right.seatIndex);
+    try {
+      module.start({
+        players: seated,
+        options: { ...game.defaultOptions, ...this.selectedGameOptions },
+        randomSeed: createRandomSeed(),
+      });
+    } catch {
+      return false;
+    }
+    for (const player of seated) {
+      if (player.connectionStatus !== "online") {
+        module.onPlayerLeave(player.id);
+      }
+    }
+    this.activeGame = module;
+    this.actionSeq = 0;
+    this.recentActionIds.clear();
+    this.lastAutoActed = null;
+    this.waitActorId = null;
+    this.waitTurnKey = null;
+    this.roomState.activeGame = {
+      ...active,
+      publicState: module.getPublicState(),
+      result: null,
+      playerIds: seated.map((player) => player.id),
+      actionSeq: 0,
+    };
+    this.refreshTurnWait(null);
     return true;
   }
 

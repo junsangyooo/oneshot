@@ -176,3 +176,44 @@ test("sitting out lasts one game, and an open leave question survives the game s
 
   await closeAll(contexts);
 });
+
+test("a friend arriving while the host is still in the setup step is dealt in, not left watching", async ({ browser }) => {
+  const { contexts, pages, code } = await openSeats(browser, ["지은", "민수"]);
+  const [host, guest] = pages as [Page, Page];
+  await pickGame(host, "왕게임");
+  await host.locator(".lobby-start").click();
+  await expect(host.locator(".scr--king .gf-setup--host")).toBeVisible({ timeout: 10_000 });
+
+  // nothing is dealt yet: the invite page offers a plain join, not "watch"
+  const lateContext = await browser.newContext();
+  contexts.push(lateContext);
+  const late = await lateContext.newPage();
+  await late.goto(`/r/${code}`);
+  await nicknameInput(late).fill("하준");
+  await expect(late.getByRole("button", { name: "참여", exact: true })).toBeVisible();
+  await expect(late.locator(".join-note")).toHaveCount(0);
+  await nicknameInput(late).press("Enter");
+
+  // seated at the setup table: no watcher chip, three seats for everyone
+  await expect(late.locator(".scr--king .gf-setup--guest")).toBeVisible({ timeout: 10_000 });
+  await expect(late.locator('.gf[data-watching="1"]')).toHaveCount(0);
+  expect(new URL(late.url()).pathname).toBe(`/r/${code}`);
+  for (const page of [host, guest, late]) await expect(page.locator(".gf-seat")).toHaveCount(3);
+
+  // the host's choice in setup carries on: the newcomer gets a number like everyone
+  await host.locator(".gf-choice", { hasText: "순한맛" }).click();
+  await host.locator(".kg-start").click();
+  for (const page of [host, guest, late]) {
+    await expect(page.locator(".king-composer, .sc-card.is-covered").first()).toBeVisible({ timeout: 10_000 });
+  }
+
+  // once dealt, the next arrival watches as before
+  const laterContext = await browser.newContext();
+  contexts.push(laterContext);
+  const later = await laterContext.newPage();
+  await later.goto(`/r/${code}`);
+  await nicknameInput(later).fill("서연");
+  await expect(later.locator(".join-note")).toContainText("다음 게임부터 참여");
+
+  await closeAll(contexts);
+});

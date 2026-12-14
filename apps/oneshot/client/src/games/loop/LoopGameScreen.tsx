@@ -496,7 +496,7 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
             }
           : null
       }
-      subtitle={`${fmt(t("loop.size"), { n })} · ${t(`loop.difficulty.${pub.difficulty}`)}`}
+      subtitle={[fmt(t("loop.size"), { n }), t(`loop.difficulty.${pub.difficulty}`), pub.finish === "first" ? t("race.chip.first") : null].filter(Boolean).join(" · ")}
       status={status}
       stageBare
       players={{

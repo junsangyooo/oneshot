@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, openRoomMenu, openSeats, toast } from "./helpers/room";
+import { closeAll, openRoomMenu, openSeats, pickGame, toast } from "./helpers/room";
 
 /* Room ⋯ menu journeys: leaving for good (room:leave) and handing the room
    over (room:transferHost). Contract: `.menu-sheet .menu-item[data-item]`
@@ -100,6 +100,35 @@ test("the host hands the room over, then leaves: the next in line runs it", asyn
   await expect(host.locator(".lobby-start")).toHaveCount(1, { timeout: 10_000 });
   await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
   await expect(second.locator(".ui-seat.is-host")).toContainText("지은");
+
+  await closeAll(contexts);
+});
+
+test("a locked [한 판 더] says why: a guest left the results, the game needs two", async ({ browser }) => {
+  const { contexts, pages } = await openSeats(browser, ["지은", "민수"]);
+  const [host, guest] = pages as [Page, Page];
+  await pickGame(host, "왕게임");
+  await host.locator(".lobby-start").click();
+  await host.locator(".gf-choice", { hasText: "자유" }).click();
+  await host.locator(".kg-start").click();
+  // the host ends the game from the frame menu → everyone on the results
+  await host.locator('.gf-top [aria-haspopup="menu"]').click();
+  await host.locator('[role="menuitem"][data-item="endGame"]').click();
+  await host.getByRole("dialog").getByRole("button", { name: "끝내기", exact: true }).click();
+  for (const page of pages) await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+  await expect(host.locator(".results-replay")).toBeEnabled();
+  await expect(host.locator(".results-lock")).toHaveCount(0);
+
+  await guest.locator(".results-leave").click();
+  await guest.getByRole("dialog").locator(".leave-dialog__go, .gf-leave__go").click();
+  await expect(guest.locator(".scr--home")).toBeVisible({ timeout: 10_000 });
+
+  // greyed alone it reads as broken: the reason sits right above it
+  await expect(host.locator(".results-replay")).toBeDisabled({ timeout: 10_000 });
+  await expect(host.locator(".results-lock")).toHaveText("2명 이상 필요 · 1명 더");
+  // the other ways on still work
+  await host.locator(".results-next").click();
+  await expect(host.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
 
   await closeAll(contexts);
 });

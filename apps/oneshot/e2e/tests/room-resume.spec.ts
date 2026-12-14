@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import { closeAll, createRoom, joinRoom, nicknameInput, openSeats, pickGame, toast } from "./helpers/room";
 
 /* Resume (seat takeover) and the host's nudge / skip.
@@ -174,4 +174,73 @@ test("host nudges an idle player after 60s: only that player is buzzed", async (
   await expect(guest.locator(".ao-play, .ao-draw").first()).toBeVisible();
 
   await closeAll(contexts);
+});
+
+/* A socket that drops while the page stays open (Wi-Fi blip, train tunnel).
+   Every socket is kept so the test can drop one with an abnormal close code;
+   going offline first makes the store's 2 s relink attempts fail meanwhile.
+   (`context.setOffline` alone does not close an open websocket.) */
+const keepSockets = (context: BrowserContext) =>
+  context.addInitScript(() => {
+    const Native = window.WebSocket;
+    const kept: WebSocket[] = [];
+    (window as unknown as { __sockets: WebSocket[] }).__sockets = kept;
+    window.WebSocket = class extends Native {
+      constructor(...args: ConstructorParameters<typeof WebSocket>) {
+        super(...args);
+        kept.push(this);
+      }
+    } as typeof WebSocket;
+  });
+const dropLink = async (context: BrowserContext, page: Page) => {
+  await context.setOffline(true);
+  await page.evaluate(() => {
+    for (const ws of (window as unknown as { __sockets: WebSocket[] }).__sockets) if (ws.readyState <= 1) ws.close(3999);
+  });
+};
+
+test("a dropped link in the lobby says so, locks the start, and 'go home' keeps the seat", async ({ browser }) => {
+  test.setTimeout(60_000);
+  const hostContext = await browser.newContext();
+  const guestContext = await browser.newContext();
+  await keepSockets(hostContext);
+  await keepSockets(guestContext);
+  const host = await hostContext.newPage();
+  const guest = await guestContext.newPage();
+  const code = await createRoom(host, "지은");
+  await joinRoom(guest, code, "민수");
+  await pickGame(host, "왕게임");
+  await expect(host.locator(".lobby-start")).toBeEnabled();
+
+  // the host's link drops: the top bar says so and the start cannot be pressed
+  // (before, the button stayed live and a press went nowhere)
+  await dropLink(hostContext, host);
+  await expect(host.locator(".hub-reconnect")).toContainText("다시 연결 중");
+  await expect(host.locator(".lobby-start")).toBeDisabled();
+  await hostContext.setOffline(false);
+  await expect(host.locator(".hub-reconnect")).toHaveCount(0, { timeout: 15_000 });
+  await expect(host.locator(".lobby-start")).toBeEnabled({ timeout: 10_000 });
+
+  // the guest's link drops and they stop waiting: home, but the seat stays
+  await dropLink(guestContext, guest);
+  await expect(guest.locator(".hub-reconnect")).toBeVisible();
+  await guest.locator(".hub-reconnect__home").click();
+  await expect(guest.locator(".scr--home")).toBeVisible();
+  expect(new URL(guest.url()).pathname).toBe("/");
+  await guestContext.setOffline(false);
+  await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
+  await expect(host.locator(".seat-grid .ui-seat.is-off")).toHaveCount(1, { timeout: 10_000 });
+
+  // same name from the invite link → resume (Enter = the primary), same seat
+  await guest.goto(`/r/${code}`);
+  await nicknameInput(guest).fill("민수");
+  await expect(guest.locator(".join-resume")).toBeVisible();
+  await nicknameInput(guest).press("Enter");
+  await expect(guest.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  expect(new URL(guest.url()).pathname).toBe(`/r/${code}`);
+  await expect(host.locator(".seat-grid .ui-seat")).toHaveCount(2);
+  await expect(host.locator(".seat-grid .ui-seat.is-off")).toHaveCount(0, { timeout: 10_000 });
+  await expect(host.locator(".seat-grid")).not.toContainText("민수2");
+
+  await closeAll([hostContext, guestContext]);
 });

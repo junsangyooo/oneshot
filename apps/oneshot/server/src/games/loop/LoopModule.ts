@@ -239,7 +239,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     });
     return {
       ranking,
-      winnerPlayerIds: ranking.filter((r) => r.rank === 1).map((r) => r.playerId),
+      winnerPlayerIds: raceWinners(ranking, done.length),
       summary: this.stopped ? "투표로 끝났어요." : "모두 끝났어요.",
     };
   }
@@ -337,3 +337,10 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     return this.result;
   }
 }
+
+/** Race winners: the first finisher(s). Nobody finished → a single leader on
+    progress wins; a tie at the top (e.g. everyone still at the start) has no winner. */
+const raceWinners = (ranking: GameResult["ranking"], finishers: number): string[] => {
+  const top = ranking.filter((r) => r.rank === 1).map((r) => r.playerId);
+  return finishers > 0 || top.length === 1 ? top : [];
+};

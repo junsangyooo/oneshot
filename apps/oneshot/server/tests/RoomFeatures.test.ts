@@ -424,6 +424,59 @@ describe("spectators (late joiners)", () => {
   });
 });
 
+describe("a join during the setup step is seated (UX QA ux: late by seconds, not a whole game)", () => {
+  const startSetup = (h: Harness, gameId: "upstage" | "rummikub", names: string[]) => {
+    const ids = names.map((name) => join(h, name));
+    h.core.handleMessage(ids[0]!.playerId, { type: "room:selectGame", gameId });
+    h.core.handleMessage(ids[0]!.playerId, { type: "room:startGame" });
+    return ids;
+  };
+
+  it("nothing dealt yet: the newcomer gets a seat, private state and a place in the deal", () => {
+    const h = createHarness();
+    const [host, , third] = startSetup(h, "upstage", ["host", "b", "c"]);
+    expect((h.core.toState().activeGame?.publicState as UpstagePublicState).phase).toBe("setup");
+    expect(h.core.toSummary()).toMatchObject({ phase: "game", joinsAsSpectator: false });
+
+    // a dropped seat at the table does not stop the restart (it is re-marked as gone)
+    h.core.markReconnecting(third!.playerId);
+    const late = join(h, "late");
+    let state = h.core.toState();
+    expect(state.players[late.playerId]?.nickname).toBe("late");
+    expect(state.spectators?.[late.playerId]).toBeUndefined();
+    expect(state.activeGame?.playerIds).toHaveLength(4);
+    expect(state.activeGame?.playerIds).toContain(late.playerId);
+    const pub = state.activeGame?.publicState as UpstagePublicState;
+    expect(pub.phase).toBe("setup");
+    expect(pub.players.map((p) => p.playerId)).toContain(late.playerId);
+    expect(h.core.getPrivateStateFor(late.playerId)).toBeDefined();
+
+    // the host's configure (sent from the setup screen) deals four hands
+    action(h, host!.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 0 });
+    state = h.core.toState();
+    expect(lastCode(h)).toBeUndefined();
+    expect((state.activeGame?.publicState as UpstagePublicState).phase).not.toBe("setup");
+    expect((state.activeGame?.publicState as UpstagePublicState).players).toHaveLength(4);
+
+    // dealt: from here a join watches again
+    expect(h.core.toSummary()).toMatchObject({ joinsAsSpectator: true });
+    const later = join(h, "later");
+    state = h.core.toState();
+    expect(state.players[later.playerId]).toBeUndefined();
+    expect(state.spectators?.[later.playerId]?.nickname).toBe("later");
+  });
+
+  it("a capped game that is full keeps the newcomer watching", () => {
+    const h = createHarness();
+    startSetup(h, "rummikub", ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"]);
+    expect(h.core.toSummary()).toMatchObject({ joinsAsSpectator: true });
+    const late = join(h, "late");
+    const state = h.core.toState();
+    expect(state.spectators?.[late.playerId]?.nickname).toBe("late");
+    expect(state.activeGame?.playerIds).toHaveLength(8);
+  });
+});
+
 describe("room:returnToLobby from setup", () => {
   it("lets the host back out of a game that is still in setup, but not once it is dealt", () => {
     const h = createHarness();

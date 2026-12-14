@@ -830,7 +830,7 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
             }
           : null
       }
-      subtitle={t(`sudoku.difficulty.${pub.difficulty}`)}
+      subtitle={[t(`sudoku.difficulty.${pub.difficulty}`), pub.finish === "first" ? t("race.chip.first") : null].filter(Boolean).join(" · ")}
       status={status}
       stageBare
       players={{

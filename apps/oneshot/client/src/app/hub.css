@@ -316,3 +316,9 @@
 .states-gallery { position: fixed; left: 0; right: 0; bottom: var(--space-inline); z-index: 50; display: flex; padding: 0 var(--space-inline); overflow-x: auto; }
 .states-gallery .ui-seg { flex: 0 0 auto; width: max-content; margin: 0 auto; }
 .states-gallery .ui-seg__opt { flex: 0 0 auto; white-space: nowrap; }
+
+/* ---------- link lost (lobby · results): the top bar becomes the reconnect banner ---------- */
+.hub-reconnect { border-bottom-color: var(--status-warning); background: var(--status-warning-subtle); }
+.hub-reconnect .ui-banner { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; background: transparent; }
+.hub-reconnect .ui-banner > .ui-icon { animation: ui-spin 1.2s linear infinite; }
+.results-dock .results-lock { grid-column: 1 / -1; }
