@@ -1,0 +1,28 @@
+import type { LoopPublicState, PartyRoomState } from "@oneshot/shared";
+import { fmt, lookup } from "../../i18n";
+import type { Lang } from "../../i18n";
+import { formatElapsed } from "../sudoku/options";
+
+/* Final-results copy for the loop race: completers show their time; when the
+   end vote stopped it, the rest show how close they got. */
+export const loopResultView = (roomState: PartyRoomState, lang: Lang) => {
+  const pub = roomState.activeGame?.publicState as LoopPublicState | undefined;
+  if (!pub || !Array.isArray(pub.players)) return null;
+  const tr = (key: string) => lookup(lang, key) ?? "";
+  const facts = [
+    fmt(tr("loop.size"), { n: pub.size }),
+    tr(`loop.difficulty.${pub.difficulty}`),
+    pub.stopped ? tr("loop.result.stopped") : null,
+  ].filter(Boolean);
+  const byId = new Map(pub.players.map((p) => [p.playerId, p]));
+  return {
+    summary: facts.join(" · "),
+    valueOf: (playerId: string) => {
+      const p = byId.get(playerId);
+      if (!p) return undefined;
+      if (p.status === "done" && p.finishedAt) return formatElapsed(p.finishedAt - pub.startedAt);
+      return p.progress !== null ? `${p.progress}%` : undefined;
+    },
+    subOf: (playerId: string) => (byId.get(playerId)?.status === "done" ? undefined : tr("loop.result.unfinished")),
+  };
+};

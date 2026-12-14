@@ -1,0 +1,45 @@
+/* =========================================================
+   LOOP — stage styles (the frame owns everything else).
+   The stage is one square SVG board, as large as its box allows
+   (container units), so nothing scrolls at any size. Sizes inside
+   the SVG are in cell units (viewBox), so lines and numbers scale
+   with the board.
+   ========================================================= */
+.scr--loop .lp-timer { font-variant-numeric: tabular-nums; }
+
+.scr--loop .lp-boardbox {
+  flex: 1 1 0; min-width: 0; min-height: 0; container-type: size;
+  display: grid; place-items: center; outline: none; word-break: keep-all;
+}
+.scr--loop .lp-board {
+  --lp-side: min(100cqw, 100cqh);
+  display: block; width: var(--lp-side); height: var(--lp-side); box-sizing: border-box;
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card);
+  background: var(--bg-raised); box-shadow: var(--shadow-raised);
+  /* the board never scrolls (§8): every gesture on it is a stroke */
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  cursor: crosshair;
+}
+.scr--loop .lp-board.is-readonly { cursor: default; }
+.scr--loop .lp-paper { fill: transparent; }
+
+.scr--loop .lp-dot { fill: var(--text-primary); }
+.scr--loop .lp-clue {
+  fill: var(--text-primary); font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style);
+  font-size: 0.58px; text-anchor: middle; dominant-baseline: central; pointer-events: none;
+}
+/* a number its sides already satisfy steps back; one with too many lines warns */
+.scr--loop .lp-clue.is-met { fill: var(--text-muted); }
+.scr--loop .lp-clue.is-over { fill: var(--status-error); }
+
+.scr--loop .lp-line { stroke: var(--accent-default); stroke-width: 0.15px; stroke-linecap: round; }
+.scr--loop .lp-cross { stroke: var(--text-muted); stroke-width: 0.05px; stroke-linecap: round; fill: none; }
+.scr--loop .lp-board.is-done .lp-line { stroke: var(--status-success); }
+
+/* keyboard cursor: only when the board has keyboard focus */
+.scr--loop .lp-cursor { fill: none; stroke: var(--focus-ring); stroke-width: 0.06px; opacity: 0; }
+.scr--loop .lp-boardbox:focus-visible .lp-cursor { opacity: 1; }
+.scr--loop .lp-boardbox:focus-visible .lp-board { outline: var(--border-width) solid var(--focus-ring); outline-offset: 2px; }
+
+/* lobby: difficulty hint under the choice (sheet) */
+.lp-setup__hint { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }

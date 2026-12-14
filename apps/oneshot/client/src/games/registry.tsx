@@ -5,6 +5,8 @@ import { ChessLobbySetup } from "./chess/ChessLobbySetup";
 import { GomokuLobbySetup } from "./gomoku/GomokuLobbySetup";
 import { sudokuResultView } from "./sudoku/results";
 import { stopwatchResultView } from "./stopwatch/results";
+import { loopResultView } from "./loop/results";
+import { LoopLobbySetup } from "./loop/LoopLobbySetup";
 import { alloutResultView, diceResultView, upstageResultView } from "./scoreResults";
 import { SudokuLobbySetup } from "./sudoku/SudokuLobbySetup";
 
@@ -34,6 +36,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
   rummikub: () => import("./rummikub/RummikubGameScreen").then((m) => m.RummikubGameScreen),
   sudoku: () => import("./sudoku/SudokuGameScreen").then((m) => m.SudokuGameScreen),
   stopwatch: () => import("./stopwatch/StopwatchGameScreen").then((m) => m.StopwatchGameScreen),
+  loop: () => import("./loop/LoopGameScreen").then((m) => m.LoopGameScreen),
   chess: () => import("./chess/ChessGameScreen").then((m) => m.ChessGameScreen),
   gomoku: () => import("./gomoku/GomokuGameScreen").then((m) => m.GomokuGameScreen),
 };
@@ -115,6 +118,7 @@ export const preloadGameScreens = (): void => {
    setup step do not need this. */
 export const GAME_LOBBY_SETUP: Partial<Record<GameId, ComponentType<{ readOnly?: boolean }>>> = {
   sudoku: SudokuLobbySetup,
+  loop: LoopLobbySetup,
   chess: ChessLobbySetup,
   gomoku: GomokuLobbySetup,
 };
@@ -140,6 +144,7 @@ export const GAME_RESULT_VIEWS: Partial<
 > = {
   sudoku: sudokuResultView,
   stopwatch: stopwatchResultView,
+  loop: loopResultView,
   dice: diceResultView,
   upstage: upstageResultView,
   allout: alloutResultView,

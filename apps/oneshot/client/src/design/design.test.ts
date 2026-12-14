@@ -9,7 +9,7 @@ import { fmt, gameRules, gameRulesLink, lookup, topicParticle } from "../i18n";
 import { fitReason, gameHowto, listedGames, playersLabel } from "../room/gameInfo";
 
 /* styles of the game frame and of every game already moved onto it */
-const GAME_CSS = ["games/frame/frame.css", "games/dice/dice.css", "games/roulette/roulette.css", "games/sudoku/sudoku.css", "games/stopwatch/stopwatch.css", "games/secret/secret.css", "games/liar/liar.css", "games/kinggame/kinggame.css", "games/rummikub/rummikub.css", "games/upstage/upstage.css", "games/allout/allout.css", "games/chess/duel.css", "games/chess/chess.css", "games/gomoku/gomoku.css"];
+const GAME_CSS = ["games/frame/frame.css", "games/dice/dice.css", "games/roulette/roulette.css", "games/sudoku/sudoku.css", "games/stopwatch/stopwatch.css", "games/loop/loop.css", "games/secret/secret.css", "games/liar/liar.css", "games/kinggame/kinggame.css", "games/rummikub/rummikub.css", "games/upstage/upstage.css", "games/allout/allout.css", "games/chess/duel.css", "games/chess/chess.css", "games/gomoku/gomoku.css"];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const css = (file: string) => readFileSync(path.resolve(here, "..", file), "utf8");
@@ -63,7 +63,7 @@ describe("generated tokens", () => {
         .flatMap((source) => [...source.matchAll(/var\((--[\w-]+)/g)])
         .map((m) => m[1]!)
         // frame / game-local custom properties (set in the same file or inline)
-        .filter((name) => !/^--(gf|dc|rl|su|rk|up|ao|hk|du|ch|go)-/.test(name)),
+        .filter((name) => !/^--(gf|dc|rl|su|rk|up|ao|hk|du|ch|go|lp)-/.test(name)),
     );
     // set by components themselves or carrying a fallback
     const local = new Set(["--thumb-size", "--icon-accent", ...defined(base)]);

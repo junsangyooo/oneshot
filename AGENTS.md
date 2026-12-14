@@ -73,7 +73,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`) — §9 |
 | 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 재연결 루프) · `client/src/transport/ColyseusRoomTransport.ts`(닫힘 코드 → 오류 이벤트) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API) |
 | 설정 시트 | `client/src/ui/SettingsSheet.tsx` (`SettingsModal`, 게임 화면도 이걸 쓴다) |
-| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`, CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **12개 게임 전부 이 틀 위에 있다** |
+| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`, CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
 | 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/upstage/handKit.tsx`, 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/chess/duel.tsx`(체스·오목) |
 | 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`, `normalizeThemeId`) |
 | 다국어 | `client/src/i18n/index.ts` (`useT`, `fmt`, `gameTitle`, `gameRules`) |
@@ -101,7 +101,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 기본 테마는 `pop`이다.
 
 **화면은 전부 새 키트 위에 있다.** 허브 화면(홈·참여·로비·고르기·상세·설정·결과·상태)은 `ui/kit.tsx`(`.ui-*`)로,
-게임 화면 12개(왕게임·업스테이지·올아웃·타일·스도쿠·체스·오목·주사위·룰렛·스톱워치·라이어·바보 라이어)는 게임 틀(`games/frame`, `.gf-*`) 위에서
+게임 화면 13개(왕게임·업스테이지·올아웃·타일·스도쿠·루프·체스·오목·주사위·룰렛·스톱워치·라이어·바보 라이어)는 게임 틀(`games/frame`, `.gf-*`) 위에서
 무대와 내 비밀 칸만 직접 그린다. 예전 테마의 원자·토큰(`.btn`·`.modal`·`--ink` 등)은 지워졌다.
 
 ---
@@ -392,7 +392,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
   foo: () => import("./foo/FooGameScreen").then((m) => m.FooGameScreen), // ← 한 줄 추가 (정적 import 금지)
 };
 ```
-   - 게임 화면은 **게임별 청크**로 나뉜다(홈 화면이 게임 12개 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
+   - 게임 화면은 **게임별 청크**로 나뉜다(홈 화면이 게임 13개 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
      전부 미리 받아 두고, 받은 화면은 `useGameScreen`이 동기로 그린다. 여기서 게임 화면을 정적 import 하면 그 게임이 다시 본 번들에 들어간다.
    - 결과 화면: 순위가 있는 게임은 공용 `ResultsScreen`이 그린다. 문구를 바꿔야 하면 `GAME_RESULT_VIEWS`에 뷰를 넣는다
      (뷰는 줄마다 값·보조 값을 바꾼다 — 스도쿠 `games/sudoku/results.ts`는 완성 시간·"탈락"·채운 칸 수. 협동 게임이면 `hideChampion: true`로 트로피·꼴찌·순위를 뺀다).
@@ -422,7 +422,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 게임 카드·상세·선택된 게임 칸은 **썸네일 PNG**(48px 이상)를, 작은 자리는 **인라인 글리프 SVG**를 쓴다. 둘 다 두 테마 모두 만든다.
 **썸네일이 있는 게임은 `design/games.ts`의 `GAME_THUMB_IDS`에 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
 글리프도 없으면 `GAME_META.glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
-지금은 12개 게임 모두 두 테마 썸네일이 있다(스톱워치는 팝도 Claude가 PIL로 그렸다 — 사용자가 생성 이미지로 바꿀 수 있다). 새 게임은 두 테마 PNG를 넣고
+지금은 13개 게임 모두 두 테마 썸네일이 있다(스톱워치·루프는 팝도 Claude가 PIL로 그렸다 — 사용자가 생성 이미지로 바꿀 수 있다). 새 게임은 두 테마 PNG를 넣고
 `node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 `GAME_THUMB_IDS`에 추가하면 끝이다.
 아케이드 썸네일은 이미지 생성보다 **픽셀을 직접 찍는 편이 낫다**(사용자 결정, 스도쿠·체스·오목이 선례 — 32×32 문자 지도를 nearest-neighbor로 512까지 확대).
 팝은 이미지 생성 결과를 받아 배경을 정확히 `#E6E0FF`로 맞추고, 생성기 워터마크를 지우고, 피사체 최대 변 408px로 가운데 맞춘다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
@@ -463,7 +463,7 @@ blur or glow, crisp square pixels, no anti-aliasing, no gradients. Retro arcade 
 13. 실제로 한 판 돌려 **pop·arcade × ko·en** 4조합 + `/_states` + **모바일 폭**(창 좁히기/실기기)을 확인한다. 깨지는 곳은 §3 규칙 위반이다.
 14. **여정 e2e 스펙(`e2e/tests/<id>.spec.ts`)을 함께 만든다 — 이제 모든 게임이 갖고 있고, 새 게임도 예외가 아니다.**
     최소 세트: 시작→핵심 액션→진행이 서버에 반영되는가 + **비밀 정보 격리**(역할/패/제시어가 다른 플레이어
-    화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`·`sudoku`·`chess`·`gomoku`·`stopwatch`.
+    화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`·`sudoku`·`chess`·`gomoku`·`stopwatch`·`loop`.
 15. **관전자로도 한 번 들어가 본다.** 게임이 도는 중에 다른 컨텍스트로 `/r/CODE`에 들어가 [구경하며 기다리기] →
     `.gf[data-watching="1"]`, 나 표시 0개, 도크·비밀 칸 0개, 콘솔 오류 없음. (`privateState`가 `null`인 경로는 여기서만 밟힌다.)
 
@@ -806,6 +806,7 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 
 - **방장만** 다음 행동을 고른다: [다른 게임] + **[한 판 더](1차)**, 그 아래 [고르지 않고 로비로]. [한 판 더]는 `startBlock`이 있으면 잠긴다.
 - 참가자는 "방장 선택 중" 한 줄 + [방 나가기]. ⋯ 메뉴는 로비와 같다(`RoomMenu`).
+- 루프(퍼즐 루프 방식)도 스도쿠와 같은 경쟁이다: 같은 문제(시드로 만든, 답이 하나뿐인 문제 — 보통은 추리만으로, 어려움은 가정이 필요)를 각자 판에서 풀고, 선이 답과 같아지는 순간 서버가 완성으로 친다. 진행 중에는 공개 상태에 "푸는 중/완성"만 있다(맞은 선 수를 보이면 한 줄씩 떠볼 수 있다). 투표로 끝나면 못 푼 사람은 맞은 선 − 틀린 선 순.
 - 스도쿠는 경쟁이다: 모두 같은 문제를 각자 판에서 푼다. 순위는 먼저 다 푼 순서, 그 아래는 탈락·미완성자를 채운 칸 수로. 모두 다 풀거나 탈락해야 끝나고, 오래 걸리면 끝내기 투표(다 푼 사람도 투표한다). 각자의 판은 비밀 상태로만 가고 공개 상태에는 진행 수만 있다.
 - 1:1 게임은 자기 결과 화면(`DuelResult`)을 그리되 같은 버튼 규칙을 따른다. 색을 지정해 둔 대국은 [한 판 더]에서 흑백이 바뀐다(랜덤은 그대로).
 - **[한 판 더]는 설정을 기억한다.** 게임 안 설정 단계의 값은 `games/frame/useSetupMemory.ts`(탭 단위 sessionStorage)로 되살린다 — 새 설정 항목을 만들면 여기에 넣는다.

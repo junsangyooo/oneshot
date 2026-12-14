@@ -21,6 +21,7 @@ export const GAME_META: Record<GameId, GameMeta> = {
   chess: { glyph: "♞" },
   gomoku: { glyph: "●" },
   stopwatch: { glyph: "◷" },
+  loop: { glyph: "⬚" },
 };
 
 export const GAME_ORDER: GameId[] = [
@@ -29,6 +30,7 @@ export const GAME_ORDER: GameId[] = [
   "allout",
   "rummikub",
   "sudoku",
+  "loop",
   "chess",
   "gomoku",
   "dice",
@@ -70,4 +72,5 @@ export const GAME_THUMB_IDS: ReadonlySet<GameId> = new Set<GameId>([
   "chess",
   "gomoku",
   "stopwatch",
+  "loop",
 ]);

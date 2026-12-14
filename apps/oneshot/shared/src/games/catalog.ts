@@ -7,6 +7,7 @@ import { defaultKingGameOptions } from "./kinggame";
 import { defaultRouletteOptions } from "./roulette";
 import { defaultSudokuOptions } from "./sudoku";
 import { defaultStopwatchOptions } from "./stopwatch";
+import { defaultLoopOptions } from "./loop";
 import { defaultUpstageOptions } from "./upstage";
 
 export const gameCatalog: GameCatalogItem[] = [
@@ -109,6 +110,16 @@ export const gameCatalog: GameCatalogItem[] = [
     complexity: 2,
     supportsJoinInProgress: false,
     defaultOptions: defaultSudokuOptions,
+    status: "available",
+  },
+  {
+    id: "loop",
+    title: "루프",
+    minPlayers: 1, // solo solving is a valid way to play, like sudoku
+    maxPlayers: 8,
+    complexity: 2,
+    supportsJoinInProgress: false,
+    defaultOptions: defaultLoopOptions,
     status: "available",
   },
   {

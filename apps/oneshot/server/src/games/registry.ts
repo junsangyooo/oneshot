@@ -11,6 +11,7 @@ import { RouletteModule } from "./roulette/RouletteModule";
 import { RummikubModule } from "./rummikub/RummikubModule";
 import { SudokuModule } from "./sudoku/SudokuModule";
 import { StopwatchModule } from "./stopwatch/StopwatchModule";
+import { LoopModule } from "./loop/LoopModule";
 import { UpstageModule } from "./upstage/UpstageModule";
 
 const registry = new Map<GameId, GameModuleFactory>([
@@ -26,6 +27,7 @@ const registry = new Map<GameId, GameModuleFactory>([
   ["gomoku", () => new GomokuModule()],
   ["sudoku", () => new SudokuModule()],
   ["stopwatch", () => new StopwatchModule()],
+  ["loop", () => new LoopModule()],
 ]);
 
 export const getGameModule = (gameId: GameId) => registry.get(gameId)?.();
