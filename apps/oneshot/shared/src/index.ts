@@ -16,6 +16,7 @@ export * from "./games/rummikub";
 export * from "./games/chess";
 export * from "./games/gomoku";
 export * from "./games/sudoku";
+export * from "./games/stopwatch";
 
 export const NICKNAME_MIN = 1;
 export const NICKNAME_MAX = 16;

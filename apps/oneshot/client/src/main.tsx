@@ -19,6 +19,7 @@ import "./games/upstage/upstage.css";
 import "./games/allout/allout.css";
 import "./games/rummikub/rummikub.css";
 import "./games/sudoku/sudoku.css";
+import "./games/stopwatch/stopwatch.css";
 import "./games/secret/secret.css";
 import "./games/liar/liar.css";
 import "./games/kinggame/kinggame.css";

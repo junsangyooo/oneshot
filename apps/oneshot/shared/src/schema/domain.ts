@@ -12,7 +12,8 @@ export type GameId =
   | "rummikub"
   | "chess"
   | "gomoku"
-  | "sudoku";
+  | "sudoku"
+  | "stopwatch";
 
 /** The character avatars (client art: themes/<theme>/avatars/<id>.png; "00" is
  * the empty seat). The server hands these out so that no two members of a room

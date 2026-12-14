@@ -73,7 +73,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`) — §9 |
 | 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 재연결 루프) · `client/src/transport/ColyseusRoomTransport.ts`(닫힘 코드 → 오류 이벤트) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API) |
 | 설정 시트 | `client/src/ui/SettingsSheet.tsx` (`SettingsModal`, 게임 화면도 이걸 쓴다) |
-| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`, CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **11개 게임 전부 이 틀 위에 있다** |
+| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`, CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **12개 게임 전부 이 틀 위에 있다** |
 | 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/upstage/handKit.tsx`, 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/chess/duel.tsx`(체스·오목) |
 | 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`, `normalizeThemeId`) |
 | 다국어 | `client/src/i18n/index.ts` (`useT`, `fmt`, `gameTitle`, `gameRules`) |
@@ -101,7 +101,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 기본 테마는 `pop`이다.
 
 **화면은 전부 새 키트 위에 있다.** 허브 화면(홈·참여·로비·고르기·상세·설정·결과·상태)은 `ui/kit.tsx`(`.ui-*`)로,
-게임 화면 11개(왕게임·업스테이지·올아웃·타일·스도쿠·체스·오목·주사위·룰렛·라이어·바보 라이어)는 게임 틀(`games/frame`, `.gf-*`) 위에서
+게임 화면 12개(왕게임·업스테이지·올아웃·타일·스도쿠·체스·오목·주사위·룰렛·스톱워치·라이어·바보 라이어)는 게임 틀(`games/frame`, `.gf-*`) 위에서
 무대와 내 비밀 칸만 직접 그린다. 예전 테마의 원자·토큰(`.btn`·`.modal`·`--ink` 등)은 지워졌다.
 
 ---
@@ -392,7 +392,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
   foo: () => import("./foo/FooGameScreen").then((m) => m.FooGameScreen), // ← 한 줄 추가 (정적 import 금지)
 };
 ```
-   - 게임 화면은 **게임별 청크**로 나뉜다(홈 화면이 게임 11개 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
+   - 게임 화면은 **게임별 청크**로 나뉜다(홈 화면이 게임 12개 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
      전부 미리 받아 두고, 받은 화면은 `useGameScreen`이 동기로 그린다. 여기서 게임 화면을 정적 import 하면 그 게임이 다시 본 번들에 들어간다.
    - 결과 화면: 순위가 있는 게임은 공용 `ResultsScreen`이 그린다. 문구를 바꿔야 하면 `GAME_RESULT_VIEWS`에 뷰를 넣는다
      (뷰는 줄마다 값·보조 값을 바꾼다 — 스도쿠 `games/sudoku/results.ts`는 완성 시간·"탈락"·채운 칸 수. 협동 게임이면 `hideChampion: true`로 트로피·꼴찌·순위를 뺀다).
@@ -408,6 +408,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 - [ ] 규칙·검증·승패·랜덤이 **서버 모듈에만** 있다. 클라이언트는 UI/입력만.
 - [ ] 비밀정보(역할/패/정답/진행 중 미션)는 `getStateFor()`로만. `getPublicState()`에 새지 않는다.
 - [ ] 모든 액션 `payload`를 서버에서 **parse + 검증**(타입·범위·소유권). 클라가 보낸 값을 신뢰하지 않는다.
+- [ ] 시간을 재는 입력(스톱워치)은 클라이언트가 잰 값을 **서버가 잰 시작→정지 시간 ±`STOPWATCH_TOLERANCE_MS`(500ms) 안에서만** 받고, 벗어나면 서버 값을 쓴다. 네트워크 지연이 순위를 가르지 않게 하되, 조작된 클라이언트도 그 폭 밖으로는 못 움직인다(그 폭 안의 밀리초 끝자리는 조작할 수 있다 — 알고 둔 한계).
 - [ ] 권한 게이팅: 호스트 전용은 `isHost`, 턴 전용은 `playerId === 현재 턴` 확인.
 - [ ] `onPlayerRemoved`에서 추방된 플레이어의 흔적(번호·좌석·타깃·`leadId`·`currentPlay`)이 public state에 **유령으로 남지 않는다**.
 - [ ] **액션 대기 phase(tax/declare/투표 등)에서 그 주체를 추방해도 게임이 정지하지 않는다** — 진행 조건을 재확인해 다음 phase로 넘긴다(§4-B 견고성).
@@ -421,7 +422,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 게임 카드·상세·선택된 게임 칸은 **썸네일 PNG**(48px 이상)를, 작은 자리는 **인라인 글리프 SVG**를 쓴다. 둘 다 두 테마 모두 만든다.
 **썸네일이 있는 게임은 `design/games.ts`의 `GAME_THUMB_IDS`에 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
 글리프도 없으면 `GAME_META.glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
-지금은 11개 게임 모두 두 테마 썸네일이 있다. 새 게임은 두 테마 PNG를 넣고
+지금은 12개 게임 모두 두 테마 썸네일이 있다(스톱워치는 팝도 Claude가 PIL로 그렸다 — 사용자가 생성 이미지로 바꿀 수 있다). 새 게임은 두 테마 PNG를 넣고
 `node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 `GAME_THUMB_IDS`에 추가하면 끝이다.
 아케이드 썸네일은 이미지 생성보다 **픽셀을 직접 찍는 편이 낫다**(사용자 결정, 스도쿠·체스·오목이 선례 — 32×32 문자 지도를 nearest-neighbor로 512까지 확대).
 팝은 이미지 생성 결과를 받아 배경을 정확히 `#E6E0FF`로 맞추고, 생성기 워터마크를 지우고, 피사체 최대 변 408px로 가운데 맞춘다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
@@ -462,7 +463,7 @@ blur or glow, crisp square pixels, no anti-aliasing, no gradients. Retro arcade 
 13. 실제로 한 판 돌려 **pop·arcade × ko·en** 4조합 + `/_states` + **모바일 폭**(창 좁히기/실기기)을 확인한다. 깨지는 곳은 §3 규칙 위반이다.
 14. **여정 e2e 스펙(`e2e/tests/<id>.spec.ts`)을 함께 만든다 — 이제 모든 게임이 갖고 있고, 새 게임도 예외가 아니다.**
     최소 세트: 시작→핵심 액션→진행이 서버에 반영되는가 + **비밀 정보 격리**(역할/패/제시어가 다른 플레이어
-    화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`·`sudoku`·`chess`·`gomoku`.
+    화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`·`sudoku`·`chess`·`gomoku`·`stopwatch`.
 15. **관전자로도 한 번 들어가 본다.** 게임이 도는 중에 다른 컨텍스트로 `/r/CODE`에 들어가 [구경하며 기다리기] →
     `.gf[data-watching="1"]`, 나 표시 0개, 도크·비밀 칸 0개, 콘솔 오류 없음. (`privateState`가 `null`인 경로는 여기서만 밟힌다.)
 

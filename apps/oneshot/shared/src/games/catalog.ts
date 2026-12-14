@@ -6,6 +6,7 @@ import { defaultGomokuOptions } from "./gomoku";
 import { defaultKingGameOptions } from "./kinggame";
 import { defaultRouletteOptions } from "./roulette";
 import { defaultSudokuOptions } from "./sudoku";
+import { defaultStopwatchOptions } from "./stopwatch";
 import { defaultUpstageOptions } from "./upstage";
 
 export const gameCatalog: GameCatalogItem[] = [
@@ -88,6 +89,16 @@ export const gameCatalog: GameCatalogItem[] = [
     complexity: 3,
     supportsJoinInProgress: false,
     defaultOptions: {},
+    status: "available",
+  },
+  {
+    id: "stopwatch",
+    title: "스톱워치",
+    minPlayers: 1, // a solo try is a valid way to play, like dice
+    maxPlayers: null,
+    complexity: 1,
+    supportsJoinInProgress: false,
+    defaultOptions: defaultStopwatchOptions,
     status: "available",
   },
   {

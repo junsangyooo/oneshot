@@ -1,0 +1,52 @@
+/* =========================================================
+   STOPWATCH — stage styles (the frame owns everything else).
+   My watch on top (clock + runs), the live standings below.
+   ========================================================= */
+.scr--stopwatch .sw-stage {
+  height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-block); padding: var(--space-control);
+}
+.gf[data-band="wide"].scr--stopwatch .sw-stage,
+.gf[data-band="landscape"].scr--stopwatch .sw-stage { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+
+.scr--stopwatch .sw-watch {
+  container-type: inline-size;
+  display: grid; justify-items: center; gap: var(--space-inline); padding: var(--space-block) var(--space-control);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card);
+  background: var(--bg-raised); box-shadow: var(--shadow-raised);
+}
+.scr--stopwatch .sw-watch.is-running { border-color: var(--accent-default); }
+.scr--stopwatch .sw-clock {
+  font-family: var(--type-numeral-family); font-variant-numeric: tabular-nums; line-height: 1;
+  /* sized by the watch's own width: "0.000" always fits on one line */
+  font-size: min(calc(var(--size-56) * 1.8), 24cqi); color: var(--text-primary); white-space: nowrap;
+}
+/* the pixel numerals are about 1.5× wider per digit: a font metric, not a token */
+[data-theme="arcade"] .scr--stopwatch .sw-clock { font-size: min(calc(var(--size-56) * 1.4), 15cqi); }
+.scr--stopwatch .sw-last { color: var(--accent-default); font-weight: inherit; }
+.scr--stopwatch .sw-hidden { color: var(--text-muted); }
+
+.scr--stopwatch .sw-runs { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--space-inline); }
+.scr--stopwatch .sw-run {
+  display: grid; justify-items: center; min-width: var(--size-56); padding: var(--space-snug) var(--space-inline);
+  border: var(--border-width) dashed var(--border-disabled); border-radius: var(--radius-control); color: var(--text-muted);
+}
+.scr--stopwatch .sw-run small { font-size: var(--type-caption-size); }
+.scr--stopwatch .sw-run b { font-family: var(--type-numeral-family); font-size: var(--size-32); line-height: 1.1; }
+.scr--stopwatch .sw-run.is-set { border-style: solid; border-color: var(--border-default); background: var(--bg-default); color: var(--text-primary); }
+.scr--stopwatch .sw-run--total.is-set { background: var(--highlight-default); }
+.scr--stopwatch .sw-op { font-family: var(--type-numeral-family); font-size: var(--size-24); color: var(--text-muted); }
+.scr--stopwatch .sw-formula { font-family: var(--type-numeral-family); font-size: var(--size-24); color: var(--text-primary); }
+
+.scr--stopwatch .sw-board { min-height: 0; }
+
+/* target time: six choices need the full width under their label */
+.scr--stopwatch .sw-setup-target .gf-setrow { flex-wrap: wrap; }
+.scr--stopwatch .sw-setup-target .gf-setrow__control { flex: 1 1 100%; min-width: 0; }
+.scr--stopwatch .sw-setup-target .ui-seg { display: flex; width: 100%; }
+.scr--stopwatch .sw-setup-target .ui-seg__opt { flex: 1 1 0; min-width: 0; padding-inline: 0; }
+.scr--stopwatch .gf-fit .gf-result { flex: none; overflow: visible; padding: 0; }
+
+/* the one big button: wide enough to hit without looking */
+.scr--stopwatch .sw-press { min-width: min(100%, calc(var(--size-56) * 4)); touch-action: manipulation; }
+.scr--stopwatch .sw-press.is-running { background: var(--status-error); border-color: var(--border-default); color: var(--text-on-danger); }

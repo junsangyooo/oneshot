@@ -4,6 +4,7 @@ import type { GameId, PartyRoomState } from "@oneshot/shared";
 import { ChessLobbySetup } from "./chess/ChessLobbySetup";
 import { GomokuLobbySetup } from "./gomoku/GomokuLobbySetup";
 import { sudokuResultView } from "./sudoku/results";
+import { stopwatchResultView } from "./stopwatch/results";
 import { alloutResultView, diceResultView, upstageResultView } from "./scoreResults";
 import { SudokuLobbySetup } from "./sudoku/SudokuLobbySetup";
 
@@ -32,6 +33,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
   roulette: () => import("./roulette/RouletteGameScreen").then((m) => m.RouletteGameScreen),
   rummikub: () => import("./rummikub/RummikubGameScreen").then((m) => m.RummikubGameScreen),
   sudoku: () => import("./sudoku/SudokuGameScreen").then((m) => m.SudokuGameScreen),
+  stopwatch: () => import("./stopwatch/StopwatchGameScreen").then((m) => m.StopwatchGameScreen),
   chess: () => import("./chess/ChessGameScreen").then((m) => m.ChessGameScreen),
   gomoku: () => import("./gomoku/GomokuGameScreen").then((m) => m.GomokuGameScreen),
 };
@@ -137,6 +139,7 @@ export const GAME_RESULT_VIEWS: Partial<
   Record<GameId, (roomState: PartyRoomState, lang: "ko" | "en") => GameResultView | null>
 > = {
   sudoku: sudokuResultView,
+  stopwatch: stopwatchResultView,
   dice: diceResultView,
   upstage: upstageResultView,
   allout: alloutResultView,

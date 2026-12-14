@@ -47,6 +47,7 @@ const KEY_LINE: Partial<Record<GameId, number>> = {
   sudoku: 3,
   chess: 3,
   gomoku: 3,
+  stopwatch: 2,
 };
 export const gameHowto = (lang: Lang, id: GameId): { lines: string[]; keyLine: number } => ({
   lines: [1, 2, 3].map((n) => lookup(lang, `howto.${id}.${n}`)).filter((l): l is string => !!l),
