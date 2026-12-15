@@ -1,4 +1,4 @@
-import type { EndVoteTally, TurnSecondsOption } from "../schema/domain";
+import type { EndVoteView, TurnSecondsOption } from "../schema/domain";
 
 // ALL OUT (올아웃) — 색 기반 UNO 변형 셰딩 게임. shared wire types.
 //
@@ -62,7 +62,7 @@ export type AlloutTop = {
   color: AlloutColor; // 매칭 기준 색(색무관 카드면 지정색)
 };
 
-export type AlloutEndVote = { proposedBy: string; votes: Record<string, boolean> } & EndVoteTally;
+export type AlloutEndVote = EndVoteView;
 
 // Beats before the server acts for a player with no decision left. Kept longer
 // than the old client-side timers (1.6s / 1.3s) so a screen that still sends

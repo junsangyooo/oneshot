@@ -12,7 +12,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    - board: `.ch-board` (`is-live` when I may move), squares `.ch-sq[data-sq][data-piece]`
      (`is-sel`, `is-target`, `is-capture`, `is-last`, `is-check`), drag ghost `.ch-ghost`,
      promotion `.ch-promo .ch-promo__opt[data-promo]`
-   - requests: ⋯ menu items `data-item="takeback|draw|resign"` (panel buttons
+   - requests: ⋯ menu items `data-item="takeback|draw|forfeit"` (panel buttons
      `.du-actions [data-item]` on a wide screen), chips `.du-offer[data-offer]`
    - results phase: final board with `.du-toresult`, then `.du-result .du-card[data-outcome]`
 
@@ -100,7 +100,9 @@ const play = async (sides: Sides, moves: string[], first = 0): Promise<void> => 
 };
 
 /* a request lives in the ⋯ menu, or in the side panel on a wide screen */
-const request = async (page: Page, id: "takeback" | "draw" | "resign"): Promise<void> => {
+/* 기권 is the frame's forfeit item (room:forfeit), in the ⋯ menu or the wide panel */
+const request = async (page: Page, kind: "takeback" | "draw" | "resign"): Promise<void> => {
+  const id = kind === "resign" ? "forfeit" : kind;
   const panel = page.locator(`.du-actions [data-item="${id}"]`);
   if ((await panel.count()) > 0) {
     await panel.click();
@@ -310,7 +312,7 @@ test("three in the room: one watches and cannot act; a draw offer is a chip, acc
   await expect(watcher.locator(".ch-sq.is-sel")).toHaveCount(0);
   await expect(watcher.locator(".ch-sq.is-target")).toHaveCount(0);
   await watcher.getByRole("button", { name: "메뉴", exact: true }).click();
-  await expect(watcher.locator('[data-item="draw"], [data-item="resign"], [data-item="takeback"]')).toHaveCount(0);
+  await expect(watcher.locator('[data-item="draw"], [data-item="forfeit"], [data-item="takeback"]')).toHaveCount(0);
   await watcher.keyboard.press("Escape");
   // players see how many are watching
   await expect(sides.w.locator(".du-watchers")).toContainText("1");

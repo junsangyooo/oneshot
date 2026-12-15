@@ -12,7 +12,11 @@ installProcessGuards();
 const config = getServerConfig();
 const server = createOneshotServer({
   config,
+  // Test servers lift these (e2e makes every call from 127.0.0.1); production
+  // keeps the defaults.
   createRoomLimitPerMin: Number(process.env.CREATE_ROOM_LIMIT_PER_MIN) || 30,
+  joinLimitPerMin: Number(process.env.JOIN_LIMIT_PER_MIN) || 600,
+  roomMissLimitPerMin: Number(process.env.ROOM_MISS_LIMIT_PER_MIN) || 30,
 });
 
 void server.listen().then((port) => {

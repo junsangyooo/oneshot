@@ -1,3 +1,4 @@
+import { memo, useRef } from "react";
 import type { ReactNode } from "react";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Chip, Icon, NickText } from "../../ui/kit";
@@ -30,16 +31,7 @@ const marksOf = (seat: FrameSeat, dense: boolean): Set<Mark> => {
   return new Set(dense ? marks.slice(0, 2) : marks);
 };
 
-export const Seat = ({
-  seat,
-  shape = "col",
-  size = "md",
-  dense = false,
-  sub,
-  onPress,
-  disabled = false,
-  disabledReason,
-}: {
+export type SeatProps = {
   seat: FrameSeat;
   shape?: SeatShape;
   size?: SeatSize;
@@ -49,7 +41,34 @@ export const Seat = ({
   onPress?: () => void;
   disabled?: boolean;
   disabledReason?: string;
-}) => {
+};
+
+/* Seats are rebuilt as new objects on every frame render (seatsFromRoom), so
+   they compare by their fields: a room update that changes one seat re-renders
+   that seat only. A press handler compares by identity — the frame's displays
+   hand stable ones down; a game that passes an inline one simply re-renders. */
+const sameFields = <T extends object>(a: T, b: T): boolean => {
+  if (a === b) return true;
+  const ka = Object.keys(a) as Array<keyof T>;
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => Object.is(a[k], b[k]));
+};
+const sameSeatProps = (a: SeatProps, b: SeatProps): boolean => {
+  const { seat: sa, ...ra } = a;
+  const { seat: sb, ...rb } = b;
+  return sameFields(sa, sb) && sameFields(ra, rb);
+};
+
+const SeatView = ({
+  seat,
+  shape = "col",
+  size = "md",
+  dense = false,
+  sub,
+  onPress,
+  disabled = false,
+  disabledReason,
+}: SeatProps) => {
   const t = useT();
   const marks = marksOf(seat, dense);
   const avatarSize: AvatarSize = size === "lg" ? "lg" : size === "md" ? "md" : "sm";
@@ -154,6 +173,8 @@ export const Seat = ({
   );
 };
 
+export const Seat = memo(SeatView, sameSeatProps);
+
 /* ---------- "+n" ---------- */
 const MoreButton = ({ hidden, total, onPress }: { hidden: number; total: number; onPress: () => void }) => {
   const t = useT();
@@ -184,15 +205,7 @@ export type SeatPress = {
   reasonFor?: (seat: FrameSeat) => string | undefined;
 };
 
-export const PlayerDisplay = ({
-  seats,
-  variant,
-  band,
-  order,
-  unordered,
-  press,
-  onMore,
-}: {
+type PlayerDisplayProps = {
   seats: FrameSeat[];
   variant: PlayerVariant;
   band: SizeBand;
@@ -202,8 +215,47 @@ export const PlayerDisplay = ({
   order?: string[];
   press?: SeatPress;
   onMore: () => void;
-}) => {
+};
+
+const sameList = <T,>(a: readonly T[] | undefined, b: readonly T[] | undefined, same: (x: T, y: T) => boolean): boolean =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((x, i) => same(x, b[i]!)));
+
+/* Re-render only when what it shows changed: seats by their fields, the press
+   by its parts (the frame keeps `onPress` / `onMore` stable). */
+const samePlayerDisplay = (a: PlayerDisplayProps, b: PlayerDisplayProps): boolean =>
+  a.variant === b.variant &&
+  a.band === b.band &&
+  a.unordered === b.unordered &&
+  a.onMore === b.onMore &&
+  sameList(a.seats, b.seats, sameFields) &&
+  sameList(a.order, b.order, Object.is) &&
+  (a.press === b.press ||
+    (!!a.press &&
+      !!b.press &&
+      a.press.onPress === b.press.onPress &&
+      a.press.picking === b.press.picking &&
+      a.press.reasonFor === b.press.reasonFor &&
+      sameList(a.press.candidates, b.press.candidates, Object.is)));
+
+const PlayerDisplayView = ({ seats, variant, band, order, unordered, press, onMore }: PlayerDisplayProps) => {
   const t = useT();
+  // one handler per seat id for as long as this display lives, so the seats'
+  // memo holds; it calls whatever press / seat is current
+  const latest = useRef({ press, seats });
+  latest.current = { press, seats };
+  const handlers = useRef(new Map<string, () => void>());
+  const handlerFor = (id: string) => {
+    let handler = handlers.current.get(id);
+    if (!handler) {
+      handler = () => {
+        const { press: now, seats: list } = latest.current;
+        const seat = list.find((s) => s.id === id);
+        if (now && seat) now.onPress(seat);
+      };
+      handlers.current.set(id, handler);
+    }
+    return handler;
+  };
   if (variant === "none" || seats.length === 0) return null;
   const byId = new Map(seats.map((seat) => [seat.id, seat]));
   const pressProps = (seat: FrameSeat) => {
@@ -211,7 +263,7 @@ export const PlayerDisplay = ({
     const pickable = !press.candidates || press.candidates.includes(seat.id);
     if (!pickable && !press.picking) return {};
     return {
-      onPress: () => press.onPress(seat),
+      onPress: handlerFor(seat.id),
       disabled: !pickable,
       disabledReason: pickable ? undefined : press.reasonFor?.(seat),
     };
@@ -289,3 +341,5 @@ export const PlayerDisplay = ({
     </div>
   );
 };
+
+export const PlayerDisplay = memo(PlayerDisplayView, samePlayerDisplay);

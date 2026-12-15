@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import type { GameId } from "@oneshot/shared";
 import { avatarSrc, EMPTY_SEAT_ID, resolveAvatar } from "../design/avatars";
@@ -248,7 +248,8 @@ export const CodeField = ({
               focused && i === Math.min(value.length, length - 1) ? "is-caret" : null,
             )}
           >
-            {value[i] ?? "·"}
+            {/* empty: a CSS dot, so the numeral face is not fetched for a placeholder */}
+            {value[i] ?? null}
           </span>
         ))}
         <input
@@ -683,7 +684,7 @@ export const GameCard = ({
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export const Sheet = ({
+const SheetView = ({
   open,
   onClose,
   title,
@@ -694,7 +695,7 @@ export const Sheet = ({
 }: {
   open: boolean;
   onClose: () => void;
-  title: string;
+  title: ReactNode;
   variant?: "auto" | "side" | "dialog";
   foot?: ReactNode;
   className?: string;
@@ -777,8 +778,13 @@ export const Sheet = ({
   );
 };
 
+/* A closed sheet draws nothing whatever its props: a screen that re-renders
+   with its sheets closed (every room update) skips them. Open, it always renders. */
+const bothClosed = (a: { open: boolean }, b: { open: boolean }): boolean => !a.open && !b.open;
+export const Sheet = memo(SheetView, bothClosed);
+
 /* Confirm for a destructive / irreversible action. */
-export const ConfirmDialog = ({
+const ConfirmDialogView = ({
   open,
   onClose,
   onConfirm,
@@ -818,6 +824,7 @@ export const ConfirmDialog = ({
     <p className="ui-text">{body}</p>
   </Sheet>
 );
+export const ConfirmDialog = memo(ConfirmDialogView, bothClosed);
 
 /* ---------- Toast ---------- */
 const TOAST_DISMISS_MS = 4000;

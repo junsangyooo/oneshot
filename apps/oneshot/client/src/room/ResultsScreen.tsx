@@ -39,20 +39,41 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
   const game = gameCatalog.find((g) => g.id === gameId);
   const players = allMembers(roomState);
 
+  /* A row's face: a member (seated, or watching after a forfeit), else the
+     name the room kept for someone who left after the game, else the forfeit
+     record. */
+  const departed = roomState.activeGame?.departed ?? {};
+  const forfeitRecords = new Map((roomState.activeGame?.forfeits ?? []).map((f) => [f.id, f]));
+  const faceOf = (id: string): { nickname: string; avatarKey?: string; offline: boolean } | null => {
+    const member = roomState.players[id] ?? roomState.spectators?.[id];
+    if (member) return { nickname: member.nickname, avatarKey: member.avatarKey, offline: member.connectionStatus === "offline" };
+    const gone = departed[id] ?? forfeitRecords.get(id);
+    return gone ? { nickname: gone.nickname, avatarKey: gone.avatarKey, offline: false } : null;
+  };
+
   // tied players share a rank: every co-winner is first, and "last" is called
-  // out only for one player alone at the bottom (never a winner)
-  const marks = resultMarks(result?.ranking ?? [], result?.winnerPlayerIds ?? []);
-  const ranking = marks.ordered;
+  // out only for one player alone at the bottom (never a winner). Forfeiters
+  // (ranked below everyone who stayed) carry "기권" instead of either mark.
+  const allRows = result?.ranking ?? [];
+  const forfeited = new Set(allRows.filter((row) => row.forfeited).map((row) => row.playerId));
+  const marks = resultMarks(
+    allRows.filter((row) => !forfeited.has(row.playerId)),
+    result?.winnerPlayerIds ?? [],
+  );
+  const ranking = [...marks.ordered, ...[...allRows].filter((row) => forfeited.has(row.playerId)).sort((a, b) => a.rank - b.rank)];
+  // a ranking with nobody named winner (a race nobody finished, a lone
+  // give-up): no trophy on anyone, no winner card, no winner line (G2)
+  const noWinner = !!result && (result.winnerPlayerIds?.length ?? 0) === 0;
   const winners = (result?.winnerPlayerIds ?? [])
-    .map((id) => roomState.players[id]?.nickname)
+    .map((id) => faceOf(id)?.nickname)
     .filter((name): name is string => !!name);
-  const top = ranking[0] ? roomState.players[ranking[0].playerId] : null;
+  const top = marks.ordered[0] ? faceOf(marks.ordered[0].playerId) : null;
   // the hero card shows ONE winner; co-winners are all named in the headline
-  const champion = marks.first.size === 1 ? top : null;
+  const champion = !noWinner && marks.first.size === 1 ? top : null;
   const headline =
     winners.length > 0
       ? fmt(t("results.winner"), { name: winners.join(", ") })
-      : top
+      : top && !noWinner
         ? fmt(t("results.winner"), { name: top.nickname })
         : t("results.over");
 
@@ -144,10 +165,11 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
             </h2>
             <ol className="results-rows">
               {ranking.map((row) => {
-                const p = roomState.players[row.playerId];
-                // co-op: nobody is first or last
-                const first = !coop && marks.first.has(row.playerId);
-                const last = !coop && marks.last.has(row.playerId);
+                const p = faceOf(row.playerId);
+                const gaveUp = forfeited.has(row.playerId);
+                // co-op: nobody is first or last; no winner: nobody is first
+                const first = !coop && !noWinner && !gaveUp && marks.first.has(row.playerId);
+                const last = !coop && !gaveUp && marks.last.has(row.playerId);
                 return (
                   <ResultRow
                     key={row.playerId}
@@ -159,13 +181,16 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
                       me: row.playerId === currentPlayerId,
                       first,
                       last,
-                      offline: p?.connectionStatus === "offline",
-                      value: view
-                        ? view.valueOf(row.playerId)
-                        : row.scoreDelta !== undefined
-                          ? row.scoreDelta.toLocaleString()
-                          : undefined,
-                      sub: view?.subOf?.(row.playerId),
+                      offline: p?.offline ?? false,
+                      forfeited: gaveUp,
+                      value: gaveUp
+                        ? t("results.forfeited")
+                        : view
+                          ? view.valueOf(row.playerId)
+                          : row.scoreDelta !== undefined
+                            ? row.scoreDelta.toLocaleString()
+                            : undefined,
+                      sub: gaveUp ? undefined : view?.subOf?.(row.playerId),
                     }}
                   />
                 );

@@ -15,7 +15,7 @@ import {
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, gameRules, useLangStore, useT } from "../../i18n";
 import { Button, Icon, IconButton, Segmented } from "../../ui/kit";
-import { useCountdown } from "../../ui/useCountdown";
+import { useWithin } from "../../ui/useCountdown";
 import { useAutoFullscreen, useFullscreenPref } from "../../ui/useFullscreen";
 import { useLatest } from "../../ui/useLatest";
 import {
@@ -27,11 +27,13 @@ import {
   SetupStage,
   seatsFromRoom,
   useFrame,
+  useActionLock,
+  useEndVote,
   useHandCover,
-  useLockRelease,
+  useSendGameAction,
   useSizeBand,
 } from "../frame";
-import type { FrameMenuItem, FrameSeat, FrameStatus } from "../frame";
+import type { FrameSeat, FrameStatus } from "../frame";
 import { isBool, isIntIn, isOneOf, useSetupMemory } from "../frame/useSetupMemory";
 
 import type { GameScreenProps } from "../registry";
@@ -50,6 +52,9 @@ import {
 } from "./staging";
 import { grabChain, sort777, sort789 } from "./tileSort";
 import { useFitBoard, useFitHand, useFitRail, useFitTarget } from "./fit";
+
+/** the last stretch of my turn: the coach line says to hurry */
+const URGENT_MS = 10_000;
 
 const isSortMode = isOneOf<"none" | "777" | "789">(["none", "777", "789"]);
 
@@ -230,7 +235,6 @@ export const RummikubGameScreen = ({
 }: GameScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
-  const send = useRoomStore((s) => s.send);
   const pub = roomState.activeGame?.publicState as RummikubPublicState | undefined;
   const me = privateState as RummikubPrivateState | null;
   const isHost = isActingHost(roomState, currentPlayerId);
@@ -278,8 +282,9 @@ export const RummikubGameScreen = ({
   // set they tried it on ("" = no particular set).
   const [lockHint, setLockHint] = useState<string | null>(null);
   // The main button fires exactly once per turn: a second tap before the server
-  // answers would draw twice / commit twice. Cleared when the server state moves.
-  const [busy, setBusy] = useState(false);
+  // answers would draw twice / commit twice. Released by the server's answer to
+  // that action (ack after the new state, a refusal, STALE) or its silence.
+  const { busy, run } = useActionLock();
   const [zoomOpen, setZoomOpen] = useState(false);
   const [zoomPage, setZoomPage] = useState(0);
   const [zoomBox, setZoomBox] = useState({ w: 0, h: 0 });
@@ -290,8 +295,8 @@ export const RummikubGameScreen = ({
   const autoFullscreen = useFullscreenPref((s) => s.auto);
   useAutoFullscreen(autoFullscreen && pub != null);
 
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const sendGameAction = useSendGameAction();
+  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const isMyTurn = pub?.phase === "play" && pub.currentTurnPlayerId === currentPlayerId;
   const meState = pub?.players.find((p) => p.playerId === currentPlayerId);
@@ -322,26 +327,16 @@ export const RummikubGameScreen = ({
     setDragIds([]);
     setHover(null);
     setLockHint(null);
-    setBusy(false);
   }, [serverSig, live]);
 
   // set when I press "draw": a draw of mine that I did not ask for is a timeout
   const drawAskedRef = useRef(false);
 
-  // A rejected action leaves the server state untouched, so serverSig never
-  // moves and `busy` would stay latched for the whole turn (forever, with an
-  // unlimited clock). Any server error releases the button again.
-  const errorSeq = useRoomStore((s) => s.errorSeq);
+  // my draw was answered (its event came with the state, before the ack),
+  // refused or never answered: a later draw of mine is a timeout's
   useEffect(() => {
-    setBusy(false);
-    drawAskedRef.current = false;
-  }, [errorSeq]);
-  // …and a message that got no answer at all (lost on a dropped link) must not
-  // latch it either: released on reconnect and after a few seconds.
-  useLockRelease(busy, () => {
-    setBusy(false);
-    drawAskedRef.current = false;
-  });
+    if (!busy) drawAskedRef.current = false;
+  }, [busy]);
 
   // Opponent commit glow.
   const eventSeq = pub?.lastEvent?.seq ?? 0;
@@ -424,10 +419,18 @@ export const RummikubGameScreen = ({
     });
   }, [eventSeq, handSig, live, tellLive, playersLatest]);
 
-  // Ticks for every seat, not just the active one — spectators need to feel the
-  // clock too, and it makes a stalled turn obvious.
-  const timeLeft = useCountdown(pub?.turnDeadline);
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
+  // the last 10 s of the turn flips this once (the clock itself ticks in the
+  // frame's timer chip, for every seat and spectator)
+  const hurry = useWithin(pub?.turnDeadline, URGENT_MS);
+  const vote = useEndVote({
+    vote: pub?.endVote,
+    cooldownUntil: pub?.endVoteCooldownUntil,
+    seated: currentPlayerId != null && (pub?.players.some((p) => p.playerId === currentPlayerId) ?? false),
+    open: pub?.phase === "play",
+    proposeType: RUMMIKUB_ACTIONS.proposeEnd,
+    voteType: RUMMIKUB_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
   // The server runs the turn clock itself (RummikubModule.tick); nothing to send here.
   const amSeatedNow =
     currentPlayerId != null && (pub?.players.some((p) => p.playerId === currentPlayerId) ?? false);
@@ -811,20 +814,19 @@ export const RummikubGameScreen = ({
   const mainDisabled = !isMyTurn || busy;
   const onMain = () => {
     if (mainDisabled) return;
-    setBusy(true);
     if (canCommit) {
-      sendAction(RUMMIKUB_ACTIONS.commit, toCommitPayload(stage));
+      run(RUMMIKUB_ACTIONS.commit, toCommitPayload(stage), { gated: true });
       return;
     }
     // Drawing means "I'm playing nothing this turn": drop whatever was staged,
     // take one tile, turn over.
     resetAll();
     drawAskedRef.current = true;
-    sendAction(RUMMIKUB_ACTIONS.draw);
+    run(RUMMIKUB_ACTIONS.draw, undefined, { gated: true });
   };
 
   // ---- status line: my next move, or why I can't move ----
-  const urgent = isMyTurn && pub.turnDeadline != null && timeLeft > 0 && timeLeft <= 10;
+  const urgent = isMyTurn && pub.turnDeadline != null && hurry;
   const reason = commit.ok ? null : commit.reason;
   const statusTitle =
     pub.phase !== "play"
@@ -882,39 +884,7 @@ export const RummikubGameScreen = ({
 
   // ---- early-end vote (frame chip + ⋯ menu) ----
   const amSeated = amSeatedNow;
-  const voteOpen = pub.endVote != null;
-  const iVoted =
-    voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-  // Mirror the server's quorum: only CONNECTED players count, both sides.
-  const connectedIds = pub.players.filter((p) => p.connected).map((p) => p.playerId);
-  const menu: FrameMenuItem[] =
-    amSeated && pub.phase === "play"
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: voteOpen || voteCooldown > 0,
-            sub: voteOpen
-              ? t("rummikub.vote.inProgress")
-              : voteCooldown > 0
-                ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
-                : undefined,
-            onSelect: () => sendAction(RUMMIKUB_ACTIONS.proposeEnd),
-          },
-        ]
-      : [];
-  const endVote = voteOpen
-    ? {
-        agree: connectedIds.filter((id) => pub.endVote!.votes[id] === true).length,
-        connected: connectedIds.length,
-        needed: Math.floor(connectedIds.length / 2) + 1,
-        voted: iVoted,
-        onVote: amSeated
-          ? (agree: boolean) => sendAction(RUMMIKUB_ACTIONS.voteEnd, { agree })
-          : undefined,
-      }
-    : null;
+  const { menu, endVote } = vote;
 
   // the two set examples sit right after the paragraph that defines groups and runs (p2)
   const ruleLines = gameRules(lang, "rummikub");
@@ -945,6 +915,7 @@ export const RummikubGameScreen = ({
     // tile has its own skip for a dropped player (a game action)
     hostWait: false,
     leaveNote: dirty ? t("rummikub.leaveNote") : undefined,
+    forfeit: { available: pub.phase === "play" },
   };
 
   // ---- portrait phone: offer the rotation, never force it ----
@@ -1245,7 +1216,7 @@ export const RummikubGameScreen = ({
         "scr--rummikub",
         immersive ? "rk-immersive" : "rk-folded",
         isMyTurn && "is-myturn",
-        voteOpen && "has-vote",
+        endVote != null && "has-vote",
       )}
       players={
         immersive

@@ -282,13 +282,13 @@ describe("sit out lasts one game", () => {
   it("stays while a capped game is over its cap (someone has to watch for it to start)", () => {
     const h = createHarness();
     const host = join(h, "host");
-    const others = Array.from({ length: 8 }, (_, i) => join(h, `p${i}`));
-    const sitter = others[7]!;
-    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "rummikub" }); // max 8
+    const others = Array.from({ length: 16 }, (_, i) => join(h, `p${i}`));
+    const sitter = others[15]!;
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" }); // max 16 (tile is hidden: coming_soon)
     h.core.handleMessage(sitter.playerId, { type: "room:sitOut", sitOut: true });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
     expect(h.core.toState().phase).toBe("game");
-    // out of the setup step, back to the lobby: the same nine, the same game
+    // out of the setup step, back to the lobby: the same seventeen, the same game
     h.core.handleMessage(host.playerId, { type: "room:returnToLobby" });
     expect(h.core.toState().players[sitter.playerId]?.sittingOut).toBe(true);
     expect(h.core.toState().startBlock).toBeNull();
@@ -302,20 +302,20 @@ describe("maxPlayers + sit out", () => {
   it("blocks start while more are seated than the game allows, until someone sits out", () => {
     const h = createHarness();
     const host = join(h, "host");
-    const others = Array.from({ length: 8 }, (_, i) => join(h, `p${i}`));
-    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "rummikub" }); // max 8
+    const others = Array.from({ length: 16 }, (_, i) => join(h, `p${i}`));
+    h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" }); // max 16 (tile is hidden: coming_soon)
 
     expect(h.core.toState().startBlock).toEqual({
       reason: "TOO_MANY_PLAYERS",
-      seated: 9,
+      seated: 17,
       minPlayers: 2,
-      maxPlayers: 8,
+      maxPlayers: 16,
     });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
     expect(lastCode(h)).toBe("TOO_MANY_PLAYERS");
     expect(h.core.toState().phase).toBe("lobby");
 
-    const sitter = others[7]!;
+    const sitter = others[15]!;
     h.core.handleMessage(sitter.playerId, { type: "room:sitOut", sitOut: true });
     expect(h.core.toState().players[sitter.playerId]?.sittingOut).toBe(true);
     expect(h.core.toState().startBlock).toBeNull();
@@ -324,11 +324,11 @@ describe("maxPlayers + sit out", () => {
     const state = h.core.toState();
     expect(state.phase).toBe("game");
     // `players` is exactly the table; the sitter watches
-    expect(Object.keys(state.players)).toHaveLength(8);
+    expect(Object.keys(state.players)).toHaveLength(16);
     expect(state.players[sitter.playerId]).toBeUndefined();
     expect(state.spectators?.[sitter.playerId]?.sittingOut).toBe(true);
     expect(state.spectatorCount).toBe(1);
-    expect(state.activeGame?.playerIds).toHaveLength(8);
+    expect(state.activeGame?.playerIds).toHaveLength(16);
     expect(state.activeGame?.playerIds).not.toContain(sitter.playerId);
     // the game itself never heard of the sitter
     expect(JSON.stringify(state.activeGame?.publicState)).not.toContain(sitter.playerId);
@@ -386,7 +386,7 @@ describe("spectators (late joiners)", () => {
 
     // a spectator cannot act (here: cannot vote the game away)
     action(h, late.playerId, "allout:voteEnd", { agree: true });
-    expect(lastCode(h)).toBe("INVALID_ACTION");
+    expect(lastCode(h)).toBe("STALE_ACTION"); // refused silently (F4)
     state = h.core.toState();
     expect(state.phase).toBe("game");
     const pub = state.activeGame?.publicState as AlloutPublicState;
@@ -425,7 +425,7 @@ describe("spectators (late joiners)", () => {
 });
 
 describe("a join during the setup step is seated (UX QA ux: late by seconds, not a whole game)", () => {
-  const startSetup = (h: Harness, gameId: "upstage" | "rummikub", names: string[]) => {
+  const startSetup = (h: Harness, gameId: "upstage" | "allout", names: string[]) => {
     const ids = names.map((name) => join(h, name));
     h.core.handleMessage(ids[0]!.playerId, { type: "room:selectGame", gameId });
     h.core.handleMessage(ids[0]!.playerId, { type: "room:startGame" });
@@ -468,12 +468,13 @@ describe("a join during the setup step is seated (UX QA ux: late by seconds, not
 
   it("a capped game that is full keeps the newcomer watching", () => {
     const h = createHarness();
-    startSetup(h, "rummikub", ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"]);
+    // allout seats 16 (tile, the old example, is hidden: coming_soon)
+    startSetup(h, "allout", Array.from({ length: 16 }, (_, i) => `p${i + 1}`));
     expect(h.core.toSummary()).toMatchObject({ joinsAsSpectator: true });
     const late = join(h, "late");
     const state = h.core.toState();
     expect(state.spectators?.[late.playerId]?.nickname).toBe("late");
-    expect(state.activeGame?.playerIds).toHaveLength(8);
+    expect(state.activeGame?.playerIds).toHaveLength(16);
   });
 });
 
@@ -639,7 +640,7 @@ describe("STALE_ACTION", () => {
     expect(h.errors[h.errors.length - 1]).toMatchObject({ code: "STALE_ACTION", clientActionId: "late-1" });
 
     // the same failure from an up-to-date view keeps its real code
-    action(h, guest.playerId, "dice:nextRound", undefined, {
+    action(h, guest.playerId, "dice:voteEnd", { agree: true }, {
       basedOnSeq: h.core.toState().activeGame?.actionSeq,
       id: "wrong-1",
     });
@@ -919,7 +920,7 @@ describe("end vote endings are never silent (UX QA partyA F12 / partyB)", () => 
     action(h, host.playerId, "allout:proposeEnd");
     action(h, guest.playerId, "allout:voteEnd", { agree: true });
     expect(h.core.toState().phase).toBe("lobby");
-    expect(h.notices).toContainEqual({ kind: "game_canceled" });
+    expect(h.notices).toContainEqual({ kind: "game_canceled", reason: "vote" });
   });
 
   it("a game that already has scores ends on the results screen instead", () => {
@@ -1063,6 +1064,9 @@ describe("race games: watching boards", () => {
     h.privateTo.length = 0;
     action(h, b.playerId, "loop:set", { changes: [{ e: 0, v: 1 }] });
     expect(h.errors).toEqual([]);
+    // the actor at once; the watchers on the next room tick (coalesced, W3)
+    expect(h.privateTo).toEqual([b.playerId]);
+    h.core.tick();
     expect(new Set(h.privateTo)).toEqual(new Set([b.playerId, a.playerId, late.playerId]));
     expect(h.privateTo).not.toContain(c.playerId);
   });

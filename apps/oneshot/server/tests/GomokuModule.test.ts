@@ -320,7 +320,8 @@ describe("GomokuModule — move clock", () => {
   it("has no deadline and ignores timeouts when unlimited", () => {
     const m = start({ turnSeconds: 0 });
     expect(pub(m).turnDeadline).toBeNull();
-    expect(act(m, W, GOMOKU_ACTIONS.timeout, { turnNumber: 1 }).ok).toBe(true);
+    // D4: a no-op report is STALE_ACTION (no broadcast, no actionSeq bump)
+    expect(act(m, W, GOMOKU_ACTIONS.timeout, { turnNumber: 1 })).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(pub(m).result).toBeNull();
   });
 
@@ -332,18 +333,18 @@ describe("GomokuModule — move clock", () => {
     expect(place(m, B, 7, 7).ok).toBe(true);
 
     vi.setSystemTime(1_010_000);
-    expect(act(m, B, GOMOKU_ACTIONS.timeout, { turnNumber: 2 }).ok).toBe(true); // too early
+    expect(act(m, B, GOMOKU_ACTIONS.timeout, { turnNumber: 2 })).toMatchObject({ code: "STALE_ACTION" }); // too early
     expect(pub(m).result).toBeNull();
 
     vi.setSystemTime(1_016_000); // past white's 15s
-    expect(act(m, B, GOMOKU_ACTIONS.timeout, { turnNumber: 1 }).ok).toBe(true); // stale turn
-    expect(act(m, B, GOMOKU_ACTIONS.timeout, {}).ok).toBe(true); // junk payload
+    expect(act(m, B, GOMOKU_ACTIONS.timeout, { turnNumber: 1 })).toMatchObject({ code: "STALE_ACTION" }); // stale turn
+    expect(act(m, B, GOMOKU_ACTIONS.timeout, {})).toMatchObject({ code: "STALE_ACTION" }); // junk payload
     expect(pub(m).result).toBeNull();
     // any client — even a spectator — may report it
     expect(act(m, "player-3", GOMOKU_ACTIONS.timeout, { turnNumber: 2 }).ok).toBe(true);
     expect(pub(m).result).toEqual({ winner: "black", reason: "timeout" });
     expect(pub(m).turnDeadline).toBeNull();
-    expect(act(m, W, GOMOKU_ACTIONS.timeout, { turnNumber: 2 }).ok).toBe(true); // idempotent
+    expect(act(m, W, GOMOKU_ACTIONS.timeout, { turnNumber: 2 })).toMatchObject({ code: "STALE_ACTION" }); // already over
   });
 
   it("a move restarts the clock", () => {

@@ -12,11 +12,10 @@ import {
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
-import { Button, Chip, ConfirmDialog, Segmented } from "../../ui/kit";
+import { Button, Chip, Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
-import { useCountdown } from "../../ui/useCountdown";
-import { GameFrame, WatchView, seatsFromRoom, useFrame, useLockRelease } from "../frame";
-import type { FrameMenuItem, FrameStatus, WatchEntry } from "../frame";
+import { GameFrame, WatchView, seatsFromRoom, useActionLock, useEndVote, useFrame, useSendGameAction } from "../frame";
+import type { FrameStatus, WatchEntry } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "./options";
 
@@ -100,8 +99,9 @@ const SudokuBoard = ({
   lastResult: SudokuPrivateState["lastResult"];
 }) => {
   const t = useT();
-  const send = useRoomStore((s) => s.send);
-  const errorSeq = useRoomStore((s) => s.errorSeq);
+  const sendGameAction = useSendGameAction();
+  // bumps when the server refuses one of my actions
+  const rejectSeq = useRoomStore((s) => s.rejectSeq);
   const { locked } = useFrame();
 
   const [sel, setSel] = useState<number | null>(null);
@@ -115,7 +115,8 @@ const SudokuBoard = ({
   const [clash, setClash] = useState<number[]>([]);
   const [fresh, setFresh] = useState<number | null>(null);
   const [fading, setFading] = useState<Record<number, number>>({});
-  const [hintBusy, setHintBusy] = useState(false);
+  // a hint waits for the server's answer (ack / refusal) or its silence
+  const { busy: hintBusy, run: runHint } = useActionLock();
 
   const timers = useRef<{
     flash?: number;
@@ -137,8 +138,8 @@ const SudokuBoard = ({
   const { cells, wrongMasks, remaining } = board;
   const noteMode = mode === "note";
 
-  const act = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  // race inputs: my own board only — no basedOnSeq, nothing waits on them
+  const act = (type: string, payload?: unknown) => sendGameAction(type, payload, { track: false });
 
   /* notes as shown: my unconfirmed edits win over the server's copy */
   const shown = useMemo(
@@ -186,17 +187,13 @@ const SudokuBoard = ({
   const live = useLatest({ lastResult, board, showWrong, cells, shown, sel });
 
   // a rejected action changes no state: drop every optimistic layer
-  const seenError = useRef(errorSeq);
+  const seenReject = useRef(rejectSeq);
   useEffect(() => {
-    if (seenError.current === errorSeq) return;
-    seenError.current = errorSeq;
+    if (seenReject.current === rejectSeq) return;
+    seenReject.current = rejectSeq;
     setPending({});
     setOverlay({});
-    setHintBusy(false);
-  }, [errorSeq]);
-  useEffect(() => setHintBusy(false), [board.hintsLeft]);
-  // a hint request that got no answer (lost message) must not keep the button dead
-  useLockRelease(hintBusy, () => setHintBusy(false));
+  }, [rejectSeq]);
 
   // my own outcome (private): wrong / already-known-wrong digits bounce back
   const seenResult = useRef(lastResult?.seq ?? 0);
@@ -320,9 +317,8 @@ const SudokuBoard = ({
 
   const askHint = () => {
     if (readOnly || board.hintsLeft <= 0 || hintBusy || board.emptyCount === 0) return;
-    setHintBusy(true);
     // the selected empty cell if there is one; otherwise the server picks
-    act(
+    runHint(
       SUDOKU_ACTIONS.hint,
       sel !== null && cells[sel] === 0 ? { row: sudokuRow(sel), col: sudokuCol(sel) } : undefined,
     );
@@ -708,10 +704,19 @@ const givensBoard = (pub: SudokuPublicState): SudokuBoardState => ({
 
 export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
-  const send = useRoomStore((s) => s.send);
   const pub = roomState.activeGame?.publicState as SudokuPublicState | undefined;
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
-  const [confirmGiveUp, setConfirmGiveUp] = useState(false);
+  const players = Array.isArray(pub?.players) ? pub.players : [];
+  /* someone taking too long: anyone at the table (finished players too) may
+     call a vote to stop (connected players only count, like every other end vote) */
+  const vote = useEndVote({
+    vote: pub?.phase === "play" ? pub.endVote : null,
+    cooldownUntil: pub?.endVoteCooldownUntil ?? null,
+    seated: players.some((p) => p.playerId === currentPlayerId),
+    open: pub?.phase === "play",
+    proposeType: SUDOKU_ACTIONS.proposeEnd,
+    voteType: SUDOKU_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
   const frame = { gameId: "sudoku" as const, roomState, currentPlayerId, className: "scr--sudoku" };
 
   if (!pub || !Array.isArray(pub.givens) || !Array.isArray(pub.players)) {
@@ -732,7 +737,6 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
 
   const tally = new Map(pub.players.map((p) => [p.playerId, p]));
   const me = currentPlayerId ? tally.get(currentPlayerId) : undefined;
-  const seated = !!me;
   const solving = pub.players.filter((p) => p.status === "playing").length;
   const readOnly = !ownBoard || board.status !== "playing" || pub.phase !== "play";
   const limited = pub.mistakeLimit > 0;
@@ -776,35 +780,6 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
               end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
             };
 
-  /* someone taking too long: anyone at the table (finished players too) may
-     call a vote to stop (connected players only count, like every other end vote) */
-  const act = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
-  const vote = pub.phase === "play" ? (pub.endVote ?? null) : null;
-  const connectedIds = pub.players
-    .map((p) => p.playerId)
-    .filter((id) => roomState.players[id]?.connectionStatus === "online");
-  const menu: FrameMenuItem[] =
-    seated && pub.phase === "play"
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: vote !== null || voteCooldown > 0,
-            sub: vote
-              ? t("error.detail.voteOpen")
-              : voteCooldown > 0
-                ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
-                : undefined,
-            onSelect: () => act(SUDOKU_ACTIONS.proposeEnd),
-          },
-          ...(ownBoard && board.status === "playing"
-            ? [{ id: "giveUp", label: t("race.giveUp"), icon: "close" as const, onSelect: () => setConfirmGiveUp(true) }]
-            : []),
-        ]
-      : [];
-
   const seatCount = (id: string): string => {
     const p = tally.get(id);
     if (!p) return "";
@@ -818,18 +793,17 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
     <GameFrame
       {...frame}
       className={`scr--sudoku${danger ? " su-danger" : ""}`}
-      menu={menu}
-      endVote={
-        vote
-          ? {
-              agree: connectedIds.filter((id) => vote.votes[id] === true).length,
-              connected: connectedIds.length,
-              needed: Math.floor(connectedIds.length / 2) + 1,
-              voted: !!currentPlayerId && currentPlayerId in vote.votes,
-              onVote: seated ? (agree) => act(SUDOKU_ACTIONS.voteEnd, { agree }) : undefined,
-            }
-          : null
-      }
+      menu={vote.menu}
+      endVote={vote.endVote}
+      // 포기 = the room's 기권 (room:forfeit → this game's give-up): watch the rest
+      forfeit={{
+        available: !!ownBoard && board.status === "playing" && pub.phase === "play",
+        label: t("race.giveUp"),
+        title: t("race.giveUp.title"),
+        body: t("race.giveUp.body"),
+        confirmLabel: t("race.giveUp.confirm"),
+        cancelLabel: t("race.giveUp.cancel"),
+      }}
       subtitle={[t(`sudoku.difficulty.${pub.difficulty}`), pub.finish === "first" ? t("race.chip.first") : null].filter(Boolean).join(" · ")}
       status={status}
       stageBare
@@ -851,18 +825,6 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
       ) : (
         <SudokuBoard pub={pub} board={board} notes={notes} lastResult={lastResult} readOnly={readOnly} />
       )}
-      <ConfirmDialog
-        open={confirmGiveUp && !readOnly}
-        onClose={() => setConfirmGiveUp(false)}
-        onConfirm={() => {
-          setConfirmGiveUp(false);
-          act(SUDOKU_ACTIONS.giveUp);
-        }}
-        title={t("race.giveUp.title")}
-        body={t("race.giveUp.body")}
-        confirmLabel={t("race.giveUp.confirm")}
-        cancelLabel={t("race.giveUp.cancel")}
-      />
     </GameFrame>
   );
 };

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { StopwatchClock, StopwatchMode, StopwatchPlayerPublic, StopwatchPublicState } from "@oneshot/shared";
 import {
   STOPWATCH_ACTIONS,
@@ -15,7 +15,6 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { isActingHost } from "../../room/members";
 import { Button, Chip, Segmented } from "../../ui/kit";
-import { useCountdown } from "../../ui/useCountdown";
 import {
   ActionDock,
   ChoiceCard,
@@ -31,8 +30,8 @@ import {
   useFrame,
   useSetupMemory,
 } from "../frame";
-import type { FrameMenuItem, FrameStatus, ResultRowData } from "../frame";
-import { useLockRelease } from "../frame/useLockRelease";
+import type { FrameStatus, ResultRowData } from "../frame";
+import { useActionLock, useEndVote, useSendGameAction } from "../frame";
 import type { GameScreenProps } from "../registry";
 
 type T = (key: string) => string;
@@ -71,61 +70,93 @@ const ClockText = ({ ms }: { ms: number }) => {
 
 const nowMs = () => performance.now();
 
+/* The moment of a press: the event's own time stamp (same clock as
+   performance.now), not the time the handler got to run — a busy main thread
+   would otherwise add its delay to the run. Falls back to now for a stamp that
+   is not on that clock. */
+const pressedAt = (stamp?: number): number => {
+  const now = nowMs();
+  return stamp !== undefined && stamp > 0 && stamp <= now && now - stamp < 1000 ? stamp : now;
+};
+
+/* My running clock. It changes every frame, so it writes its text straight into
+   the DOM: neither it nor the screen re-renders while it runs. `hideAfter` (ms)
+   swaps it for "?.???" (target mode with a hidden clock); 0 = hidden from the start. */
+const RunningClock = ({ startedAt, hideAfter }: { startedAt: number; hideAfter: number | null }) => {
+  const headRef = useRef<HTMLSpanElement | null>(null);
+  const lastRef = useRef<HTMLElement | null>(null);
+  const [hidden, setHidden] = useState(() => hideAfter !== null && nowMs() - startedAt >= hideAfter);
+  useLayoutEffect(() => {
+    if (hidden) return;
+    let frame = 0;
+    const paint = () => {
+      const ms = Math.max(0, nowMs() - startedAt);
+      if (hideAfter !== null && ms >= hideAfter) {
+        setHidden(true);
+        return;
+      }
+      const text = formatStopwatch(ms);
+      if (headRef.current) headRef.current.textContent = text.slice(0, -1);
+      if (lastRef.current) lastRef.current.textContent = text.slice(-1);
+      frame = requestAnimationFrame(paint);
+    };
+    paint();
+    return () => cancelAnimationFrame(frame);
+  }, [startedAt, hideAfter, hidden]);
+  if (hidden) return <span className="sw-hidden">?.???</span>;
+  // the text nodes belong to the loop above, not to React
+  return (
+    <>
+      <span ref={headRef} />
+      <b ref={lastRef} className="sw-last" />
+    </>
+  );
+};
+
 export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
-  const send = useRoomStore((s) => s.send);
+  const sendGameAction = useSendGameAction();
   const pub = roomState.activeGame?.publicState as StopwatchPublicState | undefined;
   const isHost = isActingHost(roomState, currentPlayerId);
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
-  const errorSeq = useRoomStore((s) => s.errorSeq);
+  // bumps when the server refuses one of my actions (a late or doubled tap)
+  const rejectSeq = useRoomStore((s) => s.rejectSeq);
 
   // setup (host), remembered for [한 판 더]
   const [mode, setMode] = useSetupMemory<StopwatchMode>("stopwatch.mode", defaultStopwatchSettings.mode, isOneOf(STOPWATCH_MODES));
   const [targetS, setTargetS] = useSetupMemory<number>("stopwatch.target", STOPWATCH_TARGET_DEFAULT_S, isOneOf(STOPWATCH_TARGETS_S));
   const [clock, setClock] = useSetupMemory<StopwatchClock>("stopwatch.clock", defaultStopwatchSettings.clock, isOneOf(STOPWATCH_CLOCKS));
-  const [configuring, setConfiguring] = useState(false);
-  useEffect(() => setConfiguring(false), [pub?.phase, errorSeq]);
-  useLockRelease(configuring, () => setConfiguring(false));
+  // [시작] waits for the server's answer (ack / refusal) or its silence
+  const { busy: configuring, run } = useActionLock();
 
   const me = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
 
-  /* my run: measured here (performance.now), shown every frame; the server
-     keeps it if it is close to its own measurement */
+  /* my run: measured here (press time stamps), shown every frame by
+     RunningClock; the server keeps it if it is close to its own measurement */
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [now, setNow] = useState(0);
   const [lastLocal, setLastLocal] = useState<number | null>(null);
   const runsDone = me?.runs.length ?? 0;
   const serverRunning = me?.running ?? false;
   // just stopped: the server has not answered yet, but the run is over here
   const running = startedAt !== null || (serverRunning && lastLocal === null);
-  useEffect(() => {
-    if (startedAt === null) return;
-    let frame = 0;
-    const loop = () => {
-      setNow(nowMs());
-      frame = requestAnimationFrame(loop);
-    };
-    frame = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frame);
-  }, [startedAt]);
   // a start the server refused (a late or doubled tap): forget the local clock
-  const seenError = useRef(errorSeq);
+  const seenReject = useRef(rejectSeq);
   useEffect(() => {
-    if (seenError.current === errorSeq) return;
-    seenError.current = errorSeq;
+    if (seenReject.current === rejectSeq) return;
+    seenReject.current = rejectSeq;
     if (!serverRunning) setStartedAt(null);
-  }, [errorSeq, serverRunning]);
+  }, [rejectSeq, serverRunning]);
   // once the server has my new run, the local copy gives way to it
   useEffect(() => setLastLocal(null), [runsDone]);
 
-  const act = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  // my own clock (start / stop) stands alone: no basedOnSeq, nothing waits on it
+  const act = (type: string, payload?: unknown) => sendGameAction(type, payload, { track: false });
 
   const canPress = !!me && pub?.phase === "play" && !me.done;
-  const press = () => {
+  const press = (stamp?: number) => {
     if (!canPress || !pub) return;
+    const at = pressedAt(stamp);
     if (startedAt !== null) {
-      const elapsed = Math.round(nowMs() - startedAt);
+      const elapsed = Math.max(0, Math.round(at - startedAt));
       setLastLocal(elapsed);
       setStartedAt(null);
       act(STOPWATCH_ACTIONS.stop, { elapsedMs: elapsed });
@@ -133,9 +164,7 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
       // reloaded mid-run: the server's own time stands
       act(STOPWATCH_ACTIONS.stop, {});
     } else {
-      const at = nowMs();
       setStartedAt(at);
-      setNow(at);
       act(STOPWATCH_ACTIONS.start);
     }
   };
@@ -149,11 +178,21 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
       const el = e.target as HTMLElement | null;
       if (el && (el.closest("button, input, textarea, select, [contenteditable]") || el.isContentEditable)) return;
       e.preventDefault();
-      pressRef.current();
+      pressRef.current(e.timeStamp);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const vote = useEndVote({
+    vote: pub?.phase === "play" ? pub.endVote : null,
+    cooldownUntil: pub?.endVoteCooldownUntil ?? null,
+    seated: !!me,
+    open: pub?.phase === "play",
+    proposeType: STOPWATCH_ACTIONS.proposeEnd,
+    voteType: STOPWATCH_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
 
   const frame = { gameId: "stopwatch" as const, roomState, currentPlayerId, className: "scr--stopwatch" };
   if (!pub || !Array.isArray(pub.players)) {
@@ -180,8 +219,7 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
                 className="sw-begin"
                 loading={configuring}
                 onClick={() => {
-                  setConfiguring(true);
-                  act(STOPWATCH_ACTIONS.configure, { mode, targetS, clock });
+                  run(STOPWATCH_ACTIONS.configure, { mode, targetS, clock }, { gated: true });
                 }}
               >
                 {t("frame.setup.start")}
@@ -233,13 +271,9 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
   const left = pub.players.filter((p) => !p.done).length;
   const doneCount = pub.players.length - left;
 
-  // what my clock shows right now
-  const elapsed = startedAt !== null ? now - startedAt : null;
+  // what my clock shows when it is not running
   const shownRun = lastLocal ?? (me && runsDone > 0 ? me.runs[runsDone - 1]! : null);
-  const hidden =
-    target &&
-    elapsed !== null &&
-    (pub.clock === "hidden" || (pub.clock === "hide3" && elapsed >= STOPWATCH_HIDE_AFTER_MS));
+  const hideAfter = !target ? null : pub.clock === "hidden" ? 0 : pub.clock === "hide3" ? STOPWATCH_HIDE_AFTER_MS : null;
 
   let status: FrameStatus;
   if (!me) {
@@ -265,22 +299,6 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
     };
   }
 
-  const vote = pub.phase === "play" ? pub.endVote : null;
-  const connectedIds = pub.players.map((p) => p.playerId).filter((id) => roomState.players[id]?.connectionStatus === "online");
-  const menu: FrameMenuItem[] =
-    me && pub.phase === "play"
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: vote !== null || voteCooldown > 0,
-            sub: vote ? t("error.detail.voteOpen") : voteCooldown > 0 ? fmt(t("frame.vote.cooldown"), { s: voteCooldown }) : undefined,
-            onSelect: () => act(STOPWATCH_ACTIONS.proposeEnd),
-          },
-        ]
-      : [];
-
   const seatCount = (id: string): string => {
     const p = pub.players.find((x) => x.playerId === id);
     if (!p) return "";
@@ -301,11 +319,11 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
           // pointerdown, not click: the moment of the press is the time
           onPointerDown={(e) => {
             if (e.button !== 0) return;
-            press();
+            press(e.timeStamp);
           }}
           onClick={(e) => {
             // keyboard (Enter/Space on the focused button) arrives as a click with detail 0
-            if (e.detail === 0) press();
+            if (e.detail === 0) press(e.timeStamp);
           }}
         >
           {running ? t("stopwatch.stop") : t("stopwatch.start")}
@@ -318,19 +336,10 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
       {...frame}
       subtitle={modeLabel(pub.mode)}
       status={status}
-      menu={menu}
+      menu={vote.menu}
       dock={dock}
-      endVote={
-        vote
-          ? {
-              agree: connectedIds.filter((id) => vote.votes[id] === true).length,
-              connected: connectedIds.length,
-              needed: Math.floor(connectedIds.length / 2) + 1,
-              voted: !!currentPlayerId && currentPlayerId in vote.votes,
-              onVote: me ? (agree) => act(STOPWATCH_ACTIONS.voteEnd, { agree }) : undefined,
-            }
-          : null
-      }
+      endVote={vote.endVote}
+      forfeit={{ available: pub.phase === "play" && !me?.done }}
       players={{
         unordered: true,
         seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({ count: seatCount(p.id) })),
@@ -341,12 +350,8 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
           <div className={`sw-watch${running ? " is-running" : ""}${me.done ? " is-done" : ""}`}>
             {target ? <Chip icon="clock" className="sw-target">{fmt(t("stopwatch.target"), { t: targetText })}</Chip> : null}
             <div className="sw-clock" aria-live={running ? "off" : "polite"}>
-              {elapsed !== null ? (
-                hidden ? (
-                  <span className="sw-hidden">?.???</span>
-                ) : (
-                  <ClockText ms={elapsed} />
-                )
+              {startedAt !== null ? (
+                <RunningClock startedAt={startedAt} hideAfter={hideAfter} />
               ) : lastLocal !== null ? (
                 <ClockText ms={lastLocal} />
               ) : serverRunning ? (

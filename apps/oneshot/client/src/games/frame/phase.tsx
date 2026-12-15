@@ -193,6 +193,9 @@ export type ResultRowData = {
   /** the single bottom rank: warning fill + "꼴찌" */
   last?: boolean;
   offline?: boolean;
+  /** left the game by forfeiting (기권): listed below everyone who stayed,
+   * with "—" in the rank cell instead of a number */
+  forfeited?: boolean;
   /** short tag after the name ("자동") */
   tag?: string | null;
   /** main value at the end of the row ("11", "5+6 = 11") */
@@ -212,10 +215,15 @@ export const ResultRow = ({ row, as: Tag = "li" }: { row: ResultRowData; as?: "l
         row.last && "is-last",
         row.me && "is-me",
         row.offline && "is-off",
+        row.forfeited && "is-forfeit",
       )}
       data-player={row.id}
+      data-forfeit={row.forfeited ? "1" : undefined}
     >
-      <span className="result-row__rank">{row.first ? <Icon name="trophy" /> : (row.rank ?? "")}</span>
+      {/* a forfeiter has no place (they are listed last, "기권"): a dash, not a number */}
+      <span className="result-row__rank">
+        {row.forfeited ? "—" : row.first ? <Icon name="trophy" /> : (row.rank ?? "")}
+      </span>
       <Avatar avatarKey={row.avatarKey} size="sm" />
       <span className="result-row__name">
         {row.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}

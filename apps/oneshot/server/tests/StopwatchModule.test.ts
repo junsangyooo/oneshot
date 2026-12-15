@@ -153,7 +153,7 @@ describe("StopwatchModule", () => {
     const { m, run } = setup(3);
     m.onPlayerLeave("p3");
     run("p1", 1001); run("p1", 1002);
-    expect(m.getCurrentActorId()).toBeNull(); // two left
+    expect(m.getCurrentActorId()).toBe("p3"); // two left: the dropped one is offered first (D5)
     run("p2", 1005); run("p2", 1005);
     expect(m.isOver()).toBeNull(); // p3 is still owed a turn
     expect(m.getCurrentActorId()).toBe("p3");
@@ -162,6 +162,17 @@ describe("StopwatchModule", () => {
     expect(pub(m, "p3")).toMatchObject({ skipped: true, done: true, score: null });
     const result = m.isOver()!;
     expect(result.ranking.map((r) => [r.playerId, r.rank])).toEqual([["p2", 1], ["p1", 2], ["p3", 3]]);
+  });
+
+  it("D5: a dropped player plus an idle one cannot stall — the host skips them one at a time", () => {
+    const { m, run } = setup(3);
+    run("p1", 1001); run("p1", 1002); // p1 is done; p2 idles (connected); p3 drops
+    m.onPlayerLeave("p3");
+    expect(m.getCurrentActorId()).toBe("p3");
+    expect(m.skipActor().ok).toBe(true);
+    expect(m.getCurrentActorId()).toBe("p2"); // the last one left: nudge / skip after the grace
+    expect(m.skipActor().ok).toBe(true);
+    expect(m.isOver()?.ranking.map((r) => r.playerId)).toEqual(["p1", "p2", "p3"]);
   });
 
   it("the end vote stops the game; the unfinished rank last; nobody finished = canceled", () => {

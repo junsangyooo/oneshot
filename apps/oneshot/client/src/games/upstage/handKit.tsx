@@ -8,7 +8,6 @@ import { Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
 import type { FrameStatus } from "../frame";
 import { HandCover as FrameHandCover } from "../frame/cover";
-import { useLockRelease } from "../frame/useLockRelease";
 
 /* Small parts the two hand games (upstage, allout) share: the card back, the
    hand cover, the one-line stage feed and the client-side toast. Styles live
@@ -77,19 +76,6 @@ export const StageFeed = ({ feed, icon }: { feed: { id: number; text: string } |
     through the app's one toast. */
 export const showToast = (message: string): void => {
   useRoomStore.setState({ toast: message });
-};
-
-/** `busy` lock for a sent action: released by any state change the caller
-    names in `signature`, by a server rejection (errorSeq) — AGENTS §7-5 — and,
-    for a message that never got an answer, on reconnect / after a few seconds. */
-export const useBusy = (signature: string): readonly [boolean, () => void] => {
-  const errorSeq = useRoomStore((s) => s.errorSeq);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setBusy(false);
-  }, [signature, errorSeq]);
-  useLockRelease(busy, () => setBusy(false));
-  return [busy, useCallback(() => setBusy(true), [])] as const;
 };
 
 /** Setup row both hand games share: seconds per turn (0 = no limit). */

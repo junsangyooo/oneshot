@@ -40,7 +40,11 @@ export const receiveClientMessage = (input: GateInput): void => {
       input.reply(
         "INVALID_ACTION",
         "",
-        message.type === "game:action" ? message.action.clientActionId : undefined,
+        message.type === "game:action"
+          ? message.action.clientActionId
+          : message.type === "room:forfeit"
+            ? message.clientActionId
+            : undefined,
       );
     }
   } catch (error) {

@@ -10,7 +10,7 @@
 
 // Configured in-game via `dice:configure`, so the game takes no lobby
 // options. Kept as an (empty) object type for the catalog.
-import type { EndVoteTally } from "../schema/domain";
+import type { EndVoteView } from "../schema/domain";
 
 export type DiceOptions = Record<string, never>;
 export const defaultDiceOptions: DiceOptions = {};
@@ -41,10 +41,7 @@ export type DicePlayerPublic = {
   pipTotal: number; // sum of every pip rolled so far — the rank-sum tiebreaker (higher wins)
 };
 
-export type DiceEndVote = {
-  proposedBy: string;
-  votes: Record<string, boolean>; // playerId -> agree
-} & EndVoteTally;
+export type DiceEndVote = EndVoteView;
 
 export type DicePublicState = {
   phase: DicePhase;

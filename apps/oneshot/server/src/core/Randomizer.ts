@@ -1,19 +1,61 @@
+import { createCipheriv, createHash, randomUUID, type Cipher } from "node:crypto";
+
+// Deterministic CSPRNG: the AES-256-CTR keystream under key = SHA-256(seed).
+// Same seed → same sequence (tests and replays stay reproducible), but the
+// outputs reveal nothing about the key: watching round-1 dice no longer lets
+// anyone recover the state and predict round 2 (the old 32-bit mulberry32
+// could be brute-forced in seconds).
+
+const CHUNK_BYTES = 4096;
+const ZEROS = Buffer.alloc(CHUNK_BYTES);
+const UINT32 = 0x1_0000_0000;
+
 export class Randomizer {
-  private state: number;
+  private readonly cipher: Cipher;
+  private buffer: Buffer = Buffer.alloc(0);
+  private offset = 0;
 
   constructor(seed: string) {
-    this.state = this.hashSeed(seed);
+    const key = createHash("sha256").update(seed, "utf8").digest();
+    // A fixed IV is fine: every seed is its own key.
+    this.cipher = createCipheriv("aes-256-ctr", key, Buffer.alloc(16));
   }
 
+  /** A uniform 32-bit unsigned integer. */
+  uint32(): number {
+    if (this.offset + 4 > this.buffer.length) {
+      this.buffer = this.cipher.update(ZEROS);
+      this.offset = 0;
+    }
+    const value = this.buffer.readUInt32LE(this.offset);
+    this.offset += 4;
+    return value;
+  }
+
+  /** A float in [0, 1) (32 bits of resolution). */
   next(): number {
-    let value = (this.state += 0x6d2b79f5);
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    return this.uint32() / UINT32;
   }
 
+  /** Uniform integer in [minInclusive, maxInclusive], without modulo bias. */
   integer(minInclusive: number, maxInclusive: number): number {
-    return Math.floor(this.next() * (maxInclusive - minInclusive + 1)) + minInclusive;
+    const range = Math.floor(maxInclusive) - Math.floor(minInclusive) + 1;
+    if (!Number.isFinite(range) || range <= 0) {
+      throw new Error("Randomizer.integer: empty range");
+    }
+    if (range === 1) {
+      return Math.floor(minInclusive);
+    }
+    if (range > UINT32) {
+      throw new Error("Randomizer.integer: range too large");
+    }
+    // Reject the top sliver that would make some values more likely.
+    const limit = UINT32 - (UINT32 % range);
+    let value = this.uint32();
+    while (value >= limit) {
+      value = this.uint32();
+    }
+    return Math.floor(minInclusive) + (value % range);
   }
 
   shuffle<T>(items: readonly T[]): T[] {
@@ -40,16 +82,7 @@ export class Randomizer {
     }
     return picked;
   }
-
-  private hashSeed(seed: string): number {
-    let hash = 1779033703 ^ seed.length;
-    for (let index = 0; index < seed.length; index += 1) {
-      hash = Math.imul(hash ^ seed.charCodeAt(index), 3432918353);
-      hash = (hash << 13) | (hash >>> 19);
-    }
-    return hash >>> 0;
-  }
 }
 
-export const createRandomSeed = (): string =>
-  `${Date.now().toString(36)}-${crypto.randomUUID()}`;
+/** 122 random bits from the OS (plus the time, for readable logs). */
+export const createRandomSeed = (): string => `${Date.now().toString(36)}-${randomUUID()}`;

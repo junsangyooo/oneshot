@@ -85,6 +85,28 @@ describe("loop generator", () => {
     }
   });
 
+  // Properties over many seeds (the CSPRNG Randomizer makes any single seed an
+  // arbitrary draw): unique solution, clues match it, normal never needs a
+  // guess and hard always does.
+  it("holds its guarantees across seeds", () => {
+    const seedsFor = (n: number, difficulty: "normal" | "hard"): number => (n === 10 && difficulty === "hard" ? 4 : 20);
+    for (const n of LOOP_SIZES) {
+      for (const difficulty of ["normal", "hard"] as const) {
+        for (let i = 0; i < seedsFor(n, difficulty); i += 1) {
+          const g = generateLoop(`prop-${i}`, n, difficulty);
+          expect(countLoopSolutions(n, g.clues, 2, undefined, 5_000_000), `${n}/${difficulty}/${i}`).toBe(1);
+          const marks = Array<number>(loopEdgeCount(n)).fill(0);
+          for (const e of g.solution) marks[e] = LOOP_LINE;
+          const counts = loopCellCounts(n, marks);
+          g.clues.forEach((clue, cell) => {
+            if (clue >= 0) expect(counts[cell]).toBe(clue);
+          });
+          expect(solvesByLogic(n, g.clues), `${n}/${difficulty}/${i}`).toBe(difficulty === "normal");
+        }
+      }
+    }
+  }, 60_000);
+
   it("differs by seed", () => {
     expect(generateLoop("a", 7, "normal").clues).not.toEqual(generateLoop("b", 7, "normal").clues);
   });
@@ -238,6 +260,29 @@ describe("loop module", () => {
     expect(result?.ranking.map((r) => r.playerId)).toEqual(["p1", "p3", "p2"]); // p3 drew more right lines
     expect(m.getWatchers()).toEqual([]);
     expect(m.getSpectatorState()).toBeUndefined();
+  });
+
+  it("F7 nobody finished: a give-up never wins (solo give-up, a leader who gave up)", () => {
+    const solo = setup(1);
+    solo.draw("p1", solo.puzzle.solution.slice(0, 4));
+    act(solo.m, "p1", LOOP_ACTIONS.giveUp);
+    expect(solo.m.isOver()?.winnerPlayerIds).toEqual([]);
+
+    const { m, draw, puzzle } = setup(3);
+    draw("p1", puzzle.solution.slice(0, 6));
+    act(m, "p1", LOOP_ACTIONS.giveUp);
+    draw("p2", puzzle.solution.slice(0, 2));
+    act(m, "p2", LOOP_ACTIONS.proposeEnd);
+    act(m, "p3", LOOP_ACTIONS.voteEnd, { agree: true });
+    expect(m.isOver()?.ranking[0]).toMatchObject({ playerId: "p1", rank: 1 });
+    expect(m.isOver()?.winnerPlayerIds).toEqual([]);
+
+    // the single leader still solving when the vote stops it wins
+    const live = setup(3);
+    live.draw("p2", live.puzzle.solution.slice(0, 3));
+    act(live.m, "p1", LOOP_ACTIONS.proposeEnd);
+    act(live.m, "p3", LOOP_ACTIONS.voteEnd, { agree: true });
+    expect(live.m.isOver()?.winnerPlayerIds).toEqual(["p2"]);
   });
 
   it("finish first: the first finish ends the game; the rest rank by right lines", () => {

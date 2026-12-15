@@ -50,6 +50,14 @@ export class RummikubModule
     }
   }
 
+  isInSetup(): boolean {
+    return this.core.isInSetup();
+  }
+
+  finishEarly(): void {
+    this.core.finishEarly();
+  }
+
   getPublicState(): RummikubPublicState {
     return this.core.getPublicState();
   }

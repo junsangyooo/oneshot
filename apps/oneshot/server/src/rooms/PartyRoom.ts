@@ -2,14 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "@colyseus/core";
 import { Room, ServerError } from "@colyseus/core";
 import type { ErrorCode, ErrorDetail, JoinResult, PartyRoomState, ServerEvent } from "@oneshot/shared";
-import {
-  CLOSE_CODES,
-  ERROR_MESSAGES,
-  gameCatalog,
-  MESSAGE_CHANNEL,
-  RETRYABLE_ERRORS,
-  ROOM_PROTOCOL_VERSION,
-} from "@oneshot/shared";
+import { CLOSE_CODES, ERROR_MESSAGES, MESSAGE_CHANNEL, RETRYABLE_ERRORS, ROOM_PROTOCOL_VERSION } from "@oneshot/shared";
 import { getServerConfig } from "../config/env";
 import { buildErrorEvent, receiveClientMessage } from "./clientMessageGate";
 import { HELLO_BURST, HELLO_RATE_PER_SECOND, MessageRateLimiter } from "./MessageRateLimiter";
@@ -48,8 +41,16 @@ type PartyRoomJoinOptions = {
   reconnectToken?: string;
   /** Take over the disconnected seat that has `nickname` (JOIN.resume). */
   resume?: boolean;
+  /** With reconnectToken: take back a seat this token was resumed away from. */
+  reclaim?: boolean;
   /** ROOM_PROTOCOL_VERSION the client speaks (absent = 1). */
   protocol?: unknown;
+};
+
+/** The client speaks the current protocol (older ones must reload first). */
+const speaksCurrentProtocol = (options: unknown): boolean => {
+  const protocol = (options as { protocol?: unknown } | null | undefined)?.protocol;
+  return typeof protocol === "number" && protocol >= ROOM_PROTOCOL_VERSION;
 };
 
 export const reserveAvailableRoomCode = (): string => roomRegistry().reserveCode();
@@ -72,9 +73,6 @@ export class PartyRoom extends Room {
   private readonly pendingJoinBySessionId = new Map<string, JoinResult>();
   private readonly rateBySessionId = new Map<string, MessageRateLimiter>();
   private readonly helloRateBySessionId = new Map<string, MessageRateLimiter>();
-  // Sessions whose client bundles the game catalog (protocol >= 2): their
-  // room:state goes out without it.
-  private readonly leanSessionIds = new Set<string>();
   private emptyRoomTimer: NodeJS.Timeout | null = null;
   private gameTickTimer: NodeJS.Timeout | null = null;
   private closing = false;
@@ -84,11 +82,16 @@ export class PartyRoom extends Room {
     this.hardenMessageDispatch();
   }
 
-  /** No room code → the matchmaker would seat the caller in ANY room. */
+  /** No room code → the matchmaker would seat the caller in ANY room.
+   * An older client protocol is refused before a seat is even reserved:
+   * client.join rejects with code CLOSE_CODES.outdated ("CLIENT_OUTDATED"). */
   static override onAuth(_token: string, options: unknown): Promise<boolean> {
     const roomCode = (options as { roomCode?: unknown } | null | undefined)?.roomCode;
     if (typeof roomCode !== "string" || roomCode.trim().length === 0) {
       return Promise.reject(new ServerError(ROOM_CODE_REQUIRED, "room code required"));
+    }
+    if (!speaksCurrentProtocol(options)) {
+      return Promise.reject(new ServerError(CLOSE_CODES.outdated, "CLIENT_OUTDATED"));
     }
     return Promise.resolve(true);
   }
@@ -142,6 +145,13 @@ export class PartyRoom extends Room {
       },
       broadcastNotice: (notice) => {
         this.broadcast(MESSAGE_CHANNEL.event, { type: "room:notice", notice } satisfies ServerEvent);
+      },
+      sendAck: (playerId, clientActionId, actionSeq) => {
+        this.clientForPlayer(playerId)?.send(MESSAGE_CHANNEL.event, {
+          type: "game:ack",
+          clientActionId,
+          actionSeq,
+        } satisfies ServerEvent);
       },
       sendNudge: (playerId, fromPlayerId) => {
         this.clientForPlayer(playerId)?.send(MESSAGE_CHANNEL.event, {
@@ -250,16 +260,18 @@ export class PartyRoom extends Room {
     // skips the filter): whoever is here must have named THIS room.
     if (text(options.roomCode)?.toUpperCase() !== this.roomCode) {
       this.sendErrorToClient(client, "ROOM_NOT_FOUND", "방 코드 불일치");
-      void client.leave(CLOSE_CODES.joinRejected);
+      void client.leave(CLOSE_CODES.joinRejected, "ROOM_NOT_FOUND");
       return;
     }
-    this.cancelEmptyRoomTimer();
-    if (typeof options.protocol === "number" && options.protocol >= ROOM_PROTOCOL_VERSION) {
-      this.leanSessionIds.add(client.sessionId);
+    // (onAuth already refused it; a direct joinById must not slip past)
+    if (!speaksCurrentProtocol(options)) {
+      this.sendErrorToClient(client, "CLIENT_OUTDATED", ERROR_MESSAGES.CLIENT_OUTDATED);
+      void client.leave(CLOSE_CODES.outdated);
+      return;
     }
     const reconnectToken = text(options.reconnectToken);
     const outcome = reconnectToken
-      ? this.core.reconnect({ reconnectToken })
+      ? this.core.reconnect({ reconnectToken, reclaim: options.reclaim === true })
       : this.core.join({
           nickname: text(options.nickname),
           avatarKey: text(options.avatarKey),
@@ -268,17 +280,24 @@ export class PartyRoom extends Room {
         });
 
     if (!outcome.ok) {
-      this.leanSessionIds.delete(client.sessionId);
       this.sendErrorToClient(client, outcome.code, outcome.message);
       // A device whose seat was resumed elsewhere must be able to tell that
       // apart from an ordinary failed reconnect, even though the join itself
       // is refused: it gets its own close code.
+      // The error event above never reaches a client whose handshake is
+      // still open, so the close reason names the refusal too (ROOM_FULL vs
+      // a bad nickname both close with joinRejected).
       void client.leave(
         outcome.code === "SEAT_TAKEN_OVER" ? CLOSE_CODES.takenOver : CLOSE_CODES.joinRejected,
+        outcome.code,
       );
       return;
     }
 
+    // Only a join that got in keeps the room alive: a refused one must leave
+    // the empty-room timer running, or the room (and its 250 ms tick) would
+    // outlive everyone forever (B1).
+    this.cancelEmptyRoomTimer();
     this.bindPlayer(client.sessionId, outcome.result.playerId);
     this.pendingJoinBySessionId.set(client.sessionId, outcome.result);
   }
@@ -289,8 +308,11 @@ export class PartyRoom extends Room {
     this.pendingJoinBySessionId.delete(client.sessionId);
     this.rateBySessionId.delete(client.sessionId);
     this.helloRateBySessionId.delete(client.sessionId);
-    this.leanSessionIds.delete(client.sessionId);
     if (!playerId) {
+      // a refused join leaving: nobody may be left at all
+      if (!this.closing && !this.core.hasOnlinePlayers() && !this.emptyRoomTimer) {
+        this.scheduleEmptyRoomCleanup();
+      }
       return;
     }
 
@@ -354,7 +376,7 @@ export class PartyRoom extends Room {
 
     client.send(MESSAGE_CHANNEL.event, {
       type: "room:state",
-      state: this.stateFor(client, this.core.toState()),
+      state: this.core.toState(),
     } satisfies ServerEvent);
 
     const playerId = this.playerIdBySessionId.get(client.sessionId);
@@ -367,25 +389,9 @@ export class PartyRoom extends Room {
     }
   }
 
-  /** Legacy clients (no `protocol` in their join options) still read the game
-   * catalog off every room:state; everyone else has it in their bundle. */
-  private stateFor(client: Client, state: PartyRoomState): PartyRoomState {
-    return this.leanSessionIds.has(client.sessionId) ? state : { ...state, catalog: gameCatalog };
-  }
-
   private broadcastState(state: PartyRoomState): void {
-    const legacy = this.clients.filter((client) => !this.leanSessionIds.has(client.sessionId));
-    // One encode for everyone on the current protocol…
-    this.broadcast(MESSAGE_CHANNEL.event, { type: "room:state", state } satisfies ServerEvent, {
-      except: legacy,
-    });
-    // …and the catalog only for clients that predate it.
-    for (const client of legacy) {
-      client.send(MESSAGE_CHANNEL.event, {
-        type: "room:state",
-        state: this.stateFor(client, state),
-      } satisfies ServerEvent);
-    }
+    // One encode for everyone (every client bundles the catalog since protocol 2).
+    this.broadcast(MESSAGE_CHANNEL.event, { type: "room:state", state } satisfies ServerEvent);
   }
 
   private sendErrorToClient(

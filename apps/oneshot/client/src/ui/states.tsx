@@ -24,6 +24,8 @@ export type StateKind =
   | "serverError"
   | "kicked"
   | "takenOver"
+  | "outdated"
+  | "outdatedNew"
   | "generic";
 
 type ActSpec = { labelKey: string; primary?: boolean; act: "home" | "retry" };
@@ -59,6 +61,10 @@ const PRESETS: Record<StateKind, Preset> = {
   serverError: { code: "SERVER_ERROR", tone: "error", icon: "warning", titleKey: "state.serverError.title", msgKey: "state.serverError.msg", actions: [RETRY, HOME_SECONDARY] },
   kicked: { code: "KICKED", tone: "error", icon: "leave", titleKey: "state.kicked.title", msgKey: "state.kicked.msg", actions: [HOME] },
   takenOver: { code: "SEAT_TAKEN_OVER", tone: "info", icon: "offline", titleKey: "state.takenOver.title", msgKey: "state.takenOver.msg", actions: [HOME, { labelKey: "state.takenOver.retry", act: "retry" }] },
+  // the server speaks a newer room protocol than this bundle: reload into the new build
+  outdated: { code: "CLIENT_OUTDATED", tone: "info", icon: "replay", titleKey: "state.outdated.title", msgKey: "state.outdated.msg", actions: [{ labelKey: "state.outdated.reload", primary: true, act: "retry" }] },
+  // the same, refused at a fresh create / join: there is no seat to come back to
+  outdatedNew: { code: "CLIENT_OUTDATED", tone: "info", icon: "replay", titleKey: "state.outdated.title", msgKey: "state.outdated.msgNew", actions: [{ labelKey: "state.outdated.reload", primary: true, act: "retry" }] },
   generic: { tone: "error", icon: "warning", titleKey: "state.generic.title", msgKey: "state.generic.msg", actions: [RETRY, HOME_SECONDARY] },
 };
 
@@ -76,6 +82,9 @@ export const kindForCode = (code: string | undefined): StateKind => {
     case "SERVER_ERROR": return "serverError";
     case "KICKED": return "kicked";
     case "SEAT_TAKEN_OVER": return "takenOver";
+    case "CLIENT_OUTDATED": return "outdated";
+    // synthetic: CLIENT_OUTDATED on a create / join (no seat yet)
+    case "CLIENT_OUTDATED_NEW": return "outdatedNew";
     default: return "generic";
   }
 };

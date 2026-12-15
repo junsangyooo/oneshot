@@ -17,6 +17,8 @@ import { buildErrorEvent, receiveClientMessage } from "../src/rooms/clientMessag
 import { parseClientMessage } from "../src/rooms/clientMessageSchema";
 import { MESSAGE_BURST, MESSAGE_RATE_PER_SECOND, MessageRateLimiter } from "../src/rooms/MessageRateLimiter";
 import { PartyRoomCore } from "../src/rooms/PartyRoomCore";
+import { RummikubModule } from "../src/games/rummikub/RummikubModule";
+import { makePlayers } from "./helpers/players";
 
 // Hardening regressions: the WebSocket boundary (malformed messages, rate
 // limit, process guards), prototype-pollution-safe id lookups, game-specific
@@ -469,48 +471,50 @@ describe("game-specific error messages reach the client", () => {
     });
   });
 
+  // Tile is hidden (coming_soon), so a room cannot start it any more: the
+  // module answers directly (the room passes code + detail through as-is —
+  // see the dice cooldown below).
   it("rummikub: a first meld under 30 says so, with the totals as params", () => {
-    const h = createHarness();
-    const ids = startGame(h, "rummikub", 2);
-    action(h, ids[0]!, RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 });
-    const pub = () => h.core.toState().activeGame!.publicState as shared.RummikubPublicState;
+    const module = new RummikubModule();
+    const ids = makePlayers(2).map((p) => p.id);
+    module.start({ players: makePlayers(2), options: {}, randomSeed: "first-meld" });
+    let n = 0;
+    const send = (playerId: string, type: string, payload?: unknown) =>
+      module.handleAction({ playerId, action: { type, payload, clientActionId: `m${(n += 1)}` }, isHost: playerId === ids[0] });
+    send(ids[0]!, RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 });
+    const pub = () => module.getPublicState();
     expect(pub().phase).toBe("play");
-    // Reach into the engine for a hand: find any low-value valid meld the
-    // current player holds (three consecutive low tiles of one colour, or a group).
     type Tile = shared.Tile;
     let found: { playerId: string; meld: Tile[]; total: number } | null = null;
     for (let turn = 0; turn < 60 && !found; turn += 1) {
       const current = pub().currentTurnPlayerId!;
-      const hand = (h.core.getPrivateStateFor(current) as shared.RummikubPrivateState).hand;
+      const hand = module.getStateFor(current).hand;
       for (let i = 0; i < hand.length && !found; i += 1) {
         for (let j = 0; j < hand.length && !found; j += 1) {
           for (let k = 0; k < hand.length && !found; k += 1) {
             if (i === j || j === k || i === k) continue;
             const meld = [hand[i]!, hand[j]!, hand[k]!];
-            const cls = shared.classifyMeld(meld);
-            if (!cls.valid) continue;
+            if (!shared.classifyMeld(meld).valid) continue;
             const total = shared.meldValue(meld);
             if (total < shared.RUMMIKUB_INITIAL_MELD_MIN) found = { playerId: current, meld, total };
           }
         }
       }
-      if (!found) action(h, current, RUMMIKUB_ACTIONS.draw);
+      if (!found) send(current, RUMMIKUB_ACTIONS.draw);
     }
     expect(found).not.toBeNull();
-    h.errors.length = 0;
-
-    action(h, found!.playerId, RUMMIKUB_ACTIONS.commit, {
+    const answer = send(found!.playerId, RUMMIKUB_ACTIONS.commit, {
       board: [
         ...pub().board.map((meld) => ({ tiles: meld.tiles.map((tile) => tile.id) })),
         { tiles: found!.meld.map((tile) => tile.id) },
       ],
     });
-
-    expect(lastError(h)).toMatchObject({
+    expect(answer).toMatchObject({
+      ok: false,
       code: "INVALID_ACTION",
       detail: { key: "rummikub.firstMeld", params: { need: 30, total: found!.total } },
     });
-    expect(lastError(h)!.message).toContain("30점");
+    expect(answer.ok ? "" : answer.message).toContain("30점");
   });
 
   it("dice: the end-vote cooldown carries the seconds left", () => {

@@ -26,7 +26,10 @@ export type ErrorCode =
   | "RESUME_UNAVAILABLE"
   // This connection sent messages faster than the per-connection budget; the
   // excess was dropped. Sent at most once a second.
-  | "RATE_LIMITED";
+  | "RATE_LIMITED"
+  // The client speaks an older ROOM_PROTOCOL_VERSION than the server accepts:
+  // it must reload to the new version (join refused with CLOSE_CODES.outdated).
+  | "CLIENT_OUTDATED";
 
 /** A stable, language-neutral reason riding along with a game error so each
  * client can say it in its own language (`error.detail.<key>` in the client
@@ -63,6 +66,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   SEAT_TAKEN_OVER: "다른 기기에서 이어하고 있어요.",
   RESUME_UNAVAILABLE: "이어받을 수 있는 자리가 없어요.",
   RATE_LIMITED: "너무 빨라요. 잠시 후 다시 시도해주세요.",
+  CLIENT_OUTDATED: "새 버전이 나왔어요. 새로고침해주세요.",
 };
 
 export const RETRYABLE_ERRORS: ReadonlySet<ErrorCode> = new Set<ErrorCode>([

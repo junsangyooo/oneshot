@@ -497,13 +497,13 @@ describe("Rummikub — kick / disconnect robustness", () => {
 
   // Kicking the proposer drops their own YES, so the vote must keep running on
   // the survivors instead of stalling with a ghost ballot nobody can clear.
-  it("keeps a vote resolvable after the proposer is kicked", () => {
+  it("a kicked proposer closes the vote (no ghost proposer); a new vote can pass", () => {
     const { module } = start(4);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
     act(module, "player-1", RUMMIKUB_ACTIONS.proposeEnd);
     module.onPlayerRemoved("player-1"); // proposer leaves for good
-    expect(pubOf(module).endVote?.votes["player-1"]).toBeUndefined();
-    act(module, "player-2", RUMMIKUB_ACTIONS.voteEnd, { agree: true });
+    expect(pubOf(module).endVote).toBeNull();
+    expect(act(module, "player-2", RUMMIKUB_ACTIONS.proposeEnd)).toMatchObject({ ok: true });
     expect(module.isOver()).toBeNull(); // 1 of 3 is not a majority yet
     act(module, "player-3", RUMMIKUB_ACTIONS.voteEnd, { agree: true });
     const over = module.isOver();

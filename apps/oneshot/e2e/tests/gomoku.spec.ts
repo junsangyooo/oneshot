@@ -110,7 +110,9 @@ const play = async (sides: Sides, points: Array<[number, number]>, first = 0): P
   }
 };
 
-const request = async (page: Page, id: "takeback" | "draw" | "resign"): Promise<void> => {
+/* 기권 is the frame's forfeit item (room:forfeit), in the ⋯ menu or the wide panel */
+const request = async (page: Page, kind: "takeback" | "draw" | "resign"): Promise<void> => {
+  const id = kind === "resign" ? "forfeit" : kind;
   const panel = page.locator(`.du-actions [data-item="${id}"]`);
   if ((await panel.count()) > 0) {
     await panel.click();

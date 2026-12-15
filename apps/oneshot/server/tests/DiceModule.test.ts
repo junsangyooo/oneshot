@@ -411,16 +411,17 @@ describe("DiceModule", () => {
     expect(module.isOver()!.canceled).toBe(false);
   });
 
-  it("keeps the vote resolvable when the proposer is removed", () => {
+  it("a removed proposer closes the vote (no ghost proposer); a new one can open at once", () => {
     const { module, players, host } = startGame(3);
     configure(module, host, 2);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
     act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true);
     module.onPlayerRemoved(host.id);
-    // 2 players remain; the host's yes vote is gone with them
+    expect(module.getPublicState().endVote).toBeNull();
     expect(module.isOver()).toBeNull();
-    act(module, players[1]!.id, DICE_ACTIONS.voteEnd, { agree: true });
+    // closed, not rejected: no cooldown
+    expect(act(module, players[1]!.id, DICE_ACTIONS.proposeEnd)).toMatchObject({ ok: true });
     act(module, players[2]!.id, DICE_ACTIONS.voteEnd, { agree: true });
     expect(module.isOver()).not.toBeNull();
   });

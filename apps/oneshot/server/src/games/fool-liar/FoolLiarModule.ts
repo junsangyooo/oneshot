@@ -55,6 +55,10 @@ export class FoolLiarModule
     this.core.onPlayerRemoved(playerId);
   }
 
+  isInSetup(): boolean {
+    return this.core.isInSetup();
+  }
+
   isOver(): GameResult | null {
     return this.core.isOver();
   }

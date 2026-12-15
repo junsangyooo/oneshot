@@ -60,7 +60,8 @@ export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) =
 | `loading` | 게임 상태 도착 전: 무대 자리 표시 + 상태 줄 "불러오는 중" |
 | `privateZone` | 손패·비밀 카드. 없으면 생략 |
 | `dock` | `<ActionDock>` 안에 버튼. **내 행동이 없으면 `null`**(도크가 접히고 이유는 `status`가 말한다). 1차 버튼은 `kind="primary"`로 마지막에 |
-| `endVote` | `{ agree, connected, needed, voted, onVote }` → 상단바 밴드 칩 "끝낼까요? 찬성 n / 접속 N · 과반 m". 분모는 **접속 인원**. 모달이 아니라 보드가 계속 눌린다 |
+| `endVote` | `{ agree, connected, needed, voted, onVote }` → 상단바 밴드 칩 "끝낼까요? 찬성 n / 접속 N · 과반 m". 분모는 **접속 인원**. 모달이 아니라 보드가 계속 눌린다. 직접 만들지 말고 `useEndVote({ vote, cooldownUntil, seated, open, lockedReason, proposeType, voteType, currentPlayerId })`가 돌려주는 `{ menu, endVote }`를 넘긴다(수는 서버의 `agreeCount/connectedCount/needed`) |
+| `forfeit` | 기권 설정 `{ available, inMenu?, label?, title?, body?, confirmLabel?, cancelLabel? }`. 카탈로그 `forfeit`이 `"none"`이 아니고 내가 좌석이면 틀이 ⋯ 항목 `data-item="forfeit"` + 확인 창 → `room:forfeit`을 단다. `available`은 지금 기권이 되는지, `inMenu: false`면 메뉴 대신 게임이 `useFrame().openForfeit`로 연다(넓은 화면 대국 패널). 연결이 끊기면 확인 창은 저절로 닫힌다. 결과의 기권 줄(`ResultRow`의 `forfeited`)은 순위 칸이 "—"다 |
 | `menu` | ⋯ 메뉴에 넣을 게임 항목 `{ id, label, sub?, icon?, disabled?, onSelect }`. 잠긴 항목은 `disabled` + `sub`에 이유("2라운드부터") |
 | `rules` | 룰 시트 내용을 덮어쓸 때만. 기본은 i18n `howto.<id>.1~3` + `gamehint.<id>` + `<id>.rules.pN` |
 | `adult` | 19+ 칩 강제 |
@@ -85,7 +86,7 @@ export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) =
 | **재촉·건너뛰기** | `roomState.turnWait`(차례 시간이 없는 대기)를 읽어 방장에게만: 상태 줄에 "○○ 끊김" + `끊김 0:07` → [건너뛰기] / [재촉하기]. 좌석 메뉴에는 잠긴 버튼 + 남은 시간 |
 | **임시 방장** | 깃발 + 아바타 위 '임시'. 좁은 좌석에서도 손패 수를 밀어내지 않는다 |
 
-무대 안에서 틀 정보를 쓰려면 `useFrame()` → `{ band, openRules, openPlayers, locked, openSeatMenu }`.
+무대 안에서 틀 정보를 쓰려면 `useFrame()` → `{ band, openRules, openPlayers, locked, openSeatMenu, openForfeit }`. 게임 액션은 `useSendGameAction()` · 버튼 잠금은 `useActionLock()` · 낙관적 표시는 `useActionPending(id)`(AGENTS.md §9-8b).
 `openSeatMenu`는 방장에게만 있다. **무대에 좌석을 직접 그리면 `Seat` 대신 `StageSeat`를 써서** 좌석 메뉴가 사라지지 않게 한다.
 
 ## 3. 플레이어 표시 (`players`)
@@ -150,7 +151,7 @@ players={{
 
 `.gf`(루트, `data-band` `data-players` `data-count` `data-watching`) · `.gf-spectating` · `.gf-status__title` · `.gf-progress` · `.gf-dock` · `.gf-stage` ·
 `.gf-players .gf-seat`(`is-turn` `is-me` `is-must` `is-off`, `data-seat`) · `.gf-more` · `.gf-vote`(`__tally` `__yes` `__no` `__voted`) ·
-⋯ 메뉴 `role="menu"` / `role="menuitem"`(`data-item`) · `.gf-reconnect` · `.gf-result .result-row`(`is-first` `is-last` `is-me`). · `.gf-wait`(끊김 시계) `.gf-nudge` `.gf-skip`(상태 줄) ·
+⋯ 메뉴 `role="menu"` / `role="menuitem"`(`data-item`, 기권은 `forfeit`, 투표는 `endVote`) · `.gf-reconnect` · `.gf-result .result-row`(`is-first` `is-last` `is-me`). · `.gf-wait`(끊김 시계) `.gf-nudge` `.gf-skip`(상태 줄) ·
 `.gf-seatmenu__nudge` `.gf-seatmenu__skip` `.gf-seatmenu__kick` · `.gf-leave__go` `.gf-leave__stay` · `.gf-setup__other` · `.gf-private__cover`.
 
 ## 7. 아직 틀 밖에 있는 것

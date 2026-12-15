@@ -9,14 +9,14 @@ import {
   UPSTAGE_HANDS_MAX,
   UPSTAGE_HANDS_MIN,
 } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, lookup, useLangStore, useT } from "../../i18n";
 import type { Lang } from "../../i18n";
 import { Button, Chip, Icon, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
 import { useLatest } from "../../ui/useLatest";
 import { ActionDock, FitBox, GameFrame, RoundResult, SetupRow, SetupStage, seatsFromRoom, useSizeBand } from "../frame";
-import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData } from "../frame";
+import { useActionLock, useEndVote, useSendGameAction } from "../frame";
+import type { FrameSeat, FrameStatus, ResultRowData } from "../frame";
 import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
 import type { GameScreenProps } from "../registry";
 import {
@@ -27,7 +27,6 @@ import {
   TurnSecondsRow,
   showToast,
   useAutoNotice,
-  useBusy,
   useFeed,
   useHandCover,
   useTurnWait,
@@ -67,7 +66,6 @@ const taxPairsOf = (order: string[]): Array<{ giver: string; receiver: string; c
 export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
-  const send = useRoomStore((s) => s.send);
   const band = useSizeBand();
 
   // setup controls (host)
@@ -80,7 +78,15 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const isHost = isActingHost(roomState, currentPlayerId);
   const myPub = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
   const seated = myPub != null;
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
+  const vote = useEndVote({
+    vote: pub?.endVote,
+    cooldownUntil: pub?.endVoteCooldownUntil,
+    seated,
+    open: !!pub && pub.phase !== "ended" && pub.phase !== "setup",
+    proposeType: UPSTAGE_ACTIONS.proposeEnd,
+    voteType: UPSTAGE_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
 
   const hand = handOf(mine);
   const stacks = useMemo(() => buildStacks(hand), [hand]);
@@ -90,13 +96,16 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const [covered, uncover] = useHandCover();
   const [feed, pushFeed] = useFeed();
 
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const sendGameAction = useSendGameAction();
+  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const follow = pub?.currentPlay ?? null;
   const followSig = follow ? `${follow.playerId}:${follow.value}x${follow.count}` : "-";
   const turnSig = `${pub?.phase}|${pub?.handNumber}|${pub?.currentTurnPlayerId}|${followSig}|${pub?.pendingTaxReceivers.join(",")}`;
-  const [busy, lock] = useBusy(`${turnSig}|${hand.length}`);
+  // in-flight lock for my last action: released when the server answers it
+  // (ack after the new state, a refusal, STALE) or goes quiet — AGENTS §7-5
+  const { busy, run } = useActionLock();
+  const act = (type: string, payload?: unknown) => run(type, payload, { gated: true });
 
   // a new turn / trick / phase starts with nothing picked
   useEffect(() => {
@@ -340,7 +349,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   else if (phase === "draw") {
     dock = (
       <ActionDock>
-        <Button kind="primary" size="lg" className="up-go" loading={busy} onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.startHand))}>
+        <Button kind="primary" size="lg" className="up-go" loading={busy} onClick={() => act(UPSTAGE_ACTIONS.startHand)}>
           {t("upstage.draw.start")}
         </Button>
       </ActionDock>
@@ -354,7 +363,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
           className="up-return"
           disabled={picked !== owed}
           loading={busy}
-          onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.taxReturn, { cards: selectionCardIds(selection, stacks) }))}
+          onClick={() => act(UPSTAGE_ACTIONS.taxReturn, { cards: selectionCardIds(selection, stacks) })}
         >
           {t("upstage.tax.return")}
         </Button>
@@ -363,7 +372,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   } else if (phase === "play" && myTurn && !autoPassing && !covered) {
     dock = (
       <ActionDock>
-        <Button size="lg" className="up-pass" disabled={!follow || busy} onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.pass))}>
+        <Button size="lg" className="up-pass" disabled={!follow || busy} onClick={() => act(UPSTAGE_ACTIONS.pass)}>
           {t("upstage.play.pass")}
         </Button>
         <Button
@@ -372,7 +381,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
           className="up-play"
           disabled={lockReason !== null}
           loading={busy}
-          onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.play, { cards: selectionCardIds(selection, stacks) }))}
+          onClick={() => act(UPSTAGE_ACTIONS.play, { cards: selectionCardIds(selection, stacks) })}
         >
           {picked > 0 ? fmt(t("upstage.play.playN"), { n: picked }) : t("upstage.play.play")}
         </Button>
@@ -381,7 +390,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   } else if (phase === "handEnd") {
     dock = (
       <ActionDock>
-        <Button kind="primary" size="lg" className="up-next" loading={busy} onClick={() => (lock(), sendAction(UPSTAGE_ACTIONS.nextHand))}>
+        <Button kind="primary" size="lg" className="up-next" loading={busy} onClick={() => act(UPSTAGE_ACTIONS.nextHand)}>
           {isFinal ? t("upstage.result.finish") : t("upstage.hand.next")}
         </Button>
       </ActionDock>
@@ -408,23 +417,6 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
     <HandNote title={fmt(t("upstage.out"), { rank: rankLabel(lang, myPub?.rank ?? 1) })} />
   ) : undefined;
 
-  /* ---------- end vote ---------- */
-  const voteOpen = pub.endVote != null;
-  const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-  const menu: FrameMenuItem[] =
-    seated && phase !== "ended" && !voteOpen
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: voteCooldown > 0,
-            sub: voteCooldown > 0 ? fmt(t("frame.vote.cooldown"), { s: voteCooldown }) : undefined,
-            onSelect: () => sendAction(UPSTAGE_ACTIONS.proposeEnd),
-          },
-        ]
-      : [];
-
   return (
     <>
     <GameFrame
@@ -437,18 +429,9 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
       players={{ seats, turnBased: phase === "play", order: phase === "play" ? liveOrder : order }}
       privateZone={privateZone}
       dock={dock}
-      menu={menu}
-      endVote={
-        voteOpen
-          ? {
-              agree: pub.endVote!.agreeCount,
-              connected: pub.endVote!.connectedCount,
-              needed: pub.endVote!.needed,
-              voted: iVoted,
-              onVote: seated ? (agree) => sendAction(UPSTAGE_ACTIONS.voteEnd, { agree }) : undefined,
-            }
-          : null
-      }
+      menu={vote.menu}
+      endVote={vote.endVote}
+      forfeit={{ available: phase !== "ended" }}
     >
       {phase === "draw" ? (
         <DrawStage order={order} cards={pub.drawnCards} nameOf={nameOf} meId={currentPlayerId} />
@@ -481,7 +464,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
           until={pub.declareDeadline}
           kind={amDeclarer ? (mine?.declareKind ?? "revolt") : null}
           busy={busy}
-          onAnswer={(revolt) => (lock(), sendAction(UPSTAGE_ACTIONS.declare, { revolt }))}
+          onAnswer={(revolt) => act(UPSTAGE_ACTIONS.declare, { revolt })}
         />
       ) : null}
     </>

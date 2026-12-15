@@ -1,4 +1,4 @@
-import type { EndVoteTally, TurnSecondsOption } from "../schema/domain";
+import type { EndVoteView, TurnSecondsOption } from "../schema/domain";
 
 // Upstage(업스테이지) — shared wire types.
 //
@@ -51,10 +51,7 @@ export type UpstagePlayerPublic = {
   passed: boolean; // has passed since the last play in the current trick
 };
 
-export type UpstageEndVote = {
-  proposedBy: string;
-  votes: Record<string, boolean>; // playerId -> agree
-} & EndVoteTally;
+export type UpstageEndVote = EndVoteView;
 
 export const UPSTAGE_DEAL_WINDOW_MS = 5000;
 // Beat before the server passes for a player who cannot beat the pile. Kept

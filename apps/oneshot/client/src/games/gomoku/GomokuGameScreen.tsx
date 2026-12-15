@@ -9,22 +9,23 @@ import type {
 } from "@oneshot/shared";
 import { GOMOKU_ACTIONS, gomokuForbiddenReason, gomokuOpponent } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
+import { isActingHost } from "../../room/members";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Button, Chip, Toggle } from "../../ui/kit";
 import { ActionDock, GameFrame, useFrame, useSizeBand } from "../frame";
 import type { FrameMenuItem } from "../frame";
-import { useLockRelease } from "../frame/useLockRelease";
+import { useActionPending } from "../frame/useGameAction";
 import type { GameScreenProps } from "../registry";
 import {
   ClaimChip,
   NameTitle,
   OfferChip,
   Offers,
-  ResignConfirm,
+  DuelActions,
   SpectatorCount,
   useGameAction,
-  useNow,
   useOfferAnswers,
+  useOnDeadline,
   useServerSkew,
   watcherCount,
 } from "../chess/duel";
@@ -116,7 +117,6 @@ export const GomokuGameScreen = ({
   const t = useT();
   const act = useGameAction();
   const band = useSizeBand();
-  const errorSeq = useRoomStore((s) => s.errorSeq);
   const linkLost = useRoomStore((s) => s.linkLost);
   const skew = useServerSkew(roomState.updatedAt);
   const pub = roomState.activeGame?.publicState as GomokuPublicState | undefined;
@@ -127,10 +127,11 @@ export const GomokuGameScreen = ({
       : currentPlayerId && pub?.whiteId === currentPlayerId
         ? "white"
         : null);
-  const [resignOpen, setResignOpen] = useState(false);
   const [numbers, setNumbers] = useState(false);
   const [preview, setPreview] = useState<GomokuPoint | null>(null);
-  const [pending, setPending] = useState<(GomokuPoint & { turnNumber: number; errorSeq: number }) | null>(null);
+  // my stone, shown at once until the server answers it (ack / refusal / silence)
+  const [held, setHeld] = useState<(GomokuPoint & { turnNumber: number; id: string }) | null>(null);
+  const heldLive = useActionPending(held?.id ?? null);
 
   const turnNumber = pub?.turnNumber ?? 0;
   const ended = !pub || pub.phase === "ended";
@@ -139,25 +140,20 @@ export const GomokuGameScreen = ({
   useEffect(() => {
     setPreview(null);
   }, [turnNumber, myTurn]);
-  useEffect(() => {
-    setPending((current) =>
-      current && (current.turnNumber !== turnNumber || current.errorSeq !== errorSeq) ? null : current,
-    );
-  }, [turnNumber, errorSeq]);
-  // a stone the server never answered (lost message) must not freeze the board
-  useLockRelease(pending !== null, () => setPending(null));
+  const pending = held && heldLive && held.turnNumber === turnNumber ? held : null;
 
   // the move clock I can see ran out: tell the server (it checks its own deadline)
   const deadline = !ended ? (pub?.turnDeadline ?? null) : null;
-  const now = useNow(deadline !== null, 250) - skew;
-  const expired = deadline !== null && now >= deadline;
+  // (the timer chip in the status line ticks on its own; nothing here re-renders per second)
   const reportedAt = useRef(0);
-  useEffect(() => {
-    if (!expired || linkLost) return;
+  // only a player or the acting host reports it (the room clock ends it anyway;
+  // a watcher's send would only be answered STALE_ACTION)
+  const mayNudgeClock = !!myColor || isActingHost(roomState, currentPlayerId);
+  useOnDeadline(deadline !== null && !linkLost && mayNudgeClock ? deadline + skew : null, () => {
     if (Date.now() - reportedAt.current < 1500) return;
     reportedAt.current = Date.now();
     act(GOMOKU_ACTIONS.timeout, { turnNumber });
-  }, [expired, linkLost, act, turnNumber, now]);
+  });
 
   const withdrew = useOfferAnswers({
     takebackMine: !!myColor && pub?.takebackRequest?.from === myColor,
@@ -188,8 +184,8 @@ export const GomokuGameScreen = ({
   const place = (point: GomokuPoint) => {
     if (!canPlace) return;
     setPreview(null);
-    setPending({ ...point, turnNumber, errorSeq });
-    act(GOMOKU_ACTIONS.place, point);
+    const id = act(GOMOKU_ACTIONS.place, point);
+    if (id) setHeld({ ...point, turnNumber, id });
   };
 
   /* status */
@@ -237,7 +233,6 @@ export const GomokuGameScreen = ({
           sub: drawWhy ?? undefined,
           onSelect: () => act(GOMOKU_ACTIONS.offerDraw),
         },
-        { id: "resign", label: t("duel.resign"), icon: "close", danger: true, onSelect: () => setResignOpen(true) },
       ]
     : [];
 
@@ -357,6 +352,16 @@ export const GomokuGameScreen = ({
       spectator={!myColor}
       menu={band === "wide" ? [] : actions}
       leaveNote={playing ? t("duel.leave.note") : undefined}
+      // 기권 = the room's forfeit (room:forfeit → this game's resignation)
+      forfeit={{
+        available: playing,
+        inMenu: band !== "wide",
+        label: t("duel.resign"),
+        title: t("duel.resign.title"),
+        body: t("duel.resign.body"),
+        confirmLabel: t("duel.resign"),
+        cancelLabel: t("duel.cancel"),
+      }}
       dock={dockInStage ? null : dock}
     >
       <div className="du-stage go-stage" data-turn={pub.turn} data-moves={pub.moves.length} data-rule={pub.rule}>
@@ -400,25 +405,8 @@ export const GomokuGameScreen = ({
         </PlayerBar>
         {/* under the board: an offer arriving mid-game must not move the points */}
         {offers.length > 0 ? <Offers>{offers}</Offers> : null}
-        {band === "wide" && actions.length > 0 ? (
-          <div className="du-actions">
-            {actions.map((item) => (
-              <Button
-                key={item.id}
-                className="du-actions__btn"
-                data-item={item.id}
-                disabled={item.disabled || linkLost}
-                title={item.sub}
-                onClick={item.onSelect}
-              >
-                {item.label}
-                {item.sub ? <small className="du-actions__why">{item.sub}</small> : null}
-              </Button>
-            ))}
-          </div>
-        ) : null}
+        {band === "wide" ? <DuelActions items={actions} /> : null}
       </div>
-      <ResignConfirm open={resignOpen} onClose={() => setResignOpen(false)} onConfirm={() => act(GOMOKU_ACTIONS.resign)} />
     </GameFrame>
   );
 };

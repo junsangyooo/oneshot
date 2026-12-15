@@ -9,6 +9,7 @@ import { loopResultView } from "./loop/results";
 import { LoopLobbySetup } from "./loop/LoopLobbySetup";
 import { alloutResultView, diceResultView, upstageResultView } from "./scoreResults";
 import { SudokuLobbySetup } from "./sudoku/SudokuLobbySetup";
+import { loadNeededChunk, reloadForFreshBuild } from "../app/freshBuild";
 
 /* Common props every in-game screen receives. Keep this in sync with the
    individual *GameScreen components. */
@@ -77,31 +78,21 @@ const load = (loader: GameScreenLoader): Promise<boolean> => {
   return attempt;
 };
 
-/* A chunk that cannot be fetched while its screen is needed almost always
-   means a new build replaced the files this tab was started from. One reload
-   picks up the new build; the reconnect token brings the player back to the
-   same seat. Never more than once a minute, so an offline phone does not loop. */
-const RELOAD_KEY = "oneshot.chunkReloadAt";
-const reloadForFreshBuild = () => {
-  try {
-    const last = Number(sessionStorage.getItem(RELOAD_KEY) ?? 0);
-    if (Date.now() - last < 60_000) return;
-    sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
-  } catch {
-    return;
-  }
-  window.location.reload();
-};
-
+/* A chunk that cannot be fetched (twice) while its screen is needed almost
+   always means a new build replaced the files this tab was started from
+   (app/freshBuild.ts reloads once a minute at most). This is the ONLY place a
+   failed chunk reloads the page — preloads and font stylesheets stay silent. */
 /** The screen behind a loader: the component once loaded, null while loading
  * (or when there is no loader). */
 export const useGameScreen = (loader: GameScreenLoader | undefined): ComponentType<GameScreenProps> | null => {
   const component = useSyncExternalStore(subscribe, () => (loader ? (loaded.get(loader) ?? null) : null));
   useEffect(() => {
     if (!loader || loaded.has(loader)) return;
-    void load(loader).then((ok) => {
-      if (!ok) reloadForFreshBuild();
-    });
+    let live = true;
+    void loadNeededChunk(() => load(loader), { reload: () => live && reloadForFreshBuild() });
+    return () => {
+      live = false; // the screen moved on: its chunk is no longer needed
+    };
   }, [loader]);
   return component;
 };

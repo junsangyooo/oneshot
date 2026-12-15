@@ -75,6 +75,21 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
   /** Host skip of the current actor. The room has already checked host-ness
    * and the disconnect/unresponsive grace. */
   skipActor?(): ActionResult;
+
+  // ---- optional hooks (room lifecycle) ----
+  /** True while the game is in its setup step (the host picking options,
+   * nothing dealt). The room then seats a newcomer by restarting the game,
+   * lets the host go back to the lobby, and refuses forfeits. Without this
+   * hook the game never has a setup step. */
+  isInSetup?(): boolean;
+  /** Kicks / forfeits left fewer seats than the catalog minimum. End the game
+   * now so isOver() returns a result: ranked with the scores so far, or
+   * `canceled` when nothing was scored. Without this hook the room cancels
+   * the game itself (back to the lobby, game_canceled "notEnoughPlayers"). */
+  finishEarly?(reason: "notEnoughPlayers"): void;
+  /** Catalog `forfeit: "module"`: the game's own give-up / resign for this
+   * seated player (room:forfeit). The player stays at the table. */
+  forfeit?(playerId: string): ActionResult;
 }
 
 export type GameModuleFactory = () => GameModule<unknown, unknown, unknown>;

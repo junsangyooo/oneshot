@@ -54,6 +54,23 @@ export type GameCatalogItem = {
    * (host first, then seat order) play and everyone else watches — the room is
    * never "too many" for the game. */
   extraWatch?: boolean;
+  /** What room:forfeit (기권) does in this game (absent = "none"):
+   * - "module": the game's own give-up / resign (sudoku·loop give up and watch,
+   *   chess·gomoku resign) — the player stays seated;
+   * - "remove": the player leaves the table, watches as a spectator, and is
+   *   ranked below everyone who stayed (a later forfeit ranks higher);
+   * - "none": no forfeit (party games without a ranking). */
+  forfeit?: ForfeitPolicy;
+};
+
+export type ForfeitPolicy = "module" | "remove" | "none";
+
+/** A member who forfeited ("remove" policy) during the current game. */
+export type ForfeitRecord = {
+  id: PlayerId;
+  nickname: string;
+  avatarKey: string;
+  at: number; // epoch ms
 };
 
 export type GameResult = {
@@ -61,6 +78,9 @@ export type GameResult = {
     playerId: PlayerId;
     rank: number;
     scoreDelta?: number;
+    /** Forfeited (room:forfeit, "remove" policy): ranked below everyone who
+     * stayed, a later forfeit above an earlier one. No score. */
+    forfeited?: boolean;
   }>;
   winnerPlayerIds: PlayerId[];
   summary: string;
@@ -82,6 +102,12 @@ export type ActiveGameState = {
   /** Bumps on every accepted game state change (actions, timers, removals).
    * Echo it as GameAction.basedOnSeq so late actions come back STALE_ACTION. */
   actionSeq?: number;
+  /** Members who forfeited this game ("remove" policy), oldest first. They
+   * watch as spectators until the game is over. */
+  forfeits?: ForfeitRecord[];
+  /** Results screen: members of the ranking who are no longer in the room
+   * (kicked / left after the game ended) — their row keeps a name and face. */
+  departed?: Record<PlayerId, { nickname: string; avatarKey: string }>;
 };
 
 /** Why the host cannot start the selected game right now (null = can start). */
@@ -130,6 +156,11 @@ export type PartyRoomState = {
   startBlock?: StartBlock | null;
   /** Game: the single actor the game is waiting on (null = nobody / everyone). */
   turnWait?: TurnWait | null;
+  /** Lobby/results: who would play the selected game if it started now (the
+   * server's rule — two-seat games keep the last table on a rematch, then the
+   * host, then seat order). Two-seat (`extraWatch`) games only — null for
+   * every other game and during a game. */
+  tableIds?: PlayerId[] | null;
 };
 
 // Host skip / nudge grace (D-skip-grace). Server-enforced.
@@ -149,6 +180,13 @@ export type EndVoteTally = {
   connectedCount: number; // the base: connected players only
   needed: number; // agrees required to pass (strict majority of connectedCount)
 };
+
+/** The open early-end vote of any game (public state `endVote`). One shape
+ * for every game; the per-game XxxEndVote names are aliases of it. */
+export type EndVoteView = {
+  proposedBy: string; // always a seated player (a kicked proposer closes the vote)
+  votes: Record<string, boolean>; // playerId -> agree
+} & EndVoteTally;
 
 export type PrivatePlayerSession = {
   playerId: PlayerId;

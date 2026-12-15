@@ -28,6 +28,11 @@ import "./games/chess/duel.css";
 import "./games/chess/chess.css";
 import "./games/gomoku/gomoku.css";
 
+// No global vite:preloadError reload: a lazy chunk of an older build that is
+// gone from the server rejects its import, and only the screen that needs it
+// reloads (games/registry useGameScreen → app/freshBuild). Background preloads
+// and the bold font stylesheet fail silently.
+
 const rootElement = document.getElementById("root");
 if (!rootElement) {
   throw new Error("Root element not found");

@@ -15,7 +15,7 @@
 // Timing: the client measures its own run (performance.now) and sends the
 // elapsed ms; the server accepts it only within STOPWATCH_TOLERANCE_MS of its
 // own start→stop measurement, and otherwise uses its own.
-import type { EndVoteTally } from "../schema/domain";
+import type { EndVoteView } from "../schema/domain";
 
 export type StopwatchMode = "sum" | "product" | "target";
 export const STOPWATCH_MODES: readonly StopwatchMode[] = ["sum", "product", "target"];
@@ -66,10 +66,7 @@ export type StopwatchPlayerPublic = {
   skipped: boolean;
 };
 
-export type StopwatchEndVote = {
-  proposedBy: string;
-  votes: Record<string, boolean>;
-} & EndVoteTally;
+export type StopwatchEndVote = EndVoteView;
 
 export type StopwatchPublicState = {
   phase: StopwatchPhase;

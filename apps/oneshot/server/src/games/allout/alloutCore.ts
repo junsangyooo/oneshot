@@ -26,12 +26,11 @@ import {
   ALLOUT_ROUNDS_MIN,
   ALLOUT_BANKRUPT_DEFAULT,
   ALLOUT_START_HAND,
-  END_VOTE_COOLDOWN_MS,
   alloutAttackAmount,
   alloutDeckCopies,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
-import { endVoteTally } from "../endVote";
+import { EndVote, type EndVoteOutcome } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -113,8 +112,7 @@ export class AlloutCore {
   private roundEndReason: "stall" | null = null;
 
   private disconnected = new Set<string>();
-  private endVote: { proposedBy: string; votes: Map<string, boolean> } | null = null;
-  private voteCooldownUntil = 0;
+  private readonly endVote = new EndVote(() => this.connectedIds());
   private result: GameResult | null = null;
 
   // Animation triggers (see AlloutPublicState). One monotonic counter stamps both.
@@ -158,7 +156,7 @@ export class AlloutCore {
     this.cumulative = new Map(this.players.map((p) => [p.id, 0]));
     this.lastRoundRanking = null;
     this.disconnected.clear();
-    this.endVote = null;
+    this.endVote.reset();
     this.result = null;
     this.turnSeconds = DEFAULT_TURN_SECONDS;
     this.turnDeadline = null;
@@ -339,8 +337,9 @@ export class AlloutCore {
   // Any client may report an expired deadline (rummikub pattern); the server
   // trusts only its own clock and also runs the same check on its tick.
   timeout(): ActionResult {
-    // Nothing expired → nothing public changed → no broadcast needed.
-    return this.tick(Date.now()) ? ok() : { ok: true, privateOnly: true };
+    // Nothing expired → a no-op: STALE_ACTION (no broadcast, no actionSeq bump).
+    // The room's tick runs the same deadlines, so this is only a nudge.
+    return this.tick(Date.now()) ? ok() : fail("STALE_ACTION", "만료된 제한 시간 없음");
   }
 
   /** Run every expired deadline. Returns true when the state changed. */
@@ -360,6 +359,17 @@ export class AlloutCore {
     } finally {
       this.tickNow = null;
     }
+  }
+
+  isInSetup(): boolean {
+    return this.phase === "setup";
+  }
+
+  /** Fewer seats than the game needs (kicks / forfeits): end it now with the
+   * scores so far — or as canceled when nothing was scored yet. */
+  finishEarly(): void {
+    if (this.result) return;
+    this.finish("인원이 부족해 게임을 마쳤어요.", !this.hasScores());
   }
 
   getCurrentActorId(): string | null {
@@ -471,7 +481,9 @@ export class AlloutCore {
 
   // ---- anyone: roundEnd -> next round ----
   nextRound(playerId: string): ActionResult {
-    if (this.phase !== "roundEnd") return fail("INVALID_ACTION", "지금은 다음 라운드 불가");
+    // A second [다음 라운드] crossing the first on the wire is late, not wrong.
+    if (this.phase === "setup") return fail("INVALID_ACTION", "지금은 다음 라운드 불가");
+    if (this.phase !== "roundEnd") return fail("STALE_ACTION", "이미 다음 라운드");
     if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     if (this.roundNumber >= this.totalRounds) {
       this.finish("모든 라운드가 끝났어요.");
@@ -485,37 +497,31 @@ export class AlloutCore {
   proposeEnd(playerId: string): ActionResult {
     if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
-    if (Date.now() < this.voteCooldownUntil) {
-      const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결 직후 · ${s}초 뒤 재발의 가능`, {
-        key: "voteCooldown",
-        params: { seconds: s },
-      });
-    }
-    this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
-    this.resolveEndVote();
+    const refusal = this.endVote.proposeRefusal();
+    if (refusal) return refusal;
+    this.applyVote(this.endVote.propose(playerId));
     return ok();
   }
 
   voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
     if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     const agree = (payload as { agree?: unknown })?.agree;
     if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.endVote.votes.set(playerId, agree);
-    this.resolveEndVote();
+    this.applyVote(this.endVote.vote(playerId, agree));
     return ok();
   }
 
   // ---- lifecycle hooks ----
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    if (this.endVote) this.resolveEndVote();
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
+    // Their standing ballot counts again — it may carry an open vote.
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
@@ -535,13 +541,11 @@ export class AlloutCore {
     this.order = this.order.filter((id) => id !== playerId);
     this.finishedNormal = this.finishedNormal.filter((id) => id !== playerId);
     this.bankruptOrder = this.bankruptOrder.filter((id) => id !== playerId);
+    if (this.lastRoundRanking) this.lastRoundRanking = this.lastRoundRanking.filter((id) => id !== playerId);
     this.disconnected.delete(playerId);
     if (this.attackFromId === playerId) this.attackFromId = null;
     if (this.drawnPending?.playerId === playerId) this.drawnPending = null;
-    if (this.endVote) {
-      this.endVote.votes.delete(playerId);
-      this.resolveEndVote();
-    }
+    this.applyVote(this.endVote.removePlayer(playerId));
 
     if (this.phase === "play") {
       if (wasCurrent) {
@@ -591,17 +595,8 @@ export class AlloutCore {
       drawnPendingPlayerId: this.drawnPending?.playerId ?? null,
       lastRoundRanking: this.lastRoundRanking,
       roundEndReason: this.phase === "roundEnd" || this.phase === "ended" ? this.roundEndReason : null,
-      endVote: this.endVote
-        ? {
-            proposedBy: this.endVote.proposedBy,
-            votes: Object.fromEntries(this.endVote.votes),
-            ...endVoteTally(
-              this.endVote.votes,
-              this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id),
-            ),
-          }
-        : null,
-      endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
+      endVote: this.endVote.view(),
+      endVoteCooldownUntil: this.endVote.cooldownView(),
       lastPlay: this.lastPlay,
       lastDraw: this.lastDraw,
       turnSeconds: this.turnSeconds,
@@ -886,30 +881,15 @@ export class AlloutCore {
     this.phase = "roundEnd";
   }
 
-  private resolveEndVote(): void {
-    if (!this.endVote) return;
-    const connected = this.players.filter((p) => !this.disconnected.has(p.id));
-    const total = connected.length;
-    if (total === 0) {
-      this.endVote = null;
-      return;
-    }
-    const cast = [...this.endVote.votes.entries()].filter(([id]) => connected.some((p) => p.id === id));
-    const agrees = cast.filter(([, v]) => v).length;
-    const rejects = cast.filter(([, v]) => !v).length;
-    if (agrees * 2 > total) {
-      this.endVote = null;
-      // A game that already has scores ends on the results screen like any other
-      // ending; only a game stopped before anything was scored is "canceled"
-      // (the room goes back to the lobby and says so with a notice).
+  private connectedIds(): string[] {
+    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
+  }
+
+  // A passed vote ends the game: on the results screen when something was
+  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
+  private applyVote(outcome: EndVoteOutcome): void {
+    if (outcome === "passed" && !this.result) {
       this.finish("투표로 게임을 종료했어요.", !this.hasScores());
-      return;
-    }
-    // A rejected vote starts a cooldown so nobody can spam re-proposals.
-    const undecided = total - cast.length;
-    if ((agrees + undecided) * 2 <= total || rejects * 2 >= total) {
-      this.endVote = null;
-      this.voteCooldownUntil = Date.now() + END_VOTE_COOLDOWN_MS;
     }
   }
 
@@ -931,7 +911,7 @@ export class AlloutCore {
     const winners = ranking.filter((r) => r.scoreDelta === best).map((r) => r.playerId);
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
-    this.endVote = null;
+    this.endVote.close();
     this.turnDeadline = null;
     this.autoActAt = null;
     this.autoActKind = null;

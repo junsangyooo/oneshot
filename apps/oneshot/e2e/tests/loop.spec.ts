@@ -244,7 +244,7 @@ test.describe("loop", () => {
 
       // 지영 gives up: the board locks, the standings open
       await guest.getByRole("button", { name: "메뉴", exact: true }).click();
-      await guest.locator('[role="menuitem"][data-item="giveUp"]').click();
+      await guest.locator('[role="menuitem"][data-item="forfeit"]').click();
       await expect(guest.getByRole("dialog")).toContainText("기권할까요?");
       await guest.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
       await expect(statusTitle(guest)).toHaveText("기권");
@@ -254,7 +254,7 @@ test.describe("loop", () => {
 
       // the last solver gives up → the results
       await third.getByRole("button", { name: "메뉴", exact: true }).click();
-      await third.locator('[role="menuitem"][data-item="giveUp"]').click();
+      await third.locator('[role="menuitem"][data-item="forfeit"]').click();
       await third.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
       for (const page of pages) await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
       const rows = host.locator(".result-row");

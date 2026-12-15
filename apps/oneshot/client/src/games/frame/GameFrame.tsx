@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useId, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import type { GameId, PartyRoomState } from "@oneshot/shared";
+import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { ADULT_GAMES } from "../../design/games";
 import { fmt, gameRules, gameRulesLink, gameTitle, lookup, useLangStore, useT } from "../../i18n";
@@ -8,10 +9,11 @@ import { gameHowto } from "../../room/gameInfo";
 import { isWatching, memberOf } from "../../room/members";
 import { leaveBodyFor } from "../../room/RoomMenu";
 import { useBackGuard } from "../../ui/useBackGuard";
-import { Banner, Button, Chip, ExternalLink, Icon, IconButton, Sheet } from "../../ui/kit";
+import { useLatest } from "../../ui/useLatest";
+import { Banner, Button, Chip, ConfirmDialog, ExternalLink, Icon, IconButton, Sheet } from "../../ui/kit";
 import type { IconName } from "../../ui/kit";
 import { SettingsModal } from "../../ui/SettingsSheet";
-import { useCountdown } from "../../ui/useCountdown";
+import { useCountdown, useElapsedSeconds, useReached } from "../../ui/useCountdown";
 import {
   isRailVariant,
   normalizeSeats,
@@ -21,7 +23,7 @@ import {
 } from "./layout";
 import type { FrameSeat, PlayerVariant, SizeBand } from "./layout";
 import { PlayerDisplay, Seat } from "./PlayerDisplay";
-import type { SeatPress } from "./PlayerDisplay";
+import type { SeatPress, SeatProps } from "./PlayerDisplay";
 
 const cx = (...parts: Array<string | false | null | undefined>): string =>
   parts.filter(Boolean).join(" ");
@@ -94,12 +96,29 @@ export type FrameEndVote = {
 export type FrameMenuItem = {
   id: string;
   label: string;
-  /** second line, e.g. why it is locked */
-  sub?: string;
+  /** second line, e.g. why it is locked (a node may tick, e.g. a cooldown) */
+  sub?: ReactNode;
   icon?: IconName;
   disabled?: boolean;
   danger?: boolean;
   onSelect: () => void;
+};
+
+/** 기권 (room:forfeit). Every game whose catalog `forfeit` is not "none" gets
+    a ⋯ item and a confirm from the frame while this viewer holds a seat past
+    the setup step; the game only says when it does not apply right now and,
+    if it likes, its own words for it (sudoku "포기", chess "기권"). */
+export type FrameForfeit = {
+  /** false = not now (already finished, out of the round, game over) */
+  available?: boolean;
+  /** false = no ⋯ item: the game shows its own button and calls
+      `useFrame().openForfeit` (chess on wide screens) */
+  inMenu?: boolean;
+  label?: string;
+  title?: string;
+  body?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
 };
 
 export type FrameRules = {
@@ -159,6 +178,8 @@ export type GameFrameProps = {
   /** false = the game brings its own "waiting on someone" host controls, so the
       frame does not add nudge / skip from the room's `turnWait` */
   hostWait?: boolean;
+  /** 기권: when it applies and in which words (see FrameForfeit) */
+  forfeit?: FrameForfeit;
 };
 
 /* What the frame hands down to whatever is rendered inside it. */
@@ -173,6 +194,8 @@ export type FrameContextValue = {
   /** host only: opens the frame's seat menu (nudge · skip · kick) for a seat
       the game draws itself; `null` for everyone else */
   openSeatMenu: ((playerId: string) => void) | null;
+  /** opens the 기권 confirm; `null` when this viewer cannot forfeit now */
+  openForfeit: (() => void) | null;
 };
 const FrameContext = createContext<FrameContextValue>({
   band: "phone",
@@ -180,17 +203,25 @@ const FrameContext = createContext<FrameContextValue>({
   openPlayers: () => undefined,
   locked: false,
   openSeatMenu: null,
+  openForfeit: null,
 });
 export const useFrame = (): FrameContextValue => useContext(FrameContext);
 
 /* ---------- small parts (exported for games that compose their own) ---------- */
 
+/** 0:42 */
+const clock = (seconds: number): string =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+/* The chip re-renders once, when the last 10 s begin; only the text below it
+   re-renders every second. */
+const TimerText = ({ until }: { until: number }) => <>{clock(useCountdown(until))}</>;
+
 const Timer = ({ until }: { until: number }) => {
-  const seconds = useCountdown(until);
-  const label = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const urgent = useReached(until - 10_000);
   return (
-    <Chip kind="timer" icon="clock" className={cx("gf-timer", seconds <= 10 && "is-urgent")}>
-      {label}
+    <Chip kind="timer" icon="clock" className={cx("gf-timer", urgent && "is-urgent")}>
+      <TimerText until={until} />
     </Chip>
   );
 };
@@ -221,7 +252,7 @@ const StatusLine = ({ status, inline = false }: { status: FrameStatus; inline?: 
 /** A seat the game draws inside its stage (`players.display: "stage"`). Same
     as `Seat`, plus the host's seat menu when the game gives it no press of its
     own — so merging the players into the stage never loses nudge / skip / kick. */
-export const StageSeat = (props: Parameters<typeof Seat>[0]) => {
+export const StageSeat = (props: SeatProps) => {
   const { openSeatMenu } = useFrame();
   const { seat, onPress } = props;
   return (
@@ -274,7 +305,7 @@ const RoundLabel = ({ round }: { round: FrameRound }) => {
 };
 
 /* ---------- rules sheet ---------- */
-const RulesSheet = ({
+const RulesSheetView = ({
   open,
   onClose,
   gameId,
@@ -324,21 +355,23 @@ const RulesSheet = ({
     </Sheet>
   );
 };
+/* closed, it shows nothing whatever its props: skip the work (rule text lookups) */
+const RulesSheet = memo(RulesSheetView, (a, b) => !a.open && !b.open);
 
-/** seconds since `since` (epoch ms), ticking; 0 when null */
-const useElapsed = (since: number | null): number => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (since == null) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [since]);
-  return since == null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
+/* The waiting clocks tick in these leaves, so a host who is waiting on someone
+   does not re-render the whole frame every second. */
+
+/** "끊김 0:07": how long the actor has been gone */
+const GoneFor = ({ since }: { since: number }) => {
+  const t = useT();
+  return <>{fmt(t("frame.wait.off"), { time: clock(useElapsedSeconds(since)) })}</>;
 };
 
-const clock = (seconds: number): string =>
-  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+/** "건너뛰기 · 0:42" until `until`, then just the label */
+const LabelUntil = ({ label, until }: { label: string; until: number }) => {
+  const left = useCountdown(until);
+  return <>{left > 0 ? `${label} · ${clock(left)}` : label}</>;
+};
 
 const dockLock = (locked: boolean) => (locked ? { inert: true, "aria-disabled": true } : {});
 
@@ -371,6 +404,7 @@ export const GameFrame = ({
   offer,
   side,
   hostWait = true,
+  forfeit,
 }: GameFrameProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
@@ -390,6 +424,7 @@ export const GameFrame = ({
   const setLeaveOpen = useRoomStore((s) => s.setLeaveAsk);
   const [allOpen, setAllOpen] = useState(false);
   const [seatMenuId, setSeatMenuId] = useState<string | null>(null);
+  const [forfeitOpen, setForfeitOpen] = useState(false);
 
   useBackGuard(() => setLeaveOpen(true));
 
@@ -405,15 +440,33 @@ export const GameFrame = ({
   const joinsNext = !me?.sittingOut;
   const inSetup =
     (roomState.activeGame?.publicState as { phase?: unknown } | undefined)?.phase === "setup";
+  /* 기권: the game's catalog policy says whether it exists at all; a seat
+     (not a watcher) of a running game past setup; the game may say "not now" */
+  const forfeitPolicy = gameCatalog.find((g) => g.id === gameId)?.forfeit ?? "none";
+  const seatedNow = !!currentPlayerId && Object.prototype.hasOwnProperty.call(roomState.players, currentPlayerId);
+  const canForfeit =
+    forfeitPolicy !== "none" &&
+    seatedNow &&
+    roomState.phase === "game" &&
+    !inSetup &&
+    !loading &&
+    forfeit?.available !== false;
+  // closes by itself once it no longer applies (finished, removed, game over)
+  // or can't be sent (link lost: the reconnect banner says why; the ⋯ item
+  // stays, disabled, until the seat is back) — never a confirm that does nothing
+  useEffect(() => {
+    if (!canForfeit || linkLost) setForfeitOpen(false);
+  }, [canForfeit, linkLost]);
+  const openForfeit = useCallback(() => setForfeitOpen(true), []);
 
   /* who the game is waiting on, and what the host may do about it */
   const wait = hostWait ? (roomState.turnWait ?? null) : null;
   const waitFor = wait && isHost && !wait.timed && wait.actorId !== currentPlayerId ? wait : null;
-  const skipIn = useCountdown(waitFor?.skipAllowedAt ?? null);
-  const nudgeIn = useCountdown(waitFor?.nudgeAllowedAt ?? null);
-  const goneFor = useElapsed(waitFor?.disconnectedSince ?? null);
-  const canSkipNow = !!waitFor && waitFor.skipAllowedAt != null && skipIn <= 0;
-  const canNudgeNow = !!waitFor && waitFor.nudgeAllowedAt != null && nudgeIn <= 0;
+  // each flips once; the countdowns themselves tick in leaves (LabelUntil, GoneFor)
+  const skipReached = useReached(waitFor?.skipAllowedAt ?? null);
+  const nudgeReached = useReached(waitFor?.nudgeAllowedAt ?? null);
+  const canSkipNow = !!waitFor && waitFor.skipAllowedAt != null && skipReached;
+  const canNudgeNow = !!waitFor && waitFor.nudgeAllowedAt != null && nudgeReached;
   const waitName = waitFor ? (roomState.players[waitFor.actorId]?.nickname ?? "") : "";
   const skipActor = () => {
     if (!waitFor) return;
@@ -444,16 +497,28 @@ export const GameFrame = ({
     if (selectInSheet) setAllOpen(true);
   }, [selectKey, selectInSheet, singleCandidate]);
 
+  // one stable press handler (reads the current pick step), so the player
+  // display and its seats skip renders that change nothing they show
+  const selectLatest = useLatest(select);
+  const onSeatPress = useCallback(
+    (seat: FrameSeat) => {
+      const pick = selectLatest.current;
+      if (pick) pick.onPick(seat.id);
+      else setSeatMenuId(seat.id);
+    },
+    [selectLatest],
+  );
+  const openAll = useCallback(() => setAllOpen(true), []);
   const press: SeatPress | undefined = select
     ? {
-        onPress: (seat) => select.onPick(seat.id),
+        onPress: onSeatPress,
         candidates: select.candidates,
         reasonFor: select.reasonFor,
         picking: true,
       }
     : isHost
       ? {
-          onPress: (seat) => setSeatMenuId(seat.id),
+          onPress: onSeatPress,
           candidates: seats.filter((s) => !s.me).map((s) => s.id),
         }
       : undefined;
@@ -492,7 +557,7 @@ export const GameFrame = ({
     </>
   ) : waitFor.disconnectedSince != null ? (
     <Chip kind="skip" icon="offline" className="gf-wait">
-      {fmt(t("frame.wait.off"), { time: clock(goneFor) })}
+      <GoneFor since={waitFor.disconnectedSince} />
     </Chip>
   ) : (
     nudgeButton
@@ -557,6 +622,18 @@ export const GameFrame = ({
           },
         ]
       : []),
+    ...(canForfeit && forfeit?.inMenu !== false
+      ? [
+          {
+            id: "forfeit",
+            label: forfeit?.label ?? t("frame.forfeit"),
+            icon: "close" as const,
+            danger: true,
+            disabled: linkLost,
+            onSelect: openForfeit,
+          },
+        ]
+      : []),
     {
       id: "leave",
       label: t("frame.menu.leave"),
@@ -576,7 +653,7 @@ export const GameFrame = ({
       order={players?.order}
       unordered={players?.unordered}
       press={press}
-      onMore={() => setAllOpen(true)}
+      onMore={openAll}
     />
   );
 
@@ -605,6 +682,7 @@ export const GameFrame = ({
     openPlayers: () => setAllOpen(true),
     locked: linkLost,
     openSeatMenu: isHost ? (playerId) => setSeatMenuId(playerId) : null,
+    openForfeit: canForfeit && !linkLost ? openForfeit : null,
   };
 
   return (
@@ -814,7 +892,11 @@ export const GameFrame = ({
                 ? waitFor &&
                   waitFor.actorId === seatMenuSeat.id &&
                   waitFor.disconnectedSince != null
-                  ? `${seatMenuSeat.nickname} · ${fmt(t("frame.wait.off"), { time: clock(goneFor) })}`
+                  ? (
+                    <>
+                      {seatMenuSeat.nickname} · <GoneFor since={waitFor.disconnectedSince} />
+                    </>
+                  )
                   : `${seatMenuSeat.nickname} · ${t("frame.seat.offline")}`
                 : seatMenuSeat.nickname
               : ""
@@ -841,9 +923,7 @@ export const GameFrame = ({
                     setSeatMenuId(null);
                   }}
                 >
-                  {canNudgeNow
-                    ? t("hand.wait.nudge")
-                    : `${t("hand.wait.nudge")} · ${clock(nudgeIn)}`}
+                  <LabelUntil label={t("hand.wait.nudge")} until={waitFor.nudgeAllowedAt} />
                 </Button>
               ) : null}
               {waitFor.skipAllowedAt != null ? (
@@ -857,9 +937,7 @@ export const GameFrame = ({
                     setSeatMenuId(null);
                   }}
                 >
-                  {canSkipNow
-                    ? t("frame.seatMenu.skip")
-                    : `${t("frame.seatMenu.skip")} · ${clock(skipIn)}`}
+                  <LabelUntil label={t("frame.seatMenu.skip")} until={waitFor.skipAllowedAt} />
                 </Button>
               ) : null}
             </>
@@ -890,6 +968,17 @@ export const GameFrame = ({
             {t("kick.confirm")}
           </Button>
         </Sheet>
+
+        {/* 기권 confirm (⋯ menu, or the game's own button via openForfeit) */}
+        <ConfirmDialog
+          open={forfeitOpen}
+          onClose={() => setForfeitOpen(false)}
+          onConfirm={() => void useRoomStore.getState().forfeit()}
+          title={forfeit?.title ?? t("frame.forfeit.title")}
+          body={forfeit?.body ?? t("frame.forfeit.body")}
+          confirmLabel={forfeit?.confirmLabel ?? t("frame.forfeit.confirm")}
+          cancelLabel={forfeit?.cancelLabel ?? t("frame.forfeit.cancel")}
+        />
 
         {/* leave confirm (⋯ menu and the browser back button) */}
         <Sheet

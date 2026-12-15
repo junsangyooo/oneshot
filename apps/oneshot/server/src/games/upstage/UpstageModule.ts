@@ -81,6 +81,14 @@ export class UpstageModule
     return this.core.tick(now);
   }
 
+  isInSetup(): boolean {
+    return this.core.isInSetup();
+  }
+
+  finishEarly(): void {
+    this.core.finishEarly();
+  }
+
   getCurrentActorId(): string | null {
     return this.core.getCurrentActorId();
   }

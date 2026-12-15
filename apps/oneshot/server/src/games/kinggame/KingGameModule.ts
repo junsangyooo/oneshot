@@ -210,6 +210,10 @@ export class KingGameModule
     return { ok: true };
   }
 
+  isInSetup(): boolean {
+    return this.phase === "setup";
+  }
+
   isOver(): GameResult | null {
     return this.result;
   }

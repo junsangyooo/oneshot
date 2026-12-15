@@ -13,7 +13,6 @@ import type {
   StopwatchPublicState,
 } from "@oneshot/shared";
 import {
-  END_VOTE_COOLDOWN_MS,
   STOPWATCH_ACTIONS,
   STOPWATCH_MAX_RUN_MS,
   STOPWATCH_TOLERANCE_MS,
@@ -23,7 +22,7 @@ import {
   stopwatchRunsNeeded,
   stopwatchScore,
 } from "@oneshot/shared";
-import { endVoteTally } from "../endVote";
+import { EndVote, type EndVoteOutcome } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -63,8 +62,7 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
   private clock: StopwatchClock = defaultStopwatchSettings.clock;
   private seats = new Map<string, Seat>();
   private disconnected = new Set<string>();
-  private endVote: { proposedBy: string; votes: Map<string, boolean> } | null = null;
-  private voteCooldownUntil = 0;
+  private readonly endVote = new EndVote(() => this.connectedIds(), () => this.now());
   private stopped = false;
   private result: GameResult | null = null;
   /** injectable clock for tests */
@@ -79,8 +77,7 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
     this.clock = defaultStopwatchSettings.clock;
     this.seats = new Map(this.players.map((p) => [p.id, { runs: [], runningSince: null, skipped: false }]));
     this.disconnected = new Set();
-    this.endVote = null;
-    this.voteCooldownUntil = 0;
+    this.endVote.reset();
     this.stopped = false;
     this.result = null;
   }
@@ -148,22 +145,17 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
 
   // ---- end vote: anyone seated, majority of the connected ----
   private proposeEnd(playerId: string): ActionResult {
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
-    if (this.now() < this.voteCooldownUntil) {
-      const seconds = Math.ceil((this.voteCooldownUntil - this.now()) / 1000);
-      return fail("INVALID_ACTION", `부결 직후 · ${seconds}초 뒤 재발의 가능`, { key: "voteCooldown", params: { seconds } });
-    }
-    this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
-    this.resolveEndVote();
+    const refusal = this.endVote.proposeRefusal();
+    if (refusal) return refusal;
+    this.applyVote(this.endVote.propose(playerId));
     return ok();
   }
 
   private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
     const agree = (payload as { agree?: unknown } | null | undefined)?.agree;
     if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.endVote.votes.set(playerId, agree);
-    this.resolveEndVote();
+    this.applyVote(this.endVote.vote(playerId, agree));
     return ok();
   }
 
@@ -171,26 +163,11 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
     return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
   }
 
-  private resolveEndVote(): void {
-    if (!this.endVote || this.phase !== "play") {
-      this.endVote = null;
-      return;
-    }
-    const tally = endVoteTally(this.endVote.votes, this.connectedIds());
-    if (tally.connectedCount === 0) {
-      this.endVote = null;
-      return;
-    }
-    if (tally.agreeCount >= tally.needed) {
-      this.endVote = null;
+  // A passed vote stops the game: everyone still solving is ranked as they stand.
+  private applyVote(outcome: EndVoteOutcome): void {
+    if (outcome === "passed" && this.phase === "play") {
       this.stopped = true;
       this.finish();
-      return;
-    }
-    const undecided = tally.connectedCount - tally.agreeCount - tally.rejectCount;
-    if (tally.agreeCount + undecided < tally.needed) {
-      this.endVote = null;
-      this.voteCooldownUntil = this.now() + END_VOTE_COOLDOWN_MS;
     }
   }
 
@@ -228,7 +205,7 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
       }))
       .sort((l, r) => l.rank - r.rank || seatOf.get(l.playerId)! - seatOf.get(r.playerId)!);
     this.phase = "over";
-    this.endVote = null;
+    this.endVote.close();
     for (const seat of this.seats.values()) seat.runningSince = null;
     this.result = {
       ranking,
@@ -260,14 +237,8 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
       clock: this.clock,
       runsNeeded: stopwatchRunsNeeded(this.mode),
       players,
-      endVote: this.endVote
-        ? {
-            proposedBy: this.endVote.proposedBy,
-            votes: Object.fromEntries(this.endVote.votes),
-            ...endVoteTally(this.endVote.votes, this.connectedIds()),
-          }
-        : null,
-      endVoteCooldownUntil: this.voteCooldownUntil > this.now() ? this.voteCooldownUntil : null,
+      endVote: this.endVote.view(),
+      endVoteCooldownUntil: this.endVote.cooldownView(),
       stopped: this.stopped,
     };
   }
@@ -276,10 +247,15 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
     return {};
   }
 
-  // ---- the room's host skip: offered when ONE player is left ----
+  // ---- the room's host skip / nudge ----
+  // Offered for ONE remaining player at a time: a disconnected one first (so a
+  // dropped seat plus an idle one cannot stall the game — the vote may never
+  // reach a majority without the idle player), else the last one left.
   getCurrentActorId(): string | null {
     if (this.phase !== "play") return null;
     const left = this.players.filter((p) => !this.done(this.seats.get(p.id)!));
+    const away = left.find((p) => this.disconnected.has(p.id));
+    if (away) return away.id;
     return left.length === 1 ? left[0]!.id : null;
   }
 
@@ -299,23 +275,20 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
 
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    if (this.endVote) this.resolveEndVote();
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
-    if (this.endVote) this.resolveEndVote();
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
     this.players = this.players.filter((p) => p.id !== playerId);
     this.seats.delete(playerId);
     this.disconnected.delete(playerId);
-    if (this.endVote) {
-      this.endVote.votes.delete(playerId);
-      if (this.endVote.proposedBy === playerId) this.endVote = null;
-      else this.resolveEndVote();
-    }
+    // (a removed proposer closes the vote: no ghost id behind the proposal)
+    this.applyVote(this.endVote.removePlayer(playerId));
     // they may have been the last one we were waiting on
     this.checkAllDone();
     if (this.result) this.finishAgain();
@@ -327,6 +300,10 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
     this.phase = "play";
     this.stopped = stopped;
     this.finish();
+  }
+
+  isInSetup(): boolean {
+    return this.phase === "setup";
   }
 
   isOver(): GameResult | null {

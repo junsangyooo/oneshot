@@ -113,6 +113,10 @@ export class LiarCore {
     this.cards.delete(playerId);
   }
 
+  isInSetup(): boolean {
+    return this.phase === "setup";
+  }
+
   isOver(): GameResult | null {
     return this.result;
   }

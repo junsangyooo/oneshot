@@ -251,7 +251,8 @@ describe("chess endings", () => {
       // QA#17: an input that crosses the end is stale (clients swallow it), not an error toast
       expect(act(module, W, type, { from: "a2", to: "a3" })).toMatchObject({ ok: false, code: "STALE_ACTION" });
     }
-    expect(act(module, W, CHESS_ACTIONS.flag).ok).toBe(true); // idempotent nudge
+    // D4: a nudge that changes nothing is STALE_ACTION (no broadcast, no actionSeq bump)
+    expect(act(module, W, CHESS_ACTIONS.flag)).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(module.getPublicState().result).toEqual({ winner: "b", reason: "checkmate" });
   });
 
@@ -440,10 +441,10 @@ describe("chess takebacks", () => {
 // ------------------------------- clocks -------------------------------
 
 describe("chess clocks (server authoritative)", () => {
-  it("no time control → no clocks, flag is a harmless no-op", () => {
+  it("no time control → no clocks, flag is a harmless no-op (STALE_ACTION)", () => {
     const module = start();
     expect(module.getPublicState().clocks).toBeNull();
-    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag).ok).toBe(true);
+    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag)).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(module.isOver()).toBeNull();
   });
 
@@ -480,7 +481,7 @@ describe("chess clocks (server authoritative)", () => {
     const module = start({ minutes: 3 }, 3);
     san(module, "e4");
     clockAt(179_999);
-    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag).ok).toBe(true);
+    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag)).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(module.isOver()).toBeNull();
     clockAt(180_000);
     expect(act(module, SPECTATOR, CHESS_ACTIONS.flag).ok).toBe(true);

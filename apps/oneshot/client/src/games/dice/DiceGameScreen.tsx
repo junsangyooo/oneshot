@@ -2,10 +2,8 @@ import { isActingHost } from "../../room/members";
 import { useEffect, useRef, useState } from "react";
 import type { DicePlayerPublic, DicePublicState, DiceRoll } from "@oneshot/shared";
 import { DICE_ACTIONS, DICE_ROUNDS_DEFAULT, DICE_ROUNDS_MAX, DICE_ROUNDS_MIN } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Button, Chip, Icon, Stepper } from "../../ui/kit";
-import { useCountdown } from "../../ui/useCountdown";
 import {
   ActionDock,
   FitBox,
@@ -17,9 +15,10 @@ import {
   useFrame,
   useRevealHold,
 } from "../frame";
-import type { FrameMenuItem, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import type { FrameStatus, ResultRowData, SizeBand } from "../frame";
 import { isIntIn, useSetupMemory } from "../frame/useSetupMemory";
-import { useLockRelease } from "../frame/useLockRelease";
+import { useActionLock, useSendGameAction } from "../frame/useGameAction";
+import { useEndVote } from "../frame/useEndVote";
 import type { GameScreenProps } from "../registry";
 
 const REDUCED_MOTION =
@@ -310,20 +309,20 @@ const DiceGrid = ({
 export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   void privateState; // dice has no secrets
   const t = useT();
-  const send = useRoomStore((s) => s.send);
+  const sendGameAction = useSendGameAction();
 
   // setup controls (host)
   const [rounds, setRounds] = useSetupMemory<number>("dice.rounds", DICE_ROUNDS_DEFAULT, isIntIn(DICE_ROUNDS_MIN, DICE_ROUNDS_MAX));
-  const [rollPending, setRollPending] = useState(false);
+  // the in-flight lock on [굴리기] / [시작]: released when the server answers it
+  // (ack, refusal, STALE) or goes quiet (lost on a dropped link)
+  const { busy: rollPending, run } = useActionLock();
 
   const pub = roomState.activeGame?.publicState as DicePublicState | undefined;
   const isHost = isActingHost(roomState, currentPlayerId);
   const me = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
   const iRolled = me?.roll != null;
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
 
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   /* Reveal hold: ranks / the round result only appear once every die that
      started tumbling on this screen has landed. Armed DURING render (not in an
@@ -362,15 +361,16 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   }
   const nextReady = useRevealHold(showResult ? (resultAt?.at ?? 0) : 0);
 
-  // Also release on a server rejection: an error leaves phase/round/iRolled
-  // untouched, and without this the roll button would stay dead all round.
-  const errorSeq = useRoomStore((s) => s.errorSeq);
-  useEffect(() => {
-    setRollPending(false);
-  }, [pub?.phase, pub?.roundNumber, iRolled, errorSeq]);
-  // A roll that got no answer at all (lost on a dropped link): released on
-  // reconnect and after a few seconds, so the button comes back.
-  useLockRelease(rollPending, () => setRollPending(false));
+  const vote = useEndVote({
+    vote: pub?.endVote,
+    cooldownUntil: pub?.endVoteCooldownUntil,
+    seated: !!me,
+    open: pub?.phase === "rolling" || pub?.phase === "roundEnd",
+    lockedReason: pub && pub.roundNumber < 2 ? t("dice.vote.lockedRound") : null,
+    proposeType: DICE_ACTIONS.proposeEnd,
+    voteType: DICE_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
 
   const frame = { gameId: "dice" as const, roomState, currentPlayerId, className: "scr--dice" };
 
@@ -395,11 +395,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
                 size="lg"
                 className="dc-start"
                 loading={rollPending}
-                onClick={() => {
-                  // the same in-flight lock as the roll: released by the phase change, a server error or silence
-                  setRollPending(true);
-                  sendAction(DICE_ACTIONS.configure, { totalRounds: rounds });
-                }}
+                onClick={() => run(DICE_ACTIONS.configure, { totalRounds: rounds }, { gated: true })}
               >
                 {t("frame.setup.start")}
               </Button>
@@ -429,12 +425,6 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   }
 
   /* ---------- play ---------- */
-  const voteOpen = pub.endVote != null;
-  const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-  // mirror the server's quorum: only CONNECTED seats count, both sides of the tally
-  const connectedIds = pub.players
-    .map((p) => p.playerId)
-    .filter((id) => roomState.players[id]?.connectionStatus === "online");
   const isFinal = pub.roundNumber >= pub.totalRounds;
   const inRound = pub.phase === "rolling" || pub.phase === "roundEnd";
   const total = pub.players.length;
@@ -459,25 +449,6 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           progress: fmt(t("dice.progress"), { n: rolledCount, N: total }),
         };
 
-  const menu: FrameMenuItem[] =
-    me && inRound && !voteOpen
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: pub.roundNumber < 2 || voteCooldown > 0,
-            sub:
-              pub.roundNumber < 2
-                ? t("dice.vote.lockedRound")
-                : voteCooldown > 0
-                  ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
-                  : undefined,
-            onSelect: () => sendAction(DICE_ACTIONS.proposeEnd),
-          },
-        ]
-      : [];
-
   const dock = showResult ? (
     me ? (
       <ActionDock>
@@ -499,10 +470,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         size="lg"
         className="dc-roll"
         loading={rollPending || myRolling}
-        onClick={() => {
-          setRollPending(true);
-          sendAction(DICE_ACTIONS.roll);
-        }}
+        onClick={() => run(DICE_ACTIONS.roll, undefined, { gated: true })}
       >
         {myRolling ? t("dice.cell.rolling") : t("dice.roll.cta")}
       </Button>
@@ -516,18 +484,9 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       status={status}
       players={{ display: "stage" }}
       dock={dock}
-      menu={menu}
-      endVote={
-        voteOpen
-          ? {
-              agree: connectedIds.filter((id) => pub.endVote!.votes[id] === true).length,
-              connected: connectedIds.length,
-              needed: Math.floor(connectedIds.length / 2) + 1,
-              voted: iVoted,
-              onVote: me ? (agree) => sendAction(DICE_ACTIONS.voteEnd, { agree }) : undefined,
-            }
-          : null
-      }
+      menu={vote.menu}
+      endVote={vote.endVote}
+      forfeit={{ available: inRound }}
     >
       {showResult ? (
         <DiceRoundResult pub={pub} currentPlayerId={currentPlayerId} roomState={roomState} nameOf={nameOf} />

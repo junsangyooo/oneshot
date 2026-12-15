@@ -19,10 +19,8 @@ import {
   ALLOUT_ROUNDS_MIN,
   DEFAULT_TURN_SECONDS,
 } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useLangStore, useT } from "../../i18n";
 import { Button, Chip, Sheet, Stepper, Toggle } from "../../ui/kit";
-import { useCountdown } from "../../ui/useCountdown";
 import { useLatest } from "../../ui/useLatest";
 import { resultMarks } from "../resultMarks";
 import {
@@ -36,7 +34,8 @@ import {
   seatsFromRoom,
   useSizeBand,
 } from "../frame";
-import type { FrameMenuItem, FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
+import { useActionLock, useEndVote, useSendGameAction } from "../frame";
+import type { FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
 import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
 import type { GameScreenProps } from "../registry";
 import {
@@ -47,7 +46,6 @@ import {
   TurnSecondsRow,
   showToast,
   useAutoNotice,
-  useBusy,
   useFeed,
   useHandCover,
   useTurnWait,
@@ -65,7 +63,6 @@ const AROUND_MAX: Partial<Record<SizeBand, number>> = { tablet: 8, wide: 16 };
 export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
-  const send = useRoomStore((s) => s.send);
   const band = useSizeBand();
 
   // setup controls (host)
@@ -79,7 +76,15 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const isHost = isActingHost(roomState, currentPlayerId);
   const myPub = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
   const seated = myPub != null;
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil);
+  const vote = useEndVote({
+    vote: pub?.endVote,
+    cooldownUntil: pub?.endVoteCooldownUntil,
+    seated,
+    open: !!pub && pub.phase !== "ended" && pub.phase !== "setup",
+    proposeType: ALLOUT_ACTIONS.proposeEnd,
+    voteType: ALLOUT_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
 
   const hand = mine?.hand ?? NO_CARDS;
   const [selected, setSelected] = useState<string[]>([]);
@@ -90,11 +95,14 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const [covered, uncover] = useHandCover();
   const [feed, pushFeed] = useFeed();
 
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const sendGameAction = useSendGameAction();
+  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const turnSig = `${pub?.phase}|${pub?.roundNumber}|${pub?.currentTurnPlayerId}|${pub?.pendingAttack}|${pub?.drawnPendingPlayerId}`;
-  const [busy, lock] = useBusy(`${turnSig}|${pub?.lastPlay?.seq}|${pub?.lastDraw?.seq}|${hand.length}`);
+  // in-flight lock for my last action: released when the server answers it
+  // (ack after the new state, a refusal, STALE) or goes quiet — AGENTS §7-5
+  const { busy, run } = useActionLock();
+  const act = (type: string, payload?: unknown) => run(type, payload, { gated: true });
 
   // a new turn starts with nothing picked and no local decision open
   useEffect(() => {
@@ -302,8 +310,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     return gp?.bankrupt ? t("allout.bankrupt") : gp?.finished ? t("allout.target.done") : undefined;
   };
   const doSend = (chosenColor?: AlloutColor, exchangeTargetId?: string) => {
-    lock();
-    sendAction(ALLOUT_ACTIONS.play, { cards: selected, chosenColor, exchangeTargetId });
+    act(ALLOUT_ACTIONS.play, { cards: selected, chosenColor, exchangeTargetId });
     setColorOpen(false);
     setPicking(false);
     setTarget(null);
@@ -422,7 +429,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   else if (phase === "roundEnd") {
     dock = (
       <ActionDock>
-        <Button kind="primary" size="lg" className="ao-next" loading={busy} onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.nextRound))}>
+        <Button kind="primary" size="lg" className="ao-next" loading={busy} onClick={() => act(ALLOUT_ACTIONS.nextRound)}>
           {isFinal ? t("allout.result.finish") : t("allout.roundEnd.next")}
         </Button>
       </ActionDock>
@@ -431,11 +438,11 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     dock = (
       <ActionDock>
         {drawn ? (
-          <Button size="lg" className="ao-pass" disabled={busy || picking} onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.pass))}>
+          <Button size="lg" className="ao-pass" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.pass)}>
             {t("allout.play.pass")}
           </Button>
         ) : (
-          <Button size="lg" className="ao-draw" disabled={busy || picking} onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.draw))}>
+          <Button size="lg" className="ao-draw" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.draw)}>
             {underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")}
           </Button>
         )}
@@ -469,23 +476,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
       )
     ) : undefined;
 
-  /* ---------- end vote ---------- */
-  const voteOpen = pub.endVote != null;
-  const iVoted = voteOpen && currentPlayerId != null && currentPlayerId in (pub.endVote?.votes ?? {});
-  const menu: FrameMenuItem[] =
-    seated && phase !== "ended" && !voteOpen
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: voteCooldown > 0,
-            sub: voteCooldown > 0 ? fmt(t("frame.vote.cooldown"), { s: voteCooldown }) : undefined,
-            onSelect: () => sendAction(ALLOUT_ACTIONS.proposeEnd),
-          },
-        ]
-      : [];
-
   const auto = autoTaking ? "take" : autoPassing ? "pass" : undefined;
   return (
     <>
@@ -505,18 +495,9 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         }}
         privateZone={privateZone}
         dock={dock}
-        menu={menu}
-        endVote={
-          voteOpen
-            ? {
-                agree: pub.endVote!.agreeCount,
-                connected: pub.endVote!.connectedCount,
-                needed: pub.endVote!.needed,
-                voted: iVoted,
-                onVote: seated ? (agree) => sendAction(ALLOUT_ACTIONS.voteEnd, { agree }) : undefined,
-              }
-            : null
-        }
+        menu={vote.menu}
+        endVote={vote.endVote}
+        forfeit={{ available: phase !== "ended" }}
       >
         {phase === "play" ? (
           <div className={`ao-table${around ? " ao-table--around" : ""}${picking ? " is-picking" : ""}`} data-auto={auto} data-attack={pending} data-color={activeColor}>
@@ -555,7 +536,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                     className="ao-deck ao-deck--btn"
                     disabled={busy || picking}
                     aria-label={underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")}
-                    onClick={() => (lock(), sendAction(ALLOUT_ACTIONS.draw))}
+                    onClick={() => act(ALLOUT_ACTIONS.draw)}
                   >
                     <CardBack className="ao-card ao-card--table" />
                     <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>

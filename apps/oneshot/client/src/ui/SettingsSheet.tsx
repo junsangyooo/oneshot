@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { LANGS, LANG_LABEL, useLangStore, useT } from "../i18n";
 import type { Lang } from "../i18n";
 import { THEMES, THEME_LABEL_KEY, useTheme } from "../theme";
@@ -14,8 +14,10 @@ import { useLatest } from "./useLatest";
 
 /* Settings (SCR-SETTINGS): nickname, avatar, theme, language, keep-screen-on,
    fullscreen. Every change applies at once and is stored on this device;
-   rows whose API is missing on this device are not rendered at all. */
-export const SettingsModal = ({
+   rows whose API is missing on this device are not rendered at all.
+   Closed, nothing of it is mounted (SettingsModal below): it reads the room
+   state, so a mounted body would re-render on every room update. */
+const SettingsBody = ({
   open,
   onClose,
   onSaveNickname,
@@ -222,3 +224,13 @@ export const SettingsModal = ({
     </Sheet>
   );
 };
+
+type SettingsModalProps = {
+  open: boolean;
+  onClose: () => void;
+  onSaveNickname?: (nickname: string) => void;
+};
+export const SettingsModal = memo(
+  (props: SettingsModalProps) => (props.open ? <SettingsBody {...props} /> : null),
+  (a, b) => !a.open && !b.open,
+);

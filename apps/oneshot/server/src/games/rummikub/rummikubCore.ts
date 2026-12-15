@@ -14,7 +14,6 @@ import type {
   TurnSeconds,
 } from "@oneshot/shared";
 import {
-  END_VOTE_COOLDOWN_MS,
   RUMMIKUB_DEFAULT_TURN_SECONDS,
   RUMMIKUB_INITIAL_MELD_MIN,
   RUMMIKUB_START_HAND,
@@ -26,10 +25,11 @@ import {
   rummikubDeckCount,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
-import { endVoteTally } from "../endVote";
+import { EndVote, type EndVoteOutcome } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
+const stale = (): ActionResult => ({ ok: false, code: "STALE_ACTION", message: "만료된 제한 시간 없음" });
 const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionResult => ({
   ok: false,
   code,
@@ -83,8 +83,7 @@ export class RummikubCore {
   private eventSeq = 0;
 
   private disconnected = new Set<string>();
-  private endVote: { proposedBy: string; votes: Map<string, boolean> } | null = null;
-  private voteCooldownUntil = 0;
+  private readonly endVote = new EndVote(() => this.connectedIds());
   private result: GameResult | null = null;
 
   start(input: { players: PublicPlayerState[]; randomSeed: string }): void {
@@ -109,8 +108,7 @@ export class RummikubCore {
     this.lastEvent = null;
     this.eventSeq = 0;
     this.disconnected.clear();
-    this.endVote = null;
-    this.voteCooldownUntil = 0;
+    this.endVote.reset();
     this.result = null;
   }
 
@@ -294,14 +292,16 @@ export class RummikubCore {
   }
 
   // ---- any client: turn timed out ----
+  // A report that changes nothing is STALE_ACTION: no broadcast, no actionSeq
+  // bump (the room's tick runs the same deadline anyway).
   timeout(payload: unknown): ActionResult {
-    if (this.phase !== "play") return ok(); // idempotent no-op
-    if (this.turnDeadline === null) return ok(); // unlimited: no timeouts
+    if (this.phase !== "play") return stale();
+    if (this.turnDeadline === null) return stale(); // unlimited: no timeouts
     const turnNumber = (payload as { turnNumber?: unknown })?.turnNumber;
-    if (typeof turnNumber !== "number" || turnNumber !== this.turnNumber) return ok(); // stale
-    if (Date.now() < this.turnDeadline) return ok(); // too early
+    if (typeof turnNumber !== "number" || turnNumber !== this.turnNumber) return stale();
+    if (Date.now() < this.turnDeadline) return stale(); // too early
     const current = this.currentTurnId;
-    if (!current) return ok();
+    if (!current) return stale();
     this.doDraw(current);
     // the draw records its own event: the one the table receives must say WHY
     // this player drew (their clock ran out), so every screen can tell
@@ -364,37 +364,30 @@ export class RummikubCore {
   proposeEnd(playerId: string): ActionResult {
     if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
-    if (Date.now() < this.voteCooldownUntil) {
-      const s = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결 직후 · ${s}초 뒤 재발의 가능`, {
-        key: "voteCooldown",
-        params: { seconds: s },
-      });
-    }
-    this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
-    this.resolveEndVote();
+    const refusal = this.endVote.proposeRefusal();
+    if (refusal) return refusal;
+    this.applyVote(this.endVote.propose(playerId));
     return ok();
   }
 
   voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
     if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
     const agree = (payload as { agree?: unknown })?.agree;
     if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.endVote.votes.set(playerId, agree);
-    this.resolveEndVote();
+    this.applyVote(this.endVote.vote(playerId, agree));
     return ok();
   }
 
   // ---- lifecycle hooks ----
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    if (this.endVote) this.resolveEndVote();
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
@@ -409,10 +402,7 @@ export class RummikubCore {
     this.players = this.players.filter((p) => p.id !== playerId);
     this.order = this.order.filter((id) => id !== playerId);
     this.disconnected.delete(playerId);
-    if (this.endVote) {
-      this.endVote.votes.delete(playerId);
-      this.resolveEndVote();
-    }
+    this.applyVote(this.endVote.removePlayer(playerId));
 
     if (this.phase === "play") {
       if (wasCurrent) {
@@ -448,17 +438,8 @@ export class RummikubCore {
       turnNumber: this.turnNumber,
       turnDeadline: this.turnDeadline,
       lastEvent: this.lastEvent,
-      endVote: this.endVote
-        ? {
-            proposedBy: this.endVote.proposedBy,
-            votes: Object.fromEntries(this.endVote.votes),
-            ...endVoteTally(
-              this.endVote.votes,
-              this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id),
-            ),
-          }
-        : null,
-      endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
+      endVote: this.endVote.view(),
+      endVoteCooldownUntil: this.endVote.cooldownView(),
     };
   }
 
@@ -546,30 +527,33 @@ export class RummikubCore {
     this.phase = "ended";
     this.currentTurnId = null;
     this.turnDeadline = null;
-    this.endVote = null;
+    this.endVote.close();
   }
 
-  private resolveEndVote(): void {
-    if (!this.endVote) return;
-    const connected = this.players.filter((p) => !this.disconnected.has(p.id));
-    const total = connected.length;
-    if (total === 0) {
-      this.endVote = null;
-      return;
-    }
-    const cast = [...this.endVote.votes.entries()].filter(([id]) => connected.some((p) => p.id === id));
-    const agrees = cast.filter(([, v]) => v).length;
-    const rejects = cast.filter(([, v]) => !v).length;
-    if (agrees * 2 > total) {
-      this.endVote = null;
-      const entries = this.order.map((id) => ({ playerId: id, scoreDelta: 0 }));
-      this.finalize(entries, [], "투표로 게임을 종료했어요.", true);
-      return;
-    }
-    const undecided = total - cast.length;
-    if ((agrees + undecided) * 2 <= total || rejects * 2 >= total) {
-      this.endVote = null;
-      this.voteCooldownUntil = Date.now() + END_VOTE_COOLDOWN_MS;
+  // Stopped before the end (vote / too few seats): no scores, back to the lobby.
+  private cancelGame(summary: string): void {
+    const entries = this.order.map((id) => ({ playerId: id, scoreDelta: 0 }));
+    this.finalize(entries, [], summary, true);
+  }
+
+  isInSetup(): boolean {
+    return this.phase === "setup";
+  }
+
+  /** Fewer seats than the game needs: tile has no running score, so cancel. */
+  finishEarly(): void {
+    if (!this.result) this.cancelGame("인원이 부족해 게임을 마쳤어요.");
+  }
+
+  private connectedIds(): string[] {
+    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
+  }
+
+  // A passed vote ends the game: on the results screen when something was
+  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
+  private applyVote(outcome: EndVoteOutcome): void {
+    if (outcome === "passed" && !this.result) {
+      this.cancelGame("투표로 게임을 종료했어요.");
     }
   }
 

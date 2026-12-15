@@ -40,6 +40,7 @@ const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("room:sitOut"), sitOut: z.boolean(), playerId: memberId.optional() }),
   z.object({ type: z.literal("room:skipTurn") }),
   z.object({ type: z.literal("room:nudge") }),
+  z.object({ type: z.literal("room:forfeit"), clientActionId: z.string().min(1).max(64).optional() }),
   z.object({ type: z.literal("game:action"), action: gameAction }),
 ]);
 
@@ -56,10 +57,9 @@ export const peekClientActionId = (raw: unknown): string | undefined => {
   if (typeof raw !== "object" || raw === null) {
     return undefined;
   }
+  // game:action carries it in `action`, room:forfeit at the top level
   const action: unknown = (raw as { action?: unknown }).action;
-  if (typeof action !== "object" || action === null) {
-    return undefined;
-  }
-  const id: unknown = (action as { clientActionId?: unknown }).clientActionId;
+  const holder: unknown = typeof action === "object" && action !== null ? action : raw;
+  const id: unknown = (holder as { clientActionId?: unknown }).clientActionId;
   return typeof id === "string" && id.length > 0 && id.length <= 64 ? id : undefined;
 };

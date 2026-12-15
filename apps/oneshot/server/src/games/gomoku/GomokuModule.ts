@@ -129,7 +129,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     const isTimeout = action.type === GOMOKU_ACTIONS.timeout;
     if (this.result) {
       // A late input that crossed the end of the game: stale, not an error.
-      return isTimeout ? ok() : fail("STALE_ACTION", "이미 끝난 게임");
+      return fail("STALE_ACTION", "이미 끝난 게임");
     }
     if (isTimeout) return this.timeout(action.payload);
     // The clock already ran out: whatever arrived late, the game is over.
@@ -234,6 +234,11 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     // No ghost: the seat is vacated in the public state and the ranking.
     this.seats[color] = null;
     this.disconnectedSince[color] = null;
+  }
+
+  /** room:forfeit (catalog "module"): the game's own GOMOKU_ACTIONS.resign. */
+  forfeit(playerId: string): ActionResult {
+    return this.handleAction({ playerId, action: { type: GOMOKU_ACTIONS.resign, clientActionId: "room:forfeit" }, isHost: false });
   }
 
   isOver(): GameResult | null {
@@ -347,13 +352,15 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     return ok();
   }
 
-  /** Any client may report the clock; the server only trusts its own deadline. */
+  /** Any client may report the clock; the server only trusts its own deadline.
+   * A report that changes nothing is STALE_ACTION: no broadcast, no actionSeq
+   * bump (the room's tick ends the game at the deadline anyway). */
   private timeout(payload: unknown): ActionResult {
-    if (this.turnDeadline === null) return ok(); // no limit
+    const stale = fail("STALE_ACTION", "시간이 남아 있음");
+    if (this.turnDeadline === null) return stale; // no limit
     const turnNumber = (payload as { turnNumber?: unknown } | null | undefined)?.turnNumber;
-    if (typeof turnNumber !== "number" || turnNumber !== this.turnNumber) return ok(); // stale
-    this.expireIfLate();
-    return ok();
+    if (typeof turnNumber !== "number" || turnNumber !== this.turnNumber) return stale;
+    return this.expireIfLate() ? ok() : stale;
   }
 
   // ------------------------------------------------------------ helpers

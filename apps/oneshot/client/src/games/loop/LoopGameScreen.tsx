@@ -15,10 +15,9 @@ import {
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
-import { Button, Chip, ConfirmDialog } from "../../ui/kit";
-import { useCountdown } from "../../ui/useCountdown";
-import { ActionDock, GameFrame, WatchView, seatsFromRoom } from "../frame";
-import type { FrameMenuItem, FrameStatus, WatchEntry } from "../frame";
+import { Button, Chip } from "../../ui/kit";
+import { ActionDock, GameFrame, WatchView, seatsFromRoom, useEndVote, useSendGameAction } from "../frame";
+import type { FrameStatus, WatchEntry } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "../sudoku/options";
 
@@ -352,11 +351,19 @@ const loopStandings = (
 
 export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
-  const send = useRoomStore((s) => s.send);
-  const errorSeq = useRoomStore((s) => s.errorSeq);
+  const sendGameAction = useSendGameAction();
+  // bumps when the server refuses one of my actions
+  const rejectSeq = useRoomStore((s) => s.rejectSeq);
   const pub = roomState.activeGame?.publicState as LoopPublicState | undefined;
-  const voteCooldown = useCountdown(pub?.endVoteCooldownUntil ?? null);
-  const [confirmGiveUp, setConfirmGiveUp] = useState(false);
+  const vote = useEndVote({
+    vote: pub?.phase === "play" ? pub.endVote : null,
+    cooldownUntil: pub?.endVoteCooldownUntil ?? null,
+    seated: Array.isArray(pub?.players) && pub.players.some((p) => p.playerId === currentPlayerId),
+    open: pub?.phase === "play",
+    proposeType: LOOP_ACTIONS.proposeEnd,
+    voteType: LOOP_ACTIONS.voteEnd,
+    currentPlayerId,
+  });
   const frame = { gameId: "loop" as const, roomState, currentPlayerId, className: "scr--loop" };
 
   const n = pub?.size ?? 0;
@@ -384,13 +391,13 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       setLocal(null);
     }
   }, [serverSeq]);
-  const seenError = useRef(errorSeq);
+  const seenReject = useRef(rejectSeq);
   useEffect(() => {
-    if (seenError.current === errorSeq) return;
-    seenError.current = errorSeq;
+    if (seenReject.current === rejectSeq) return;
+    seenReject.current = rejectSeq;
     expected.current = serverSeq;
     setLocal(null);
-  }, [errorSeq, serverSeq]);
+  }, [rejectSeq, serverSeq]);
 
   if (!pub || !Array.isArray(pub.clues) || !Array.isArray(pub.players) || n === 0) {
     return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
@@ -407,8 +414,8 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const watching = !!watch && pub.phase === "play" && (!seated || done || gaveUp);
   const solving = pub.players.filter((p) => p.status === "playing").length;
 
-  const act = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  // line strokes are race inputs on my own board: no basedOnSeq, nothing waits on them
+  const act = (type: string, payload?: unknown) => sendGameAction(type, payload, { track: false });
 
   const apply = (changes: Change[], record: boolean) => {
     if (changes.length === 0) return;
@@ -449,31 +456,6 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         }
       : { title: fmt(t("loop.status.waiting"), { n: solving }), end: <Elapsed from={pub.startedAt} /> };
 
-  const vote = pub.phase === "play" ? (pub.endVote ?? null) : null;
-  const connectedIds = pub.players
-    .map((p) => p.playerId)
-    .filter((id) => roomState.players[id]?.connectionStatus === "online");
-  const menu: FrameMenuItem[] =
-    me && pub.phase === "play"
-      ? [
-          {
-            id: "endVote",
-            label: t("frame.menu.endVote"),
-            icon: "flag",
-            disabled: vote !== null || voteCooldown > 0,
-            sub: vote
-              ? t("error.detail.voteOpen")
-              : voteCooldown > 0
-                ? fmt(t("frame.vote.cooldown"), { s: voteCooldown })
-                : undefined,
-            onSelect: () => act(LOOP_ACTIONS.proposeEnd),
-          },
-          ...(!readOnly
-            ? [{ id: "giveUp", label: t("race.giveUp"), icon: "close" as const, onSelect: () => setConfirmGiveUp(true) }]
-            : []),
-        ]
-      : [];
-
   const seatCount = (id: string): string => {
     const p = tally.get(id);
     if (!p) return "";
@@ -484,18 +466,17 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   return (
     <GameFrame
       {...frame}
-      menu={menu}
-      endVote={
-        vote
-          ? {
-              agree: connectedIds.filter((id) => vote.votes[id] === true).length,
-              connected: connectedIds.length,
-              needed: Math.floor(connectedIds.length / 2) + 1,
-              voted: !!currentPlayerId && currentPlayerId in vote.votes,
-              onVote: me ? (agree) => act(LOOP_ACTIONS.voteEnd, { agree }) : undefined,
-            }
-          : null
-      }
+      menu={vote.menu}
+      endVote={vote.endVote}
+      // 포기 = the room's 기권 (room:forfeit → this game's give-up): watch the rest
+      forfeit={{
+        available: !readOnly,
+        label: t("race.giveUp"),
+        title: t("race.giveUp.title"),
+        body: t("race.giveUp.body"),
+        confirmLabel: t("race.giveUp.confirm"),
+        cancelLabel: t("race.giveUp.cancel"),
+      }}
       subtitle={[fmt(t("loop.size"), { n }), t(`loop.difficulty.${pub.difficulty}`), pub.finish === "first" ? t("race.chip.first") : null].filter(Boolean).join(" · ")}
       status={status}
       stageBare
@@ -539,18 +520,6 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           onUndo={onUndo}
         />
       )}
-      <ConfirmDialog
-        open={confirmGiveUp && !readOnly}
-        onClose={() => setConfirmGiveUp(false)}
-        onConfirm={() => {
-          setConfirmGiveUp(false);
-          act(LOOP_ACTIONS.giveUp);
-        }}
-        title={t("race.giveUp.title")}
-        body={t("race.giveUp.body")}
-        confirmLabel={t("race.giveUp.confirm")}
-        cancelLabel={t("race.giveUp.cancel")}
-      />
     </GameFrame>
   );
 };

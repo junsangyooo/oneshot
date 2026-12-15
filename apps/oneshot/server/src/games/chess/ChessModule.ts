@@ -197,10 +197,10 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     }
 
     // `flag` is a pure nudge from any client (spectators too): settle the
-    // clock and report success either way so a stale signal is harmless.
+    // clock. When nothing fell it is a no-op → STALE_ACTION, so the room
+    // neither broadcasts nor bumps actionSeq (every client sends it).
     if (type === CHESS_ACTIONS.flag) {
-      this.checkFlag();
-      return ok();
+      return !this.result && this.checkFlag() ? ok() : fail("STALE_ACTION", "시간이 남아 있음");
     }
 
     // A late input that crossed the end of the game: stale, not an error.
@@ -450,6 +450,11 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
 
   getStateFor(playerId: string): ChessPrivateState {
     return { color: this.colorOf(playerId) };
+  }
+
+  /** room:forfeit (catalog "module"): the game's own CHESS_ACTIONS.resign. */
+  forfeit(playerId: string): ActionResult {
+    return this.handleAction({ playerId, action: { type: CHESS_ACTIONS.resign, clientActionId: "room:forfeit" }, isHost: false });
   }
 
   isOver(): GameResult | null {

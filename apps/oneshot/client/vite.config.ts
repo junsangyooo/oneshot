@@ -21,7 +21,8 @@ const woff2Only = (): Plugin => ({
 // The active theme's font stylesheet must be requested before first paint,
 // and the theme is only known from localStorage. The CSP allows no inline
 // script, so a tiny external one (hashed, cached forever) runs from <head>:
-// it sets data-theme and links that theme's font CSS. The app's own
+// it sets data-theme and links that theme's font CSS (regular weight; the
+// bold weight follows once in a room, theme/fonts.ts). The app's own
 // `import("./fonts.<theme>")` later finds the <link> and adds nothing.
 const THEME_FONT_CHUNKS = { pop: "/src/theme/fonts.pop.ts", arcade: "/src/theme/fonts.arcade.ts" } as const;
 const themeFontBoot = (): Plugin => {

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RoulettePublicState, RouletteSlot } from "@oneshot/shared";
 import { ROULETTE_ACTIONS, ROULETTE_SPIN_MS } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
+import { isActingHost, isWatching } from "../../room/members";
 import { Avatar, Button, Chip, Icon, Sheet } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
-import { GameFrame, useFrame } from "../frame";
+import { GameFrame, useFrame, useSendGameAction } from "../frame";
 import type { FrameStatus, SizeBand } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { fitLabel, shortName, sliceColors, sliceLabelMode, sliceLabelRoom } from "./slices";
@@ -307,7 +307,7 @@ const RouletteStage = ({
 export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   void privateState; // roulette has no secrets — everything is public
   const t = useT();
-  const send = useRoomStore((s) => s.send);
+  const sendGameAction = useSendGameAction();
 
   const pub = roomState.activeGame?.publicState as RoulettePublicState | undefined;
 
@@ -392,12 +392,15 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
   // been on screen for a moment — the engine only re-checks isOver() after an
   // action, and this game has no other input (see RouletteModule for why the
   // server also time-gates it). Any one client's signal moves the room on.
+  // (a watcher's signal would only be answered STALE_ACTION; the room clock covers them)
+  const maySignal = !isWatching(roomState, currentPlayerId) || isActingHost(roomState, currentPlayerId);
   useEffect(() => {
-    if (spinStartedAt === undefined || spinPhase === "ended" || revealSent.current === spinStartedAt) return;
+    if (!maySignal || spinStartedAt === undefined || spinPhase === "ended" || revealSent.current === spinStartedAt) return;
     const wait = spinStartedAt + ROULETTE_SPIN_MS + LANDED_HOLD_MS - Date.now();
     const fire = () => {
       revealSent.current = spinStartedAt;
-      send({ type: "game:action", action: { type: ROULETTE_ACTIONS.reveal, clientActionId: crypto.randomUUID() } });
+      // a timing signal anyone may send: nothing waits on it
+      sendGameAction(ROULETTE_ACTIONS.reveal, undefined, { track: false });
     };
     if (wait <= 0) {
       fire();
@@ -405,7 +408,7 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
     }
     const timer = setTimeout(fire, wait + 80);
     return () => clearTimeout(timer);
-  }, [spinStartedAt, spinPhase, send]);
+  }, [maySignal, spinStartedAt, spinPhase, sendGameAction]);
 
   const frame = { gameId: "roulette" as const, roomState, currentPlayerId, className: "scr--roulette" };
   if (!pub) {

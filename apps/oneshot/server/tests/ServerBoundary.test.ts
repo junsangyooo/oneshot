@@ -5,7 +5,7 @@ import { Client } from "colyseus.js";
 import type { Room } from "colyseus.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ClientToServerMessage, JoinResult, PartyRoomState, ServerEvent } from "@oneshot/shared";
-import { CLOSE_CODES, gameCatalog, ROOM_PROTOCOL_VERSION } from "@oneshot/shared";
+import { CLOSE_CODES, ROOM_PROTOCOL_VERSION } from "@oneshot/shared";
 import type { OneshotServer } from "../src/app";
 import { HELLO_BURST } from "../src/rooms/MessageRateLimiter";
 
@@ -47,8 +47,9 @@ class Bot {
   room!: Room;
   private readonly client = new Client(base.replace(/^http/, "ws"));
 
+  /** Speaks the current protocol unless `options.protocol` says otherwise. */
   async join(options: Record<string, unknown>): Promise<this> {
-    this.room = await this.client.join("party", options);
+    this.room = await this.client.join("party", { protocol: ROOM_PROTOCOL_VERSION, ...options });
     this.room.onMessage("event", (event: ServerEvent) => {
       this.events.push(event);
       if (event.type === "room:state") this.state = event.state;
@@ -330,6 +331,124 @@ describe("#2 one live connection per seat (second tab)", () => {
   });
 });
 
+describe("R1 reclaim: the owner takes a resumed seat back over the real socket", () => {
+  it("resume by name pushes the owner out; reclaim: true brings them back and closes the resumer", async () => {
+    const code = await newRoomCode();
+    const host = await new Bot().join({ roomCode: code, nickname: "host" });
+    const owner = await new Bot().join({ roomCode: code, nickname: "mina" });
+    const ownerToken = owner.joined!.reconnectToken;
+    owner.drop();
+    await host.until(() => host.state?.players[owner.playerId]?.connectionStatus === "reconnecting", "owner dropped");
+
+    const thief = await new Bot().join({ roomCode: code, nickname: "mina", resume: true });
+    expect(thief.playerId).toBe(owner.playerId);
+
+    // a plain reconnect of the pushed-out token is still refused as taken over
+    const plain = new Client(base.replace(/^http/, "ws"));
+    const refused = await plain
+      .join("party", { roomCode: code, reconnectToken: ownerToken, protocol: ROOM_PROTOCOL_VERSION })
+      .then(() => null, (error: unknown) => error as { code?: number });
+    expect(refused?.code).toBe(CLOSE_CODES.takenOver);
+
+    // the explicit reclaim takes it back
+    const back = await new Bot().join({ roomCode: code, reconnectToken: ownerToken, reclaim: true });
+    expect(back.playerId).toBe(owner.playerId);
+    expect(back.joined!.reconnectToken).toBe(ownerToken);
+    await thief.until(() => thief.closed !== null, "resumer closed");
+    expect(thief.closed).toBe(CLOSE_CODES.takenOver);
+    expect(thief.events.some((event) => event.type === "room:takenOver")).toBe(true);
+    await host.until(
+      () => host.events.some((event) => event.type === "room:notice" && event.notice.kind === "seat_reclaimed"),
+      "room told",
+    );
+
+    // the resumer's token can never reclaim from the earlier owner
+    const again = new Client(base.replace(/^http/, "ws"));
+    const denied = await again
+      .join("party", { roomCode: code, reconnectToken: thief.joined!.reconnectToken, reclaim: true, protocol: ROOM_PROTOCOL_VERSION })
+      .then(() => null, (error: unknown) => error as { code?: number });
+    expect(denied?.code).toBe(CLOSE_CODES.takenOver);
+  });
+});
+
+describe("B1 a refused join does not keep an empty room alive", () => {
+  it("the empty-room timer is still armed after a join the core refused", async () => {
+    const { matchMaker } = await import("@colyseus/core");
+    const code = await newRoomCode();
+    const client = new Client(base.replace(/^http/, "ws"));
+    const refused = await client
+      .join("party", { roomCode: code, nickname: "   ", protocol: ROOM_PROTOCOL_VERSION })
+      .then(() => null, (error: unknown) => error as { code?: number; message?: string });
+    expect(refused?.code).toBe(CLOSE_CODES.joinRejected);
+    // the close reason names the refusal, so the client can tell a full room from a bad name
+    expect(refused?.message).toBe("INVALID_NICKNAME");
+    await sleep(100);
+    const [listing] = await matchMaker.query({ name: "party", roomCode: code } as never);
+    const room = matchMaker.getLocalRoomById((listing as { roomId: string }).roomId) as unknown as {
+      emptyRoomTimer: unknown;
+    };
+    // was: cancelled at the top of onJoin and never re-armed → room + 250 ms tick forever
+    expect(room.emptyRoomTimer).not.toBeNull();
+  });
+});
+
+describe("B2 B3 joins are limited per client address and body size", () => {
+  const matchmake = (body: string | ReadableStream<Uint8Array>, headers: Record<string, string>) =>
+    fetch(`${base}/matchmake/join/party`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body,
+      ...(typeof body === "string" ? {} : { duplex: "half" }),
+    } as RequestInit);
+
+  it("a scan of room codes is cut off after 30 misses a minute — a forged CF-Connecting-IP buys no new bucket", async () => {
+    const ip = freshIp();
+    const statuses: number[] = [];
+    for (let index = 0; index < 31; index += 1) {
+      const response = await matchmake(JSON.stringify({ roomCode: `Z${index}QQ`, nickname: "scan", protocol: ROOM_PROTOCOL_VERSION }), {
+        "x-forwarded-for": ip,
+        // not from a Cloudflare edge: the header is just text a client typed
+        "cf-connecting-ip": `203.0.113.${index + 1}`,
+      });
+      statuses.push(response.status);
+      if (index === 30) expect(await response.json()).toMatchObject({ error: "RATE_LIMITED" });
+    }
+    expect(statuses.slice(0, 30).every((status) => status === 200)).toBe(true); // the matchmaker's own "not found"
+    expect(statuses[30]).toBe(429);
+    // previews of missing rooms spend the same budget
+    const preview = await fetch(`${base}/api/rooms/QQQQ/summary`, { headers: { "x-forwarded-for": ip } });
+    expect(preview.status).toBe(429);
+    // another address is untouched, and joining a room that exists is not a miss
+    const code = await newRoomCode();
+    const ok = await matchmake(JSON.stringify({ roomCode: code, nickname: "fine", protocol: ROOM_PROTOCOL_VERSION }), {
+      "x-forwarded-for": ip,
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toHaveProperty("sessionId");
+  });
+
+  it("refuses a matchmake body over 16 KB, declared or streamed (was: 30 MB buffered)", async () => {
+    const big = JSON.stringify({ roomCode: "ABCD", nickname: "x".repeat(20_000) });
+    const declared = await matchmake(big, { "x-forwarded-for": freshIp() });
+    expect(declared.status).toBe(413);
+    const chunk = new TextEncoder().encode("x".repeat(8_000));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 5) controller.close();
+        else {
+          sent += 1;
+          controller.enqueue(chunk);
+        }
+      },
+    });
+    const streamed = await matchmake(stream, { "x-forwarded-for": freshIp() }).catch(() => null);
+    // either a 413 or the socket cut mid-upload — never a seat
+    if (streamed) expect(streamed.status).toBe(413);
+    expect(await alive()).toBe(true);
+  });
+});
+
 describe("#8 #9 rooms only exist through POST /api/rooms, and are joined by code", () => {
   it("refuses to create a room over the WebSocket matchmaker", async () => {
     const client = new Client(base.replace(/^http/, "ws"));
@@ -355,9 +474,10 @@ describe("#8 #9 rooms only exist through POST /api/rooms, and are joined by code
     const code = await newRoomCode();
     const host = await new Bot().join({ roomCode: code, nickname: "host" });
     const client = new Client(base.replace(/^http/, "ws"));
-    await expect(client.join("party", { nickname: "intruder" })).rejects.toBeTruthy();
-    await expect(client.join("party", { roomCode: "", nickname: "intruder" })).rejects.toBeTruthy();
-    await expect(client.join("party", { roomCode: 7, nickname: "intruder" })).rejects.toBeTruthy();
+    const protocol = ROOM_PROTOCOL_VERSION;
+    await expect(client.join("party", { nickname: "intruder", protocol })).rejects.toBeTruthy();
+    await expect(client.join("party", { roomCode: "", nickname: "intruder", protocol })).rejects.toBeTruthy();
+    await expect(client.join("party", { roomCode: 7, nickname: "intruder", protocol })).rejects.toBeTruthy();
     await sleep(150);
     expect(Object.keys(host.state!.players)).toEqual([host.playerId]);
   });
@@ -432,19 +552,29 @@ describe("#7 the room-creation limit is per client, behind Cloudflare → proxy 
 });
 
 describe("perf: catalog off the wire, cache headers, CSP", () => {
-  it("sends the game catalog only to clients that predate protocol 2", async () => {
+  it("refuses a client older than the protocol (CLIENT_OUTDATED, 4010); nobody gets the catalog", async () => {
     const code = await newRoomCode();
-    const legacy = await new Bot().join({ roomCode: code, nickname: "old" });
-    const current = await new Bot().join({ roomCode: code, nickname: "new", protocol: ROOM_PROTOCOL_VERSION });
-    legacy.send({ type: "room:updateNickname", nickname: "old2" });
-    await current.until(() => current.state?.players[legacy.playerId]?.nickname === "old2", "broadcast");
-    await legacy.until(() => legacy.state?.players[legacy.playerId]?.nickname === "old2", "broadcast");
+    const host = await new Bot().join({ roomCode: code, nickname: "host" });
+    for (const protocol of [undefined, 1, 2]) {
+      const client = new Client(base.replace(/^http/, "ws"));
+      const options = protocol === undefined ? { roomCode: code, nickname: "old" } : { roomCode: code, nickname: "old", protocol };
+      const refusal = await client.join("party", options).then(
+        () => null,
+        (error: unknown) => error as { code?: number; message?: string },
+      );
+      expect(refusal).toMatchObject({ code: CLOSE_CODES.outdated });
+      expect(String(refusal?.message)).toContain("CLIENT_OUTDATED");
+    }
+    await sleep(100);
+    expect(Object.keys(host.state!.players)).toEqual([host.playerId]); // never seated
 
+    const current = await new Bot().join({ roomCode: code, nickname: "new" });
+    current.send({ type: "room:updateNickname", nickname: "new2" });
+    await host.until(() => host.state?.players[current.playerId]?.nickname === "new2", "broadcast");
     const states = (bot: Bot): PartyRoomState[] =>
       bot.events.flatMap((event) => (event.type === "room:state" ? [event.state] : []));
-    expect(states(current).length).toBeGreaterThan(1);
-    expect(states(current).every((state) => state.catalog === undefined)).toBe(true);
-    expect(states(legacy).every((state) => state.catalog?.length === gameCatalog.length)).toBe(true);
+    expect(states(host).length).toBeGreaterThan(1);
+    expect(states(host).every((state) => state.catalog === undefined)).toBe(true);
   });
 
   it("caches only content-hashed /assets/* forever", async () => {

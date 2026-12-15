@@ -37,7 +37,7 @@ import {
   useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameStatus } from "../frame";
-import { useLockRelease } from "../frame/useLockRelease";
+import { useActionLock, useSendGameAction } from "../frame/useGameAction";
 import type { GameScreenProps } from "../registry";
 import { OpenCard, SecretCard } from "../secret/SecretCard";
 import { readSetupMemory, useSetupMemory, writeSetupMemory } from "../frame/useSetupMemory";
@@ -520,8 +520,6 @@ const isPool = (value: unknown): value is KingCustomEntry[] =>
 export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
-  const send = useRoomStore((s) => s.send);
-  const errorSeq = useRoomStore((s) => s.errorSeq);
   const invite = useInviteActions(roomState.roomCode);
   const band = useSizeBand();
 
@@ -529,7 +527,8 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const [mode, setMode] = useSetupMemory<KingGameMode | null>("king.mode", null, isModeOrNull);
   const [pool, setPool] = useSetupMemory<KingCustomEntry[]>("king.pool", [], isPool);
   const [endOpen, setEndOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // the in-flight lock: released when the server answers (ack / refusal) or goes quiet
+  const { busy, run } = useActionLock();
 
   const pub = roomState.activeGame?.publicState as KingGamePublicState | undefined;
   const me = privateState as KingGamePrivateState | null;
@@ -556,19 +555,9 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const holdUntil = seenReveal?.at === revealAt ? seenReveal.until : 0;
   const holdOver = useRevealHold(holdUntil);
 
-  // a rejected action changes no state: release the in-flight lock on any server error too
-  useEffect(() => {
-    setBusy(false);
-  }, [pub?.phase, pub?.round, errorSeq]);
-  // …and so does a message that got no answer (reconnect / a few seconds)
-  useLockRelease(busy, () => setBusy(false));
-
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
-  const act = (type: string, payload?: unknown) => {
-    setBusy(true);
-    sendAction(type, payload);
-  };
+  const sendGameAction = useSendGameAction();
+  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
+  const act = (type: string, payload?: unknown) => run(type, payload, { gated: true });
 
   const frame = { gameId: "kinggame" as const, roomState, currentPlayerId, className: "scr--king" };
   if (!pub) return <GameFrame {...frame} adult={false} status={{ title: t("frame.loading") }} loading />;

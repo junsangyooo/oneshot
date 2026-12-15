@@ -140,8 +140,8 @@ describe("allout — turn timer", () => {
     timed.core.forTest_setTop(N("top", "red", 7), "red");
     timed.core.forTest_setHand("p0", [N("c1", "red", 3)]);
     timed.core.forTest_rearm();
-    // early hint from any client: accepted, changes nothing
-    expect(act(timed.module, "p2", ALLOUT_ACTIONS.timeout)).toMatchObject({ ok: true });
+    // early hint from any client: a no-op → STALE_ACTION (no broadcast, no seq bump)
+    expect(act(timed.module, "p2", ALLOUT_ACTIONS.timeout)).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(timed.module.getPublicState().currentTurnPlayerId).toBe("p0");
     vi.advanceTimersByTime(15_000);
     expect(act(timed.module, "p2", ALLOUT_ACTIONS.timeout)).toMatchObject({ ok: true });
@@ -585,8 +585,11 @@ describe("rummikub — server tick + skip hook", () => {
     expect(pub.currentTurnPlayerId).not.toBe(first);
     expect(pub.players.find((p) => p.playerId === first)!.handCount).toBe(handBefore + 1);
     expect(pub.turnDeadline).toBe(Date.now() + 30_000);
-    // the old client hint for the already-handled turn stays a harmless no-op
-    expect(act(module, "p1", RUMMIKUB_ACTIONS.timeout, { turnNumber: pub0.turnNumber })).toMatchObject({ ok: true });
+    // the old client hint for the already-handled turn is a no-op → STALE_ACTION
+    expect(act(module, "p1", RUMMIKUB_ACTIONS.timeout, { turnNumber: pub0.turnNumber })).toMatchObject({
+      ok: false,
+      code: "STALE_ACTION",
+    });
     expect(module.getPublicState().turnNumber).toBe(pub.turnNumber);
   });
 

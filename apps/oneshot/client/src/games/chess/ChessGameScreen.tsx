@@ -20,11 +20,13 @@ import {
   playChessMove,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
+import { isActingHost } from "../../room/members";
+import { useCountdown } from "../../ui/useCountdown";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Button, Chip, Sheet } from "../../ui/kit";
 import { ActionDock, GameFrame, useSizeBand } from "../frame";
 import type { FrameMenuItem } from "../frame";
-import { useLockRelease } from "../frame/useLockRelease";
+import { useActionPending } from "../frame/useGameAction";
 import type { GameScreenProps } from "../registry";
 import { ChessBoard } from "./ChessBoard";
 import { ChessPieceArt } from "./ChessPieces";
@@ -33,12 +35,12 @@ import {
   NameTitle,
   OfferChip,
   Offers,
-  ResignConfirm,
+  DuelActions,
   SpectatorCount,
   formatClock,
   useGameAction,
-  useNow,
   useOfferAnswers,
+  useOnDeadline,
   useServerSkew,
   watcherCount,
 } from "./duel";
@@ -79,7 +81,7 @@ const PlayerBar = ({
   isMe,
   turn,
   lead,
-  clockMs,
+  clock,
 }: {
   place: "top" | "bottom";
   color: ChessColor;
@@ -89,7 +91,7 @@ const PlayerBar = ({
   turn: boolean;
   /** material this side is ahead by (0 = not ahead) */
   lead: number;
-  clockMs: number | null;
+  clock: ClockFace | null;
 }) => {
   const t = useT();
   const id = pub.players[color];
@@ -118,16 +120,24 @@ const PlayerBar = ({
           </span>
         ) : null}
       </div>
-      {clockMs !== null ? (
-        <span
-          className={cx("ch-clock", turn && "is-run", clockMs <= URGENT_MS && "is-urgent")}
-          data-clock={color}
-          role="timer"
-        >
-          {formatClock(clockMs)}
-        </span>
-      ) : null}
+      {clock ? <ChessClock color={color} turn={turn} clock={clock} /> : null}
     </div>
+  );
+};
+
+/* ---------- clock ----------
+   A side's time left: fixed while the other side moves, and while running a
+   countdown to `deadline` (this device's clock) that re-renders only this
+   element, once a second. */
+type ClockFace = { remainingMs: number; deadline: number | null };
+
+const ChessClock = ({ color, turn, clock }: { color: ChessColor; turn: boolean; clock: ClockFace }) => {
+  const seconds = useCountdown(clock.deadline);
+  const ms = clock.deadline === null ? clock.remainingMs : seconds * 1000;
+  return (
+    <span className={cx("ch-clock", turn && "is-run", ms <= URGENT_MS && "is-urgent")} data-clock={color} role="timer">
+      {formatClock(ms)}
+    </span>
   );
 };
 
@@ -207,7 +217,6 @@ export const ChessGameScreen = ({
   const t = useT();
   const act = useGameAction();
   const band = useSizeBand();
-  const errorSeq = useRoomStore((s) => s.errorSeq);
   const linkLost = useRoomStore((s) => s.linkLost);
   const skew = useServerSkew(roomState.updatedAt);
   const pub = roomState.activeGame?.publicState as ChessPublicState | undefined;
@@ -219,44 +228,43 @@ export const ChessGameScreen = ({
       : currentPlayerId && pub?.players.b === currentPlayerId
         ? "b"
         : null);
-  const [resignOpen, setResignOpen] = useState(false);
 
-  /* my move, shown at once; dropped when the server answers (new fen) or refuses (errorSeq) */
-  const [pending, setPending] = useState<{
+  /* my move, shown at once until the server answers that move: its ack (after
+     the new fen), its refusal, or nothing for a few seconds / a reconnect
+     (a lost message must not leave the board on my optimistic position) */
+  const [held, setHeld] = useState<{
+    id: string;
     baseFen: string;
-    errorSeq: number;
     pieces: Record<ChessSquare, ChessPiece>;
     last: { from: ChessSquare; to: ChessSquare };
   } | null>(null);
+  const heldLive = useActionPending(held?.id ?? null);
   const fen = pub?.fen ?? "";
-  useEffect(() => {
-    setPending((current) => (current && (current.baseFen !== fen || current.errorSeq !== errorSeq) ? null : current));
-  }, [fen, errorSeq]);
-  // A move the server never answered (lost on a dropped link) would keep the
-  // board locked on my optimistic position: back to the server's on reconnect
-  // and after a few seconds.
-  useLockRelease(pending !== null, () => setPending(null));
+  const pending = held && heldLive && held.baseFen === fen ? held : null;
 
   const position = useMemo(() => (fen ? parseChessFen(fen) : null), [fen]);
   const ended = !pub || pub.phase === "ended";
   const clocks = pub?.clocks ?? null;
   const running = !ended && clocks?.running ? clocks.running : null;
-  const now = useNow(running !== null, 200) - skew;
-  const liveMs = (color: ChessColor): number | null => {
+  // server times → this device's clock: a running side's flag falls at runningSince + remaining (+ skew)
+  const clockOf = (color: ChessColor): ClockFace | null => {
     if (!clocks) return null;
-    const spent = running === color && clocks.runningSince !== null ? Math.max(0, now - clocks.runningSince) : 0;
-    return Math.max(0, clocks.remainingMs[color] - spent);
+    const deadline =
+      running === color && clocks.runningSince !== null ? clocks.runningSince + clocks.remainingMs[color] + skew : null;
+    return { remainingMs: Math.max(0, clocks.remainingMs[color]), deadline };
   };
 
-  // a clock I can see has run out: tell the server (it checks its own clock)
-  const runningLeft = running ? liveMs(running) : null;
+  // a clock I can see has run out: tell the server (it checks its own clock).
+  // Only a player or the acting host nudges — the room clock flags it anyway,
+  // and a watcher's send would only be answered STALE_ACTION.
+  const mayNudgeClock = !!myColor || isActingHost(roomState, currentPlayerId);
+  const flagAt = running && !linkLost && mayNudgeClock ? (clockOf(running)?.deadline ?? null) : null;
   const flaggedAt = useRef(0);
-  useEffect(() => {
-    if (runningLeft === null || runningLeft > 0 || linkLost) return;
+  useOnDeadline(flagAt, () => {
     if (Date.now() - flaggedAt.current < 1500) return;
     flaggedAt.current = Date.now();
     act(CHESS_ACTIONS.flag);
-  }, [runningLeft, linkLost, act, now]);
+  });
 
   const withdrew = useOfferAnswers({
     takebackMine: !!myColor && pub?.takebackRequest?.by === myColor,
@@ -284,8 +292,8 @@ export const ChessGameScreen = ({
     if (!position) return;
     const played = playChessMove(position, { from, to, promotion });
     if (!played) return;
-    setPending({ baseFen: fen, errorSeq, pieces: chessPieceMap(played.position), last: { from, to } });
-    act(CHESS_ACTIONS.move, promotion ? { from, to, promotion } : { from, to });
+    const id = act(CHESS_ACTIONS.move, promotion ? { from, to, promotion } : { from, to });
+    if (id) setHeld({ id, baseFen: fen, pieces: chessPieceMap(played.position), last: { from, to } });
   };
 
   /* status */
@@ -337,7 +345,6 @@ export const ChessGameScreen = ({
           sub: drawWhy ?? undefined,
           onSelect: () => act(CHESS_ACTIONS.offerDraw),
         },
-        { id: "resign", label: t("duel.resign"), icon: "close", danger: true, onSelect: () => setResignOpen(true) },
       ]
     : [];
 
@@ -412,7 +419,7 @@ export const ChessGameScreen = ({
       isMe={myColor === color}
       turn={!ended && pub.turn === color}
       lead={lead(color)}
-      clockMs={liveMs(color)}
+      clock={clockOf(color)}
     />
   );
   const panel = band === "wide" || band === "tablet";
@@ -439,6 +446,16 @@ export const ChessGameScreen = ({
       spectator={!myColor}
       menu={band === "wide" ? [] : actions}
       leaveNote={playing ? t("duel.leave.note") : undefined}
+      // 기권 = the room's forfeit (room:forfeit → this game's resignation)
+      forfeit={{
+        available: playing,
+        inMenu: band !== "wide",
+        label: t("duel.resign"),
+        title: t("duel.resign.title"),
+        body: t("duel.resign.body"),
+        confirmLabel: t("duel.resign"),
+        cancelLabel: t("duel.cancel"),
+      }}
       dock={band === "landscape" ? null : toResult}
     >
       <div className="du-stage" data-turn={pub.turn} data-plies={pub.moves.length}>
@@ -465,25 +482,8 @@ export const ChessGameScreen = ({
           {panel ? <MovePanel moves={pub.moves} /> : <MoveStrip moves={pub.moves} />}
           {offers.length > 0 ? <Offers>{offers}</Offers> : null}
         </div>
-        {band === "wide" && actions.length > 0 ? (
-          <div className="du-actions">
-            {actions.map((item) => (
-              <Button
-                key={item.id}
-                className="du-actions__btn"
-                data-item={item.id}
-                disabled={item.disabled || linkLost}
-                title={item.sub}
-                onClick={item.onSelect}
-              >
-                {item.label}
-                {item.sub ? <small className="du-actions__why">{item.sub}</small> : null}
-              </Button>
-            ))}
-          </div>
-        ) : null}
+        {band === "wide" ? <DuelActions items={actions} /> : null}
       </div>
-      <ResignConfirm open={resignOpen} onClose={() => setResignOpen(false)} onConfirm={() => act(CHESS_ACTIONS.resign)} />
     </GameFrame>
   );
 };

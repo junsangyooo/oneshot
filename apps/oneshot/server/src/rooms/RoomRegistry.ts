@@ -63,6 +63,11 @@ export class RoomRegistry {
     return this.active.get(roomCode.toUpperCase())?.summary(nickname) ?? null;
   }
 
+  /** An open room has this code (what a join by code would find). */
+  isActive(roomCode: string): boolean {
+    return this.active.has(roomCode.toUpperCase());
+  }
+
   /** Reserved by POST /api/rooms and not yet opened as a room. */
   isReserved(roomCode: string): boolean {
     return this.reserved.has(roomCode.toUpperCase());

@@ -14,7 +14,7 @@
 // validator is the whole game. It lives here so client (live highlight) and
 // server (authority) run the SAME code.
 
-import type { EndVoteTally } from "../schema/domain";
+import type { EndVoteView } from "../schema/domain";
 
 export type TileColor = "red" | "blue" | "orange" | "black";
 
@@ -196,10 +196,7 @@ export type RummikubLastEvent = {
   seq: number; // bumps every event so the client can key animations
 };
 
-export type RummikubEndVote = {
-  proposedBy: string;
-  votes: Record<string, boolean>; // playerId -> agree
-} & EndVoteTally;
+export type RummikubEndVote = EndVoteView;
 
 export type RummikubPublicState = {
   phase: RummikubPhase;

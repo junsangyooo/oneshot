@@ -79,6 +79,14 @@ export class AlloutModule
     return this.core.getCurrentActorId();
   }
 
+  isInSetup(): boolean {
+    return this.core.isInSetup();
+  }
+
+  finishEarly(): void {
+    this.core.finishEarly();
+  }
+
   isTurnTimed(): boolean {
     return this.core.isTurnTimed();
   }

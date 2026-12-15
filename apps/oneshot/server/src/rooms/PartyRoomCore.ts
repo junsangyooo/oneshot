@@ -2,8 +2,11 @@ import type {
   ClientToServerMessage,
   ErrorCode,
   ErrorDetail,
+  ForfeitRecord,
+  GameCancelReason,
   GameCatalogItem,
   GameId,
+  GameResult,
   JoinResult,
   PartyRoomState,
   PublicPlayerState,
@@ -35,7 +38,14 @@ import type { RoomSummary } from "./RoomRegistry";
 
 type SessionRecord = {
   playerId: string;
+  /** The token that holds the seat now. */
   reconnectTokenHash: string;
+  /** Tokens this seat was resumed away from, oldest first. Only the seat's
+   * ORIGINAL token (reclaimHashes[0]) may take the seat back (join option
+   * reclaim: true) — a resumer that was itself resumed away never can, so a
+   * name thief can't re-take the seat from the owner's new device. Once the
+   * original reclaims, every later token is dead (SEAT_TAKEN_OVER). */
+  reclaimHashes: string[];
   createdAt: number;
   lastSeenAt: number;
 };
@@ -60,6 +70,9 @@ export type PartyRoomCoreCallbacks = {
   /** Close this member's current socket for good: they left, or the seat was
    * resumed on another device. Called BEFORE any new socket is bound. */
   dropConnection(playerId: string, reason: "left" | "taken_over"): void;
+  /** An accepted game action (or forfeit): tell only the sender, after the
+   * state it caused went out. */
+  sendAck(playerId: string, clientActionId: string, actionSeq: number): void;
 };
 
 export type JoinFailure = {
@@ -90,6 +103,7 @@ const noopCallbacks: PartyRoomCoreCallbacks = {
   broadcastNotice: () => {},
   sendNudge: () => {},
   dropConnection: () => {},
+  sendAck: () => {},
 };
 
 // How long after the server acted for a player (timeout / skip) their own late
@@ -100,6 +114,10 @@ const STALE_AFTER_AUTO_MS = 3000;
  * refresh reconnects in a blink and must not fire two toasts at everyone. */
 export const HOST_NOTICE_GRACE_MS = 3000;
 const RECENT_ACTION_IDS = 64;
+/** New members a room takes (a resume / reconnect / reclaim always gets in).
+ * Every state change is broadcast to every member, so the cost grows with
+ * the square of the room — far above any real party. */
+export const MAX_ROOM_MEMBERS = 40;
 
 // Member maps are plain objects keyed by player id, and ids arrive from
 // clients (kick / sitOut / transferHost targets). Only OWN keys count —
@@ -136,6 +154,15 @@ export class PartyRoomCore {
   private pendingNotices: RoomNotice[] = [];
   /** "the host dropped, X stands in" — held back for HOST_NOTICE_GRACE_MS */
   private heldHostNotice: { notice: Extract<RoomNotice, { kind: "host_changed" }>; dueAt: number } | null = null;
+  /** Members who forfeited the running game ("remove" policy), oldest first. */
+  private forfeits: ForfeitRecord[] = [];
+  /** Why the game about to settle as canceled stopped (null = a vote), and
+   * who forfeited when their own room:forfeit is what left too few seats. */
+  private cancelCause: { reason: GameCancelReason; playerId?: string } | null = null;
+  /** A race game's watched boards changed since they were last sent. */
+  private watchDirty = false;
+  /** Two-seat games: who played the last one (a rematch keeps the table). */
+  private lastTableIds: string[] = [];
 
   constructor(options: PartyRoomCoreOptions) {
     const now = options.now?.() ?? Date.now();
@@ -181,6 +208,9 @@ export class PartyRoomCore {
     if (!requested) {
       return { ok: false, code: "INVALID_NICKNAME", message: "닉네임을 입력해주세요." };
     }
+    if (this.allMembers().length >= MAX_ROOM_MEMBERS) {
+      return { ok: false, code: "ROOM_FULL", message: "방이 가득 찼습니다." };
+    }
     // Nicknames are unique in a room ("민수" → "민수2"): the resume offer and
     // every "누구 차례" line rely on a name pointing at exactly one seat.
     const nickname = this.uniqueNickname(requested);
@@ -216,6 +246,7 @@ export class PartyRoomCore {
     this.sessionsByPlayerId.set(playerId, {
       playerId,
       reconnectTokenHash: hashReconnectSecret(secret, this.sessionSecret),
+      reclaimHashes: [],
       createdAt: now,
       lastSeenAt: now,
     });
@@ -236,9 +267,11 @@ export class PartyRoomCore {
   }
 
   /** JOIN.resume: take over a currently DISCONNECTED seat by its nickname from
-   * another device. The old device's token is voided (it gets SEAT_TAKEN_OVER
-   * on its next reconnect, and any socket it still holds is closed), a fresh
-   * token is issued, and the room is told. One live connection per seat. */
+   * another device. The old device's token stops holding the seat (it gets
+   * SEAT_TAKEN_OVER on a plain reconnect, and any socket it still holds is
+   * closed) but stays a RECLAIM token: with `reclaim: true` it can take the
+   * seat back. A fresh token is issued, and the room is told. One live
+   * connection per seat. */
   resume(input: { nickname?: string }): JoinOutcome | JoinFailure {
     const nickname = this.parseNickname(input.nickname);
     const player = nickname ? this.findResumeCandidate(nickname) : null;
@@ -249,6 +282,7 @@ export class PartyRoomCore {
 
     this.callbacks.dropConnection(player.id, "taken_over");
     this.supersededTokenHashes.add(session.reconnectTokenHash);
+    session.reclaimHashes.push(session.reconnectTokenHash);
     const secret = createReconnectSecret();
     session.reconnectTokenHash = hashReconnectSecret(secret, this.sessionSecret);
     this.bringOnline(player, session);
@@ -275,7 +309,9 @@ export class PartyRoomCore {
     return parsed ? this.findResumeCandidate(parsed) !== null : false;
   }
 
-  reconnect(input: { reconnectToken: string }): JoinOutcome | JoinFailure {
+  /** reclaim: the seat's ORIGINAL token, pushed out by a resume, takes the
+   * seat back from whoever holds it now. No other pushed-out token reclaims. */
+  reconnect(input: { reconnectToken: string; reclaim?: boolean }): JoinOutcome | JoinFailure {
     const envelope = decodeReconnectToken(input.reconnectToken);
     if (!envelope || envelope.roomCode !== this.roomState.roomCode) {
       return {
@@ -288,6 +324,14 @@ export class PartyRoomCore {
     const session = [...this.sessionsByPlayerId.values()].find((candidate) =>
       verifyReconnectSecret(envelope.secret, this.sessionSecret, candidate.reconnectTokenHash),
     );
+    if (!session && input.reclaim === true) {
+      for (const candidate of this.sessionsByPlayerId.values()) {
+        const original = candidate.reclaimHashes[0];
+        if (original !== undefined && verifyReconnectSecret(envelope.secret, this.sessionSecret, original)) {
+          return this.reclaim(candidate, input.reconnectToken);
+        }
+      }
+    }
     if (!session) {
       const takenOver = [...this.supersededTokenHashes].some((hash) =>
         verifyReconnectSecret(envelope.secret, this.sessionSecret, hash),
@@ -319,6 +363,37 @@ export class PartyRoomCore {
         roomCode: this.roomState.roomCode,
         playerId: session.playerId,
         reconnectToken: input.reconnectToken,
+      },
+      isNew: false,
+    };
+  }
+
+  /** The seat goes back to its original token: the device holding it now is
+   * told and closed (room:takenOver), every token issued after the original
+   * is dead for good, and the room is told. */
+  private reclaim(session: SessionRecord, reconnectToken: string): JoinOutcome | JoinFailure {
+    const player = this.member(session.playerId);
+    const hash = session.reclaimHashes[0];
+    if (!player || hash === undefined) {
+      return { ok: false, code: "RECONNECT_FAILED", message: "플레이어를 복원할 수 없습니다." };
+    }
+    this.callbacks.dropConnection(player.id, "taken_over");
+    this.supersededTokenHashes.add(session.reconnectTokenHash);
+    session.reconnectTokenHash = hash;
+    session.reclaimHashes = [];
+    this.bringOnline(player, session);
+    this.pendingNotices.push({ kind: "seat_reclaimed", playerId: player.id, nickname: player.nickname });
+
+    this.reconcileHost();
+    this.touch();
+    this.broadcastEverything();
+    return {
+      ok: true,
+      result: {
+        roomId: this.roomState.roomId,
+        roomCode: this.roomState.roomCode,
+        playerId: player.id,
+        reconnectToken,
       },
       isNew: false,
     };
@@ -363,6 +438,7 @@ export class PartyRoomCore {
    * runs any expired deadline (turn timer, dealing window, forced move). */
   tick(): void {
     this.flushHeldHostNotice();
+    this.flushWatchStates();
     const game = this.activeGame;
     if (!game?.tick || this.roomState.phase !== "game") {
       return;
@@ -402,6 +478,9 @@ export class PartyRoomCore {
         return;
       case "room:nudge":
         this.nudge(playerId);
+        return;
+      case "room:forfeit":
+        this.forfeit(playerId, typeof message.clientActionId === "string" ? message.clientActionId : undefined);
         return;
       case "room:updateNickname":
         this.updateNickname(playerId, message.nickname);
@@ -462,12 +541,26 @@ export class PartyRoomCore {
     return undefined;
   }
 
-  /** Race games: the actor's change also reaches whoever is watching boards. */
-  private sendWatchStates(exceptPlayerId: string | null): void {
+  /** Race games: the actor's private change also reaches whoever is watching
+   * boards — but coalesced: marked here, sent on the next room tick (≤ 4/s per
+   * room, always the latest state). One note toggle used to fan out to every
+   * watcher at once (11 messages, 36 KB with 4 done + 6 spectators). */
+  private markWatchDirty(): void {
     const game = this.activeGame;
     if (!game || this.roomState.phase !== "game") return;
+    if ((game.getWatchers?.().length ?? 0) > 0 || (game.getSpectatorState && Object.keys(this.spectators).length > 0)) {
+      this.watchDirty = true;
+    }
+  }
+
+  private flushWatchStates(): void {
+    if (!this.watchDirty) return;
+    this.watchDirty = false;
+    const game = this.activeGame;
+    // the game ended (or a full broadcast went out) since: nothing to send
+    if (!game || this.roomState.phase !== "game") return;
     for (const watcherId of game.getWatchers?.() ?? []) {
-      if (watcherId !== exceptPlayerId && this.isParticipant(watcherId)) {
+      if (this.isParticipant(watcherId)) {
         this.callbacks.sendPrivateState(watcherId, game.getStateFor(watcherId));
       }
     }
@@ -566,7 +659,8 @@ export class PartyRoomCore {
       return;
     }
     if (this.roomState.phase === "game") {
-      this.callbacks.sendError(playerId, "GAME_ALREADY_RUNNING", "이미 게임이 진행 중입니다.");
+      // A second [시작] / [한 판 더] crossing the first on the wire: late, not wrong.
+      this.callbacks.sendError(playerId, "STALE_ACTION", "이미 게임이 진행 중입니다.");
       return;
     }
 
@@ -628,6 +722,12 @@ export class PartyRoomCore {
     this.lastAutoActed = null;
     this.waitActorId = null;
     this.waitTurnKey = null;
+    this.forfeits = [];
+    this.cancelCause = null;
+    this.watchDirty = false;
+    if (selectedGame.extraWatch) {
+      this.lastTableIds = seated.map((player) => player.id);
+    }
     this.roomState.phase = "game";
     this.roomState.activeGame = {
       gameId: module.id,
@@ -640,6 +740,13 @@ export class PartyRoomCore {
     this.refreshTurnWait(null);
     this.touch();
     this.broadcastEverything();
+    // Whoever watches this game starts with no secret: a seat's private state
+    // from the LAST game must not linger on their screen (D1).
+    if (!module.getSpectatorState) {
+      for (const spectatorId of Object.keys(this.spectators)) {
+        this.callbacks.sendPrivateState(spectatorId, null);
+      }
+    }
   }
 
   private handleGameAction(
@@ -664,9 +771,12 @@ export class PartyRoomCore {
     const isHost = playerId === this.effectiveHostPlayerId();
     // Spectators only watch. A spectating HOST keeps the host controls
     // (configure, next round…); every module still checks turn/seat itself.
+    // A spectator's game action is a tap from a seat they no longer hold
+    // (forfeited, sat out) or a clock-driven send (chess flag, roulette
+    // reveal): late, not wrong — STALE_ACTION, which clients swallow.
     const watching = this.roomState.phase === "game" && !ownEntry(this.roomState.players, playerId);
     if (watching && !isHost) {
-      this.callbacks.sendError(playerId, "INVALID_ACTION", "관전 중에는 할 수 없습니다.", actionId);
+      this.callbacks.sendError(playerId, "STALE_ACTION", "관전 중에는 할 수 없습니다.", actionId);
       return;
     }
 
@@ -691,7 +801,8 @@ export class PartyRoomCore {
     if (!result.ok) {
       this.callbacks.sendError(
         playerId,
-        this.isStaleAction(playerId, action.basedOnSeq) ? "STALE_ACTION" : result.code,
+        // a spectating host's seat-only tap is as late as anyone's
+        watching || this.isStaleAction(playerId, action.basedOnSeq) ? "STALE_ACTION" : result.code,
         result.message,
         actionId,
         result.detail,
@@ -703,13 +814,22 @@ export class PartyRoomCore {
       // Nothing public changed: update only the actor, so the table cannot
       // even tell that someone acted (no broadcast, no actionSeq bump).
       this.callbacks.sendPrivateState(playerId, this.activeGame.getStateFor(playerId));
-      this.sendWatchStates(playerId);
+      this.markWatchDirty();
+      this.ack(playerId, actionId);
       return;
     }
 
     this.afterGameChange(playerId);
     this.touch();
     this.broadcastEverything();
+    this.ack(playerId, actionId);
+  }
+
+  /** game:ack to the sender of an accepted action, after the state it caused. */
+  private ack(playerId: string, clientActionId: string | undefined): void {
+    if (clientActionId !== undefined) {
+      this.callbacks.sendAck(playerId, clientActionId, this.actionSeq);
+    }
   }
 
   // Late action: the client was looking at an older game state than the one
@@ -853,24 +973,39 @@ export class PartyRoomCore {
       return false;
     }
     if (gameResult.canceled) {
-      // Stopped early by a vote — go straight back to the (team-preserving)
-      // lobby instead of the results screen.
+      // Stopped early (a vote, or too few seats) before anything was scored —
+      // go straight back to the (team-preserving) lobby, no results screen.
+      const cause = this.cancelCause ?? { reason: "vote" as const };
       this.backToLobby();
       this.releaseSitOuts();
       // Never silent: everyone is told why they are suddenly in the lobby.
-      this.pendingNotices.push({ kind: "game_canceled" });
+      this.pendingNotices.push({ kind: "game_canceled", ...cause });
       return true;
     }
     this.roomState.activeGame = {
       ...this.roomState.activeGame,
       publicState: this.activeGame.getPublicState(),
-      result: gameResult,
+      result: this.withForfeits(gameResult),
       actionSeq: this.actionSeq,
+      ...(this.forfeits.length > 0 ? { forfeits: [...this.forfeits] } : {}),
     };
     this.roomState.phase = "results";
     this.seatSpectators();
     this.releaseSitOuts();
     return true;
+  }
+
+  /** Forfeiters ("remove" policy) rank below everyone who stayed; a later
+   * forfeit ranks above an earlier one (they held out longer). */
+  private withForfeits(result: GameResult): GameResult {
+    if (this.forfeits.length === 0) return result;
+    const gone = new Set(this.forfeits.map((record) => record.id));
+    const ranking = result.ranking.filter((entry) => !gone.has(entry.playerId));
+    const latestFirst = [...this.forfeits].sort((left, right) => right.at - left.at);
+    for (const record of latestFirst) {
+      ranking.push({ playerId: record.id, rank: ranking.length + 1, forfeited: true });
+    }
+    return { ...result, ranking, winnerPlayerIds: result.winnerPlayerIds.filter((id) => !gone.has(id)) };
   }
 
   /** The running game is still in its setup step (the host picking options,
@@ -883,7 +1018,7 @@ export class PartyRoomCore {
     if (this.roomState.phase !== "game" || !this.activeGame || !active) {
       return false;
     }
-    if ((this.activeGame.getPublicState() as { phase?: unknown } | undefined)?.phase !== "setup") {
+    if (!this.inSetup()) {
       return false;
     }
     const game = this.findCatalogItem(active.gameId);
@@ -924,6 +1059,8 @@ export class PartyRoomCore {
     this.lastAutoActed = null;
     this.waitActorId = null;
     this.waitTurnKey = null;
+    this.forfeits = [];
+    this.cancelCause = null;
     this.roomState.activeGame = {
       ...active,
       publicState: module.getPublicState(),
@@ -935,11 +1072,19 @@ export class PartyRoomCore {
     return true;
   }
 
+  /** The running game is in its setup step (GameModule.isInSetup). */
+  private inSetup(): boolean {
+    return this.activeGame?.isInSetup?.() ?? false;
+  }
+
   private backToLobby(): void {
     this.activeGame = null;
     this.roomState.phase = "lobby";
     this.roomState.activeGame = null;
     this.waitActorId = null;
+    this.forfeits = [];
+    this.cancelCause = null;
+    this.watchDirty = false;
     this.seatSpectators();
   }
 
@@ -972,9 +1117,7 @@ export class PartyRoomCore {
     }
     // From the results screen, or out of a game that is still in its SETUP
     // step (nothing dealt yet — the host picked the wrong game / options).
-    const inSetup =
-      this.roomState.phase === "game" &&
-      (this.activeGame?.getPublicState() as { phase?: unknown } | undefined)?.phase === "setup";
+    const inSetup = this.roomState.phase === "game" && this.inSetup();
     if (this.roomState.phase !== "results" && !inSetup) {
       this.callbacks.sendError(playerId, "INVALID_ACTION", "결과 화면이나 게임 설정 단계에서만 방으로 돌아갈 수 있습니다.");
       return;
@@ -1045,6 +1188,7 @@ export class PartyRoomCore {
   private removeMember(targetPlayerId: string, reason: "kicked" | "left"): void {
     const wasParticipant = this.isParticipant(targetPlayerId);
     const successor = this.nextInJoinOrder(targetPlayerId);
+    this.rememberDeparted(targetPlayerId);
 
     delete this.roomState.players[targetPlayerId];
     delete this.spectators[targetPlayerId];
@@ -1060,18 +1204,145 @@ export class PartyRoomCore {
           playerIds: this.roomState.activeGame.playerIds.filter((id) => id !== targetPlayerId),
         };
       }
-      // Removing a seat shrinks quorums — an open end vote may pass right here.
-      this.afterGameChange();
-      // The whole table is gone but people are still watching: free the room.
-      if (this.roomState.phase === "game" && this.getPlayers().length === 0) {
-        this.backToLobby();
-      }
+      // Removing a seat shrinks quorums — an open end vote may pass right here,
+      // or the module may cancel itself for too few seats: say which. Fewer
+      // seats than the game needs ends it rather than play on short-handed.
+      this.afterSeatLoss(null);
     }
 
     if (this.roomState.hostPlayerId === targetPlayerId) {
       this.roomState.hostPlayerId = successor ?? "";
       this.hostChangeReason = reason;
     }
+  }
+
+  /** Results screen: a ranked member who leaves / is kicked keeps their row
+   * (name and face) — the module is not told, the ranking stays as it was. */
+  private rememberDeparted(playerId: string): void {
+    const active = this.roomState.activeGame;
+    const player = this.member(playerId);
+    if (this.roomState.phase !== "results" || !active?.result || !player) return;
+    if (!active.result.ranking.some((entry) => entry.playerId === playerId)) return;
+    this.roomState.activeGame = {
+      ...active,
+      departed: { ...active.departed, [playerId]: { nickname: player.nickname, avatarKey: player.avatarKey } },
+    };
+  }
+
+  /** A game left with fewer seats than its catalog minimum (kicks, forfeits)
+   * ends now: with the scores so far when the game can (finishEarly), else
+   * canceled back to the lobby — "notEnoughPlayers", or "forfeit" naming the
+   * player whose own forfeit left the table short. */
+  private enforceMinPlayers(forfeitedBy: string | null): void {
+    if (!this.belowSeatFloor()) return;
+    const cause = this.seatLossCause(forfeitedBy);
+    this.cancelCause = cause;
+    if (this.getPlayers().length > 0 && !this.inSetup() && this.activeGame?.finishEarly) {
+      this.activeGame.finishEarly("notEnoughPlayers");
+      this.afterGameChange();
+    }
+    if (this.roomState.phase === "game") {
+      this.backToLobby();
+      this.releaseSitOuts();
+      this.pendingNotices.push({ kind: "game_canceled", ...cause });
+    }
+    this.cancelCause = null;
+  }
+
+  private seatLossCause(forfeitedBy: string | null): { reason: GameCancelReason; playerId?: string } {
+    return forfeitedBy ? { reason: "forfeit", playerId: forfeitedBy } : { reason: "notEnoughPlayers" };
+  }
+
+  /** The running game has fewer seats than its catalog minimum. */
+  private belowSeatFloor(): boolean {
+    const active = this.roomState.activeGame;
+    const game = active ? this.findCatalogItem(active.gameId) : null;
+    if (this.roomState.phase !== "game" || !this.activeGame || !game) return false;
+    return this.getPlayers().length < game.minPlayers;
+  }
+
+  /** A seat just left the running game (kick, leave, forfeit). The module may
+   * cancel itself right in afterGameChange — that is "notEnoughPlayers" when
+   * the table is now below the floor ("forfeit" with the forfeiter's id when
+   * it was their own forfeit), else the shrunken quorum passed an end vote. Then the
+   * floor ends a game the module kept running. */
+  private afterSeatLoss(forfeitedBy: string | null): void {
+    this.cancelCause = this.belowSeatFloor() ? this.seatLossCause(forfeitedBy) : null;
+    this.afterGameChange();
+    this.cancelCause = null;
+    this.enforceMinPlayers(forfeitedBy);
+  }
+
+  /** room:forfeit (기권). Only seated players of a running game past its
+   * setup step, and only in games whose catalog `forfeit` is not "none". */
+  private forfeit(playerId: string, clientActionId: string | undefined): void {
+    const refuse = (code: ErrorCode, message: string): void => {
+      this.callbacks.sendError(playerId, code, message, clientActionId);
+    };
+    const active = this.roomState.activeGame;
+    const game = active ? this.findCatalogItem(active.gameId) : null;
+    if (this.roomState.phase !== "game" || !this.activeGame || !active || !game) {
+      refuse("STALE_ACTION", "진행 중인 게임이 없습니다.");
+      return;
+    }
+    if (this.inSetup()) {
+      refuse("INVALID_ACTION", "설정 단계에서는 기권할 수 없습니다.");
+      return;
+    }
+    if (this.forfeits.some((record) => record.id === playerId)) {
+      // a second [기권] (double tap, crossed on the wire): already done
+      refuse("STALE_ACTION", "이미 기권했습니다.");
+      return;
+    }
+    const player = ownEntry(this.roomState.players, playerId);
+    if (!player) {
+      refuse("INVALID_ACTION", "관전 중에는 할 수 없습니다.");
+      return;
+    }
+    const policy = game.forfeit ?? "none";
+    if (policy === "none" || (policy === "module" && !this.activeGame.forfeit)) {
+      refuse("INVALID_ACTION", "이 게임은 기권할 수 없습니다.");
+      return;
+    }
+
+    if (policy === "module") {
+      // The game's own give-up / resign: the player stays at the table.
+      const result = this.activeGame.forfeit!(playerId);
+      if (!result.ok) {
+        this.callbacks.sendError(playerId, result.code, result.message, clientActionId, result.detail);
+        return;
+      }
+      this.pendingNotices.push({ kind: "player_forfeited", playerId, nickname: player.nickname });
+      // a give-up that stops the game unscored was this player's own doing
+      this.cancelCause = this.seatLossCause(playerId);
+      this.afterGameChange(playerId);
+      this.cancelCause = null;
+      this.touch();
+      this.broadcastEverything();
+      this.ack(playerId, clientActionId);
+      return;
+    }
+
+    // "remove": off the table, into the audience, ranked last.
+    this.forfeits.push({ id: playerId, nickname: player.nickname, avatarKey: player.avatarKey, at: this.now() });
+    delete this.roomState.players[playerId];
+    this.spectators[playerId] = player;
+    this.recentActionIds.delete(playerId);
+    this.activeGame.onPlayerRemoved(playerId);
+    this.roomState.activeGame = {
+      ...active,
+      playerIds: (active.playerIds ?? []).filter((id) => id !== playerId),
+      forfeits: [...this.forfeits],
+    };
+    this.pendingNotices.push({ kind: "player_forfeited", playerId, nickname: player.nickname });
+    this.afterSeatLoss(playerId);
+    this.reconcileHost();
+    this.touch();
+    this.broadcastEverything();
+    // Their hand / secret is no longer theirs to see.
+    const stillPlaying = this.roomState.phase === "game";
+    this.callbacks.sendPrivateState(playerId, stillPlaying ? (this.activeGame?.getSpectatorState?.() ?? null) : null);
+    this.ack(playerId, clientActionId);
   }
 
   /** The member who joined right after this one (wrapping to the earliest). */
@@ -1151,8 +1422,10 @@ export class PartyRoomCore {
   }
 
   /** Who would play `game` if it started now: everyone not sitting out, in
-   * seat order. A two-seat game (`extraWatch`) takes the host first and then
-   * seat order up to its maximum — the rest watch without having to sit out. */
+   * seat order. A two-seat game (`extraWatch`) with more takers keeps the last
+   * table first (a rematch of B vs C stays B vs C), then the host, then seat
+   * order up to its maximum — the rest watch without having to sit out.
+   * PartyRoomState.tableIds publishes the answer so lobbies show the same. */
   private tableFor(game: GameCatalogItem): PublicPlayerState[] {
     const willing = this.allMembers()
       .filter((player) => !player.sittingOut)
@@ -1161,8 +1434,10 @@ export class PartyRoomCore {
       return willing;
     }
     const host = this.effectiveHostPlayerId();
+    const priority = (player: PublicPlayerState): number =>
+      (this.lastTableIds.includes(player.id) ? 2 : 0) + (player.id === host ? 1 : 0);
     const chosen = [...willing]
-      .sort((left, right) => Number(right.id === host) - Number(left.id === host))
+      .sort((left, right) => priority(right) - priority(left) || left.seatIndex - right.seatIndex)
       .slice(0, game.maxPlayers);
     return chosen.sort((left, right) => left.seatIndex - right.seatIndex);
   }
@@ -1387,6 +1662,8 @@ export class PartyRoomCore {
     const state = this.publicState();
     this.callbacks.broadcastRoomState(state);
     if (this.activeGame && this.roomState.phase === "game") {
+      // every watched board goes out right here: nothing left to coalesce
+      this.watchDirty = false;
       // Private state goes to the table; spectators get only what a race
       // game offers them to watch (getSpectatorState), never a private board.
       for (const playerId of Object.keys(state.players)) {
@@ -1409,16 +1686,19 @@ export class PartyRoomCore {
         players.map((player) => [player.id, { ...player, isHost: player.id === effectiveHost }]),
       );
     const spectators = view(Object.values(this.spectators));
+    const selected = this.findCatalogItem(this.roomState.selectedGameId);
     return {
       ...this.roomState,
       players: view(this.getPlayers()),
-      activeGame: this.roomState.activeGame
-        ? {
-            ...this.roomState.activeGame,
-            publicState: this.activeGame?.getPublicState() ?? this.roomState.activeGame.publicState,
-          }
-        : null,
+      // Built once per change (afterGameChange / start / settle), never again
+      // per broadcast or snapshot.
+      activeGame: this.roomState.activeGame,
       spectators,
+      // Only two-seat games pick a table; everyone else plays (state stays small).
+      tableIds:
+        this.roomState.phase === "game" || !selected?.extraWatch
+          ? null
+          : this.tableFor(selected).map((player) => player.id),
       spectatorCount: Object.keys(spectators).length,
       selectedGameOptions: this.selectedGameOptions,
       startBlock:

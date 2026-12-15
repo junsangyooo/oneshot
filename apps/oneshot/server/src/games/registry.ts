@@ -1,4 +1,5 @@
 import type { GameId } from "@oneshot/shared";
+import { gameCatalog } from "@oneshot/shared";
 import type { GameModuleFactory } from "./GameModule";
 import { AlloutModule } from "./allout/AlloutModule";
 import { ChessModule } from "./chess/ChessModule";
@@ -32,4 +33,8 @@ const registry = new Map<GameId, GameModuleFactory>([
 
 export const getGameModule = (gameId: GameId) => registry.get(gameId)?.();
 
-export const isGameAvailable = (gameId: GameId): boolean => registry.has(gameId);
+/** A room may select and start this game: it has a module AND the catalog
+ * lists it as available (a hidden `coming_soon` game cannot be reached by a
+ * crafted message either). Module tests use getGameModule directly. */
+export const isGameAvailable = (gameId: GameId): boolean =>
+  registry.has(gameId) && gameCatalog.some((item) => item.id === gameId && item.status === "available");

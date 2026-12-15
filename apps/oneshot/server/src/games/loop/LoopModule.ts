@@ -14,9 +14,9 @@ import type {
   PublicPlayerState,
   RaceFinish,
 } from "@oneshot/shared";
-import { END_VOTE_COOLDOWN_MS, LOOP_ACTIONS, LOOP_LINE, isLoopSetPayload, sanitizeLoopOptions } from "@oneshot/shared";
+import { LOOP_ACTIONS, LOOP_LINE, isLoopSetPayload, sanitizeLoopOptions } from "@oneshot/shared";
 import type { ActionResult, GameModule } from "../GameModule";
-import { endVoteTally } from "../endVote";
+import { EndVote, type EndVoteOutcome } from "../endVote";
 import { generateLoop } from "./loopGenerator";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -68,8 +68,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
   private boards = new Map<string, Board>();
   private result: GameResult | null = null;
 
-  private endVote: { proposedBy: string; votes: Map<string, boolean> } | null = null;
-  private voteCooldownUntil = 0;
+  private readonly endVote = new EndVote(() => this.connectedIds());
   private disconnected = new Set<string>();
   private stopped = false;
 
@@ -90,8 +89,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     this.endedAt = null;
     this.finishers = 0;
     this.result = null;
-    this.endVote = null;
-    this.voteCooldownUntil = 0;
+    this.endVote.reset();
     this.disconnected = new Set();
     this.stopped = false;
   }
@@ -161,22 +159,17 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
   }
 
   private proposeEnd(playerId: string): ActionResult {
-    if (this.endVote) return fail("INVALID_ACTION", "이미 투표 진행 중", { key: "voteOpen" });
-    if (Date.now() < this.voteCooldownUntil) {
-      const seconds = Math.ceil((this.voteCooldownUntil - Date.now()) / 1000);
-      return fail("INVALID_ACTION", `부결 직후 · ${seconds}초 뒤 재발의 가능`, { key: "voteCooldown", params: { seconds } });
-    }
-    this.endVote = { proposedBy: playerId, votes: new Map([[playerId, true]]) };
-    this.resolveEndVote();
+    const refusal = this.endVote.proposeRefusal();
+    if (refusal) return refusal;
+    this.applyVote(this.endVote.propose(playerId));
     return ok();
   }
 
   private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
+    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
     const agree = (payload as { agree?: unknown } | null | undefined)?.agree;
     if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.endVote.votes.set(playerId, agree);
-    this.resolveEndVote();
+    this.applyVote(this.endVote.vote(playerId, agree));
     return ok();
   }
 
@@ -184,26 +177,11 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
   }
 
-  private resolveEndVote(): void {
-    if (!this.endVote || this.phase !== "play") {
-      this.endVote = null;
-      return;
-    }
-    const tally = endVoteTally(this.endVote.votes, this.connectedIds());
-    if (tally.connectedCount === 0) {
-      this.endVote = null;
-      return;
-    }
-    if (tally.agreeCount >= tally.needed) {
-      this.endVote = null;
+  // A passed vote stops the game: everyone still solving is ranked as they stand.
+  private applyVote(outcome: EndVoteOutcome): void {
+    if (outcome === "passed" && this.phase === "play") {
       this.stopped = true;
       this.finish();
-      return;
-    }
-    const undecided = tally.connectedCount - tally.agreeCount - tally.rejectCount;
-    if (tally.agreeCount + undecided < tally.needed) {
-      this.endVote = null;
-      this.voteCooldownUntil = Date.now() + END_VOTE_COOLDOWN_MS;
     }
   }
 
@@ -214,7 +192,7 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
 
   private finish(): void {
     this.phase = "over";
-    this.endVote = null;
+    this.endVote.close();
     this.endedAt = Date.now();
     this.result = this.buildResult();
   }
@@ -239,7 +217,11 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     });
     return {
       ranking,
-      winnerPlayerIds: raceWinners(ranking, done.length),
+      winnerPlayerIds: raceWinners(
+        ranking,
+        done.length,
+        new Set(entries.filter((e) => e.board.status === "playing").map((e) => e.playerId)),
+      ),
       summary: this.stopped ? "투표로 끝났어요." : "모두 끝났어요.",
     };
   }
@@ -266,14 +248,8 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
         };
       }),
       solution: over ? [...this.solution].sort((l, r) => l - r) : null,
-      endVote: this.endVote
-        ? {
-            proposedBy: this.endVote.proposedBy,
-            votes: Object.fromEntries(this.endVote.votes),
-            ...endVoteTally(this.endVote.votes, this.connectedIds()),
-          }
-        : null,
-      endVoteCooldownUntil: this.voteCooldownUntil > Date.now() ? this.voteCooldownUntil : null,
+      endVote: this.endVote.view(),
+      endVoteCooldownUntil: this.endVote.cooldownView(),
       stopped: this.stopped,
     };
   }
@@ -312,25 +288,27 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
   // nobody's action is awaited; a drop only changes who can vote
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    if (this.endVote) this.resolveEndVote();
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
-    if (this.endVote) this.resolveEndVote();
+    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
     this.players = this.players.filter((p) => p.id !== playerId);
     this.boards.delete(playerId);
     this.disconnected.delete(playerId);
-    if (this.endVote) {
-      this.endVote.votes.delete(playerId);
-      if (this.endVote.proposedBy === playerId) this.endVote = null;
-      else this.resolveEndVote();
-    }
+    // (a removed proposer closes the vote: no ghost id behind the proposal)
+    this.applyVote(this.endVote.removePlayer(playerId));
     this.checkAllFinished();
     if (this.result) this.result = this.buildResult();
+  }
+
+  /** room:forfeit (catalog "module"): the game's own LOOP_ACTIONS.giveUp. */
+  forfeit(playerId: string): ActionResult {
+    return this.handleAction({ playerId, action: { type: LOOP_ACTIONS.giveUp, clientActionId: "room:forfeit" }, isHost: false });
   }
 
   isOver(): GameResult | null {
@@ -339,8 +317,11 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
 }
 
 /** Race winners: the first finisher(s). Nobody finished → a single leader on
-    progress wins; a tie at the top (e.g. everyone still at the start) has no winner. */
-const raceWinners = (ranking: GameResult["ranking"], finishers: number): string[] => {
+    progress wins, but only one still solving (a vote stopped the race): someone
+    who gave up (room:forfeit too) or was knocked out never wins, and a tie at
+    the top (e.g. everyone still at the start) has no winner. */
+const raceWinners = (ranking: GameResult["ranking"], finishers: number, stillPlaying: ReadonlySet<string>): string[] => {
   const top = ranking.filter((r) => r.rank === 1).map((r) => r.playerId);
-  return finishers > 0 || top.length === 1 ? top : [];
+  if (finishers > 0) return top;
+  return top.length === 1 && stillPlaying.has(top[0]!) ? top : [];
 };

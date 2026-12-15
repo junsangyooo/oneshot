@@ -1,5 +1,5 @@
 import { isActingHost } from "../../room/members";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   LiarCategoryId,
   LiarConfigurePayload,
@@ -12,7 +12,6 @@ import {
   LIAR_CATEGORIES,
   LIAR_CATEGORY_IDS,
 } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, gameRules, useLangStore, useT } from "../../i18n";
 import { Button, Chip, ConfirmDialog, Stepper } from "../../ui/kit";
 import {
@@ -28,7 +27,7 @@ import {
 } from "../frame";
 import type { FrameMenuItem, FrameRules } from "../frame";
 import { isIntIn, useSetupMemory } from "../frame/useSetupMemory";
-import { useLockRelease } from "../frame/useLockRelease";
+import { useActionLock, useSendGameAction } from "../frame/useGameAction";
 import type { GameScreenProps } from "../registry";
 import { NoCard, SecretCard } from "../secret/SecretCard";
 
@@ -43,15 +42,15 @@ const isCategoryPick = (value: unknown): value is CategoryPick | null =>
 export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
-  const send = useRoomStore((s) => s.send);
-  const errorSeq = useRoomStore((s) => s.errorSeq);
   const band = useSizeBand();
 
   // "한 판 더" opens setup again: the last category and liar count are still picked
   const [pick, setPick] = useSetupMemory<CategoryPick | null>("liar.pick", null, isCategoryPick);
   const [liarCount, setLiarCount] = useSetupMemory<number>("liar.count", 1, isIntIn(1, 99));
   const [endOpen, setEndOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // the in-flight lock on [시작]: released when the server answers (ack / refusal) or goes quiet
+  const { busy, run } = useActionLock();
+  const sendGameAction = useSendGameAction();
 
   const gameId =
     roomState.activeGame?.gameId === "fool-liar" ? ("fool-liar" as const) : ("liar" as const);
@@ -61,15 +60,7 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const me = privateState as LiarPrivateState | null;
   const isHost = isActingHost(roomState, currentPlayerId);
 
-  // a rejected action changes no state: release the in-flight lock on any server error too
-  useEffect(() => {
-    setBusy(false);
-  }, [pub?.phase, errorSeq]);
-  // …and so does a message that got no answer (reconnect / a few seconds)
-  useLockRelease(busy, () => setBusy(false));
-
-  const sendAction = (type: string, payload?: unknown) =>
-    send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } });
+  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const rules: FrameRules | undefined = fool
     ? { paragraphs: gameRules(lang, "fool-liar") }
@@ -112,8 +103,7 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           ? LIAR_CATEGORY_IDS[Math.floor(Math.random() * LIAR_CATEGORY_IDS.length)]!
           : pick;
       const payload: LiarConfigurePayload = { categoryId, liarCount: count };
-      setBusy(true);
-      sendAction(actions.configure, payload);
+      run(actions.configure, payload, { gated: true });
     };
     const sample = (id: LiarCategoryId) =>
       `${LIAR_CATEGORIES[id]

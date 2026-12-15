@@ -20,6 +20,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultKingGameOptions,
     status: "available",
+    forfeit: "none",
   },
   {
     id: "upstage",
@@ -30,6 +31,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultUpstageOptions,
     status: "available",
+    forfeit: "remove",
   },
   {
     id: "liar",
@@ -40,6 +42,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: {},
     status: "available",
+    forfeit: "none",
   },
   {
     id: "fool-liar",
@@ -50,6 +53,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: {},
     status: "available",
+    forfeit: "none",
   },
   {
     id: "allout",
@@ -60,6 +64,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultAlloutOptions,
     status: "available",
+    forfeit: "remove",
   },
   {
     id: "dice",
@@ -71,6 +76,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultDiceOptions,
     status: "available",
+    forfeit: "remove",
   },
   {
     id: "roulette",
@@ -81,6 +87,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultRouletteOptions,
     status: "available",
+    forfeit: "none",
   },
   {
     id: "rummikub",
@@ -92,6 +99,7 @@ export const gameCatalog: GameCatalogItem[] = [
     defaultOptions: {},
     // hidden 2026-12-15: dragging lags badly on phones; back after a UI rework
     status: "coming_soon",
+    forfeit: "remove",
   },
   {
     id: "stopwatch",
@@ -102,6 +110,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultStopwatchOptions,
     status: "available",
+    forfeit: "remove",
   },
   {
     id: "sudoku",
@@ -112,6 +121,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultSudokuOptions,
     status: "available",
+    forfeit: "module",
   },
   {
     id: "loop",
@@ -122,6 +132,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultLoopOptions,
     status: "available",
+    forfeit: "module",
   },
   {
     id: "gomoku",
@@ -132,6 +143,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultGomokuOptions,
     status: "available",
+    forfeit: "module",
     extraWatch: true,
   },
   {
@@ -143,6 +155,7 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: defaultChessOptions,
     status: "available",
+    forfeit: "module",
     extraWatch: true,
   },
   {
@@ -154,5 +167,6 @@ export const gameCatalog: GameCatalogItem[] = [
     supportsJoinInProgress: false,
     defaultOptions: {},
     status: "coming_soon",
+    forfeit: "none",
   },
 ];

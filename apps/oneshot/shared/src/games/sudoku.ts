@@ -12,7 +12,7 @@
 // (index = row * 9 + col, rows/cols 0-based). Digits are 1..9, 0 = empty.
 // Pencil notes are a 9-bit mask per cell (bit d-1 set = digit d noted).
 
-import type { EndVoteTally } from "../schema/domain";
+import type { EndVoteView } from "../schema/domain";
 import type { RaceFinish } from "./race";
 
 export const SUDOKU_SIZE = 9;
@@ -107,7 +107,7 @@ export type SudokuPublicState = {
   stopped?: boolean;
 };
 
-export type SudokuEndVote = { proposedBy: string; votes: Record<string, boolean> } & EndVoteTally;
+export type SudokuEndVote = EndVoteView;
 export type SudokuVoteEndPayload = { agree: boolean };
 
 export type SudokuActionFeedbackKind =

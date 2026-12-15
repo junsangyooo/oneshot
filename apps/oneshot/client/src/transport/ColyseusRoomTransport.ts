@@ -29,6 +29,26 @@ export class JoinRefusedError extends Error {
 const KICK_CLOSE_CODE = 4006;
 const ROOM_CLOSE_CODE = 4007;
 
+/* Close codes that end a join for good: the server refused it on purpose and
+   said why. Every other close before the join completes is retried. */
+const FINAL_CLOSE_CODES: ReadonlySet<number> = new Set<number>([
+  CLOSE_CODES.joinRejected,
+  CLOSE_CODES.takenOver,
+  CLOSE_CODES.outdated,
+  CLOSE_CODES.kicked,
+  CLOSE_CODES.roomClosed,
+  CLOSE_CODES.left,
+]);
+
+/* Refusal codes the server may put in the close reason of a refused join. */
+const NAMED_REFUSALS: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+  "ROOM_FULL",
+  "ROOM_NOT_FOUND",
+  "INVALID_NICKNAME",
+  "RESUME_UNAVAILABLE",
+  "RECONNECT_FAILED",
+]);
+
 export class ColyseusRoomTransport implements RoomTransport {
   private readonly client = new Client(clientConfig.wsUrl);
   private room: Room | null = null;
@@ -50,6 +70,9 @@ export class ColyseusRoomTransport implements RoomTransport {
 
   async createRoom(input: { nickname: string; avatarKey?: string; themeId?: string }): Promise<JoinResult> {
     const response = await fetch(`${clientConfig.apiUrl}/api/rooms`, { method: "POST" });
+    if (response.status === 429) {
+      throw Object.assign(new Error("RATE_LIMITED"), { code: 429 });
+    }
     if (!response.ok) {
       throw new Error("방을 만들 수 없습니다.");
     }
@@ -91,12 +114,15 @@ export class ColyseusRoomTransport implements RoomTransport {
     return this.joinByCode({ ...input, nickname: input.nickname ?? "Guest" });
   }
 
-  async reconnect(input: { reconnectToken: string }): Promise<JoinResult> {
+  async reconnect(input: { reconnectToken: string; reclaim?: boolean }): Promise<JoinResult> {
     const roomCode = readRoomCodeFromReconnectToken(input.reconnectToken);
     if (!roomCode) {
       throw new Error("Reconnect token is invalid");
     }
-    const room = await this.joinOrExplain({ roomCode, reconnectToken: input.reconnectToken }, "RECONNECT_FAILED");
+    const room = await this.joinOrExplain(
+      { roomCode, reconnectToken: input.reconnectToken, ...(input.reclaim ? { reclaim: true } : {}) },
+      "RECONNECT_FAILED",
+    );
     return this.bindAndWaitForJoin(room);
   }
 
@@ -107,17 +133,22 @@ export class ColyseusRoomTransport implements RoomTransport {
      for this kind of join. */
   private async joinOrExplain(options: Record<string, unknown>, refusedAs: ErrorCode): Promise<Room> {
     try {
-      // protocol 2: the catalog ships in the bundle, so the server leaves it
-      // out of every room:state.
+      // protocol 3: the catalog ships in the bundle (the server leaves it out
+      // of every room:state); game:ack, room:forfeit, reclaim.
       return await this.client.join("party", { ...options, protocol: ROOM_PROTOCOL_VERSION });
     } catch (error) {
       const closeCode = (error as { code?: unknown } | null)?.code;
+      // the server names the refusal as the close reason (ROOM_FULL …)
+      const reason = (error as { message?: unknown } | null)?.message;
+      const named = typeof reason === "string" && NAMED_REFUSALS.has(reason as ErrorCode) ? (reason as ErrorCode) : null;
       const code: ErrorCode | null =
         closeCode === CLOSE_CODES.takenOver
           ? "SEAT_TAKEN_OVER"
-          : closeCode === CLOSE_CODES.joinRejected
-            ? refusedAs
-            : null;
+          : closeCode === CLOSE_CODES.outdated
+            ? "CLIENT_OUTDATED"
+            : closeCode === CLOSE_CODES.joinRejected
+              ? (named ?? refusedAs)
+              : null;
       if (!code) throw error;
       for (const handler of this.handlers) {
         handler({ type: "error", code, message: "", retryable: false });
@@ -171,9 +202,12 @@ export class ColyseusRoomTransport implements RoomTransport {
       if (!current()) return;
       // 1000 = normal close (our own consented leave); we unsubscribe before
       // leaving, so only involuntary leaves (kick / server drop) reach here.
-      // closed before the join was confirmed: whoever awaits it must not hang
+      // closed before the join was confirmed: whoever awaits it must not hang.
+      // Only a refusal the server meant is final; anything else (1006 from a
+      // network blip, a server restart) is worth another try (D2).
       if (!this.lastJoinResult && this.joinRejecters.size > 0) {
-        for (const reject of this.joinRejecters) reject(new JoinRefusedError());
+        const final = FINAL_CLOSE_CODES.has(code);
+        for (const reject of this.joinRejecters) reject(final ? new JoinRefusedError() : new Error(`closed before join (${code})`));
         this.joinRejecters.clear();
         this.joinResolvers.clear();
         return;

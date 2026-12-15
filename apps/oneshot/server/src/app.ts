@@ -15,6 +15,7 @@ import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import helmet from "helmet";
 import type { ServerConfig } from "./config/env";
 import { createClientIpResolver, EXPRESS_TRUST_PROXY, parseCidrList } from "./core/clientIp";
+import { installMatchmakeGuard } from "./rooms/matchmakeGuard";
 import {
   getRoomSummaryByCode,
   PartyRoom,
@@ -29,6 +30,11 @@ export type OneshotServerOptions = {
   createRoomLimitPerMin?: number;
   /** Room preview lookups per client address per minute. */
   summaryLimitPerMin?: number;
+  /** Matchmake requests (joins, reconnects) per client address per minute. */
+  joinLimitPerMin?: number;
+  /** Lookups of rooms that do not exist (a join by a wrong code, or a 404
+   * preview) per client address per minute — the room-code scan budget. */
+  roomMissLimitPerMin?: number;
   clientDistPath?: string;
 };
 
@@ -83,6 +89,26 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
   });
 
   gameServer.define("party", PartyRoom).filterBy(["roomCode"]);
+
+  // Colyseus answers /matchmake on the raw HTTP server, ahead of Express: give
+  // joins their own per-address limits and a body cap (matchmakeGuard.ts).
+  const joinLimiter = rateLimit({
+    windowMs: 60_000,
+    max: options.joinLimitPerMin ?? 600,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: rateKey,
+    message: { code: 429, error: "RATE_LIMITED" },
+  });
+  const roomMissLimiter = rateLimit({
+    windowMs: 60_000,
+    max: options.roomMissLimitPerMin ?? 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: rateKey,
+    message: { code: "RATE_LIMITED", error: "RATE_LIMITED", message: "잠시 후 다시 시도" },
+  });
+  installMatchmakeGuard(httpServer, { joinLimiter, missLimiter: roomMissLimiter });
   // Clients may only JOIN. Rooms are created by POST /api/rooms (rate limited,
   // server-chosen code); PartyRoom.onCreate refuses anything else as well.
   matchMaker.controller.exposedMethods = ["join"];
@@ -187,7 +213,10 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
     const nickname = typeof rawNickname === "string" ? rawNickname.slice(0, 64) : undefined;
     const summary = getRoomSummaryByCode(roomCode, nickname);
     if (!summary) {
-      response.status(404).json({ code: "ROOM_NOT_FOUND", message: "방 없음" });
+      // a miss spends the same budget as a join by a wrong code (room-code scans)
+      roomMissLimiter(request, response, () => {
+        response.status(404).json({ code: "ROOM_NOT_FOUND", message: "방 없음" });
+      });
       return;
     }
     response.json(summary);

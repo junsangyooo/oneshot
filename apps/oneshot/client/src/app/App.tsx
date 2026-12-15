@@ -8,6 +8,8 @@ import { FrameGallery } from "../games/frame/FrameGallery";
 import { Toast } from "../ui/kit";
 import { useKeyboardInset } from "../ui/useKeyboardInset";
 import { useWakeLock } from "../ui/useWakeLock";
+import { useTheme } from "../theme";
+import { loadBoldFonts } from "../theme/fonts";
 import { StateScreen, StatesGallery, kindForCode } from "../ui/states";
 import { storage } from "./storage";
 import { useRoomStore } from "./useRoomStore";
@@ -53,6 +55,10 @@ export const App = () => {
     const timer = setTimeout(preloadGameScreens, inRoom ? 0 : 2000);
     return () => clearTimeout(timer);
   }, [inRoom]);
+  // the body's bold weight is left out of the home screen's fonts (theme/fonts.ts)
+  useEffect(() => {
+    if (inRoom) loadBoldFonts(useTheme.getState().theme);
+  }, [inRoom]);
   const activeGameId = roomState?.activeGame?.gameId;
   const GameScreen = useGameScreen(activeGameId ? GAME_SCREENS[activeGameId] : undefined);
   const ownResultLoader = activeGameId ? GAME_RESULT_SCREENS[activeGameId] : undefined;
@@ -90,11 +96,24 @@ export const App = () => {
     screen = (
       <StateScreen
         kind={kind}
-        onHome={goHome}
+        onHome={() => {
+          // "home" on the taken-over page declines taking the seat back: the
+          // page must not come back on every visit (app/reclaimOffer.ts)
+          if (kind === "takenOver") {
+            // the token a resume pushed out is dead as a seat token too
+            if (storage.getReconnectToken() === storage.getReclaimToken()) storage.clearReconnectToken();
+            storage.clearReclaimToken();
+          }
+          goHome();
+        }}
         onRetry={() => {
-          // "continue here": deliberately take the seat back from the other tab
-          if (kind === "takenOver" && storage.getReconnectToken()) void reconnect({ force: true });
-          else if (kind === "takenOver") goHome();
+          // "continue here": deliberately take the seat back — from another tab
+          // of this browser (same token), or from the device that resumed it
+          // by name (the token it pushed out reclaims the seat)
+          if (kind === "takenOver" && (storage.getReclaimToken() || storage.getReconnectToken())) {
+            void reconnect({ force: true, reclaim: true });
+          } else if (kind === "takenOver") goHome();
+          else if (kind === "outdated" || kind === "outdatedNew") window.location.reload();
           else clearScreenError();
         }}
       />

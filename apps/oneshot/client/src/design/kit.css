@@ -98,9 +98,15 @@
   width: calc(var(--size-control-lg) + var(--space-inline)); height: calc(var(--size-control-lg) + var(--space-inline));
   border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control);
   background: var(--bg-raised); color: var(--text-muted);
-  font-family: var(--type-numeral-family); font-size: var(--type-heading-1-size); line-height: 1;
+  font-size: var(--type-heading-1-size); line-height: 1;
 }
-.ui-code__cell.is-filled { color: var(--text-primary); }
+/* the numeral face only on a filled cell: an empty one still makes the browser fetch it */
+.ui-code__cell.is-filled { color: var(--text-primary); font-family: var(--type-numeral-family); }
+/* the empty-cell dot is drawn, not a glyph: a "·" in the numeral face cost the
+   home screen a whole font file (both numeral faces draw it as a small square) */
+.ui-code__cell:not(.is-filled)::after {
+  content: ""; width: var(--space-snug); height: var(--space-snug); background: currentColor;
+}
 .ui-code__cells.is-focused .ui-code__cell.is-caret { border-color: var(--focus-ring); box-shadow: 0 0 0 var(--border-width-hairline) var(--focus-ring); }
 .ui-field.is-error .ui-code__cell { border-color: var(--status-error); }
 /* the real input covers the cells: it takes every tap and key, shows nothing */

@@ -3,10 +3,13 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { GameId, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, gameTitle, useLangStore, useT } from "../../i18n";
-import { Avatar, Button, Chip, ConfirmDialog, Icon, IconButton, Sheet, TopBar } from "../../ui/kit";
+import { Avatar, Button, Chip, Icon, IconButton, Sheet, TopBar } from "../../ui/kit";
 import { SettingsModal } from "../../ui/SettingsSheet";
-import { leaveBodyFor } from "../../room/RoomMenu";
-import { useFrame } from "../frame";
+import { LinkLostBar } from "../../room/LinkLostBar";
+import { RoomMenu } from "../../room/RoomMenu";
+import { useFrame, useSendGameAction } from "../frame";
+import type { FrameMenuItem } from "../frame";
+import { useCountdown } from "../../ui/useCountdown";
 
 /* =========================================================
    Two-seat board games (chess, gomoku): the parts both share.
@@ -15,28 +18,31 @@ import { useFrame } from "../frame";
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
+/** Every duel action is turn / state gated (a move, an offer, an answer):
+    it carries basedOnSeq, so one that crossed the opponent's move on the wire
+    and fails comes back STALE_ACTION (silent). Returns the clientActionId. */
 export const useGameAction = () => {
-  const send = useRoomStore((s) => s.send);
-  return useCallback(
-    (type: string, payload?: unknown) =>
-      send({ type: "game:action", action: { type, payload, clientActionId: crypto.randomUUID() } }),
-    [send],
-  );
+  const send = useSendGameAction();
+  return useCallback((type: string, payload?: unknown) => send(type, payload, { gated: true }), [send]);
 };
 
-/** wall clock that re-renders every `ms` while `active` */
-export const useNow = (active: boolean, ms = 250): number => {
-  const [now, setNow] = useState(() => Date.now());
+/** Calls `fire` once the wall clock reaches `at` (epoch ms, this device's clock),
+    then again every `retryMs` while `at` stays the same — without re-rendering
+    anything. `null` = nothing to wait for. (A clock I can see has run out: the
+    server checks its own clock and ignores a report that changes nothing.) */
+export const useOnDeadline = (at: number | null, fire: () => void, retryMs = 1500): void => {
+  const fireRef = useRef(fire);
+  fireRef.current = fire;
   useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(timer);
-  }, [active, ms]);
-  // the state only schedules re-renders; the value is read fresh so a render
-  // caused by something else (a new room state) never sees a stale clock
-  void now;
-  return Date.now();
+    if (at === null) return;
+    let timer = 0;
+    const run = () => {
+      fireRef.current();
+      timer = window.setTimeout(run, retryMs);
+    };
+    timer = window.setTimeout(run, Math.max(0, at - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [at, retryMs]);
 };
 
 export const formatClock = (ms: number): string => {
@@ -126,8 +132,8 @@ export const ClaimChip = ({
 }) => {
   const t = useT();
   const { locked } = useFrame();
-  const now = useNow(true, 500);
-  const left = since + afterMs - now;
+  // whole seconds, re-rendering on each boundary (only this chip)
+  const left = useCountdown(since + afterMs) * 1000;
   return (
     <div className="du-offer" data-offer="claim" role="group">
       <span className="du-offer__text">
@@ -180,26 +186,34 @@ export const useOfferAnswers = ({
   }, []);
 };
 
-export const ResignConfirm = ({
-  open,
-  onClose,
-  onConfirm,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onConfirm: () => void;
-}) => {
+/* Wide screens: the game's actions as a column of buttons beside the board
+   (narrower screens keep them in the ⋯ menu), then 기권 — the frame's own
+   forfeit confirm (room:forfeit), so there is one way to resign. */
+export const DuelActions = ({ items }: { items: FrameMenuItem[] }) => {
   const t = useT();
+  const { locked, openForfeit } = useFrame();
+  if (items.length === 0 && !openForfeit) return null;
   return (
-    <ConfirmDialog
-      open={open}
-      onClose={onClose}
-      onConfirm={onConfirm}
-      title={t("duel.resign.title")}
-      body={t("duel.resign.body")}
-      confirmLabel={t("duel.resign")}
-      cancelLabel={t("duel.cancel")}
-    />
+    <div className="du-actions">
+      {items.map((item) => (
+        <Button
+          key={item.id}
+          className="du-actions__btn"
+          data-item={item.id}
+          disabled={item.disabled || locked}
+          title={typeof item.sub === "string" ? item.sub : undefined}
+          onClick={item.onSelect}
+        >
+          {item.label}
+          {item.sub ? <small className="du-actions__why">{item.sub}</small> : null}
+        </Button>
+      ))}
+      {openForfeit ? (
+        <Button className="du-actions__btn" data-item="forfeit" onClick={openForfeit}>
+          {t("duel.resign")}
+        </Button>
+      ) : null}
+    </div>
   );
 };
 
@@ -235,12 +249,17 @@ export const SetupGroup = ({ label, children }: { label: string; children: React
   </section>
 );
 
-/** Who the server will seat (same rule as the server's `tableFor`): members
- * not sitting out in seat order; with more than two, the host and then seat
- * order take the two seats and everyone else watches. */
+/** Who would play if the game started now. The server says so in
+ * `roomState.tableIds` (its own rule: a rematch keeps the last two, then the
+ * host, then seat order); an older server without it falls back to that rule
+ * without the rematch memory. */
 export const useSeated = (): { members: PublicPlayerState[]; seated: PublicPlayerState[] } => {
   const roomPlayers = useRoomStore((s) => s.roomState?.players);
+  const tableIds = useRoomStore((s) => s.roomState?.tableIds);
   const members = Object.values(roomPlayers ?? {}).sort((a, b) => a.seatIndex - b.seatIndex);
+  if (Array.isArray(tableIds)) {
+    return { members, seated: members.filter((p) => tableIds.includes(p.id)) };
+  }
   const willing = members.filter((p) => !p.sittingOut);
   if (willing.length <= 2) return { members, seated: willing };
   const chosen = [...willing].sort((a, b) => Number(b.isHost) - Number(a.isHost)).slice(0, 2);
@@ -442,8 +461,11 @@ export const DuelResult = ({
   const send = useRoomStore((s) => s.send);
   const setPickerRequested = useRoomStore((s) => s.setPickerRequested);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [leaveOpen, setLeaveOpen] = useState(false);
-  const leaveRoom = useRoomStore((s) => s.leaveRoom);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // one leave question for the whole screen: RoomMenu's (in the store, like ResultsScreen)
+  const setLeaveOpen = useRoomStore((s) => s.setLeaveAsk);
+  // the socket is being recovered: nothing can be sent, the top bar says so
+  const linkLost = useRoomStore((s) => s.linkLost);
   // the host may be one of the watchers
   const me = currentPlayerId ? (roomState.players[currentPlayerId] ?? roomState.spectators?.[currentPlayerId]) : null;
   const isHost = me?.isHost ?? false;
@@ -451,11 +473,20 @@ export const DuelResult = ({
 
   return (
     <main className={cx("scr du-result", `scr--${gameId}-result`)}>
-      <TopBar
-        title={`${gameTitle(lang, gameId, gameId)} · ${t("duel.result")}`}
-        sub={`#${roomState.roomCode}`}
-        actions={<IconButton icon="gear" label={t("settings.title")} onClick={() => setSettingsOpen(true)} />}
-      />
+      {linkLost ? (
+        <LinkLostBar />
+      ) : (
+        <TopBar
+          title={`${gameTitle(lang, gameId, gameId)} · ${t("duel.result")}`}
+          sub={`#${roomState.roomCode}`}
+          actions={
+            <>
+              <IconButton icon="gear" label={t("settings.title")} onClick={() => setSettingsOpen(true)} />
+              <IconButton icon="dots" label={t("results.menu")} onClick={() => setMenuOpen(true)} />
+            </>
+          }
+        />
+      )}
       <div className="du-result__body">
         <div className="du-result__lead">
           <h1 className="du-result__headline">{headline}</h1>
@@ -463,7 +494,14 @@ export const DuelResult = ({
         </div>
         <div className="du-result__cards">
           {cards.map((card, i) => {
-            const p = card.playerId ? roomState.players[card.playerId] : null;
+            // a player who left after the game keeps a name and face (departed)
+            const p = card.playerId
+              ? (roomState.players[card.playerId] ??
+                roomState.spectators?.[card.playerId] ??
+                (roomState.activeGame?.departed?.[card.playerId]
+                  ? { id: card.playerId, ...roomState.activeGame.departed[card.playerId]! }
+                  : null))
+              : null;
             return (
               <div key={card.playerId ?? i} className={cx("du-card", `is-${card.outcome}`)} data-outcome={card.outcome}>
                 <Chip kind={card.outcome === "win" ? "turn" : "info"} className="du-card__tag">
@@ -492,6 +530,7 @@ export const DuelResult = ({
               <Button
                 size="lg"
                 className="du-result__next"
+                disabled={linkLost}
                 onClick={() => {
                   setPickerRequested(true);
                   send({ type: "room:returnToLobby" });
@@ -504,7 +543,7 @@ export const DuelResult = ({
                 icon="replay"
                 size="lg"
                 className="du-result__replay"
-                disabled={!canReplay}
+                disabled={!canReplay || linkLost}
                 onClick={() => {
                   send({ type: "room:returnToLobby" });
                   if (rematchOptions) send({ type: "room:selectGame", gameId, options: rematchOptions });
@@ -518,6 +557,7 @@ export const DuelResult = ({
               kind="ghost"
               size="sm"
               className="du-result__lobby"
+              disabled={linkLost}
               onClick={() => send({ type: "room:returnToLobby" })}
             >
               {t("results.toLobby")}
@@ -535,14 +575,11 @@ export const DuelResult = ({
           </>
         )}
       </footer>
-      <ConfirmDialog
-        open={leaveOpen}
-        onClose={() => setLeaveOpen(false)}
-        onConfirm={leaveRoom}
-        title={t("frame.leave.title")}
-        body={leaveBodyFor(t, roomState, currentPlayerId)}
-        confirmLabel={t("frame.leave.confirm")}
-        cancelLabel={t("kick.cancel")}
+      <RoomMenu
+        roomState={roomState}
+        currentPlayerId={currentPlayerId}
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
       />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </main>
