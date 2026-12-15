@@ -90,7 +90,8 @@ export const gameCatalog: GameCatalogItem[] = [
     complexity: 3,
     supportsJoinInProgress: false,
     defaultOptions: {},
-    status: "available",
+    // hidden 2026-12-15: dragging lags badly on phones; back after a UI rework
+    status: "coming_soon",
   },
   {
     id: "stopwatch",

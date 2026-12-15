@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 
+// The tile game is hidden from the picker (catalog status "coming_soon") until
+// its drag lag and UI are reworked; these journeys come back with it.
+test.skip(true, "tile game hidden: coming_soon until the UI rework");
+
 /* TILE (Rummikub) — locks in the first-time-player fixes:
    the rotate wall must never trap a desktop window, the long-press set-select
    must survive letting go, a cancelled drag must put the tiles back, and the
