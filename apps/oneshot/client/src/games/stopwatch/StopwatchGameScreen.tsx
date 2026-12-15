@@ -79,38 +79,43 @@ const pressedAt = (stamp?: number): number => {
   return stamp !== undefined && stamp > 0 && stamp <= now && now - stamp < 1000 ? stamp : now;
 };
 
+/** the running clock: two decimals, cut (not rounded) so it never runs ahead.
+    The stopped time keeps all three — its last digit is the score. */
+const formatRunning = (elapsedMs: number): string => {
+  const cs = Math.floor(Math.max(0, elapsedMs) / 10);
+  return `${Math.floor(cs / 100)}.${String(cs % 100).padStart(2, "0")}`;
+};
+
 /* My running clock. It changes every frame, so it writes its text straight into
    the DOM: neither it nor the screen re-renders while it runs. `hideAfter` (ms)
-   swaps it for "?.???" (target mode with a hidden clock); 0 = hidden from the start. */
+   swaps it for "?.??" (target mode with a hidden clock); 0 = hidden from the start. */
 const RunningClock = ({ startedAt, hideAfter }: { startedAt: number; hideAfter: number | null }) => {
-  const headRef = useRef<HTMLSpanElement | null>(null);
-  const lastRef = useRef<HTMLElement | null>(null);
+  const textRef = useRef<HTMLSpanElement | null>(null);
   const [hidden, setHidden] = useState(() => hideAfter !== null && nowMs() - startedAt >= hideAfter);
   useLayoutEffect(() => {
     if (hidden) return;
     let frame = 0;
+    let shown = "";
     const paint = () => {
       const ms = Math.max(0, nowMs() - startedAt);
       if (hideAfter !== null && ms >= hideAfter) {
         setHidden(true);
         return;
       }
-      const text = formatStopwatch(ms);
-      if (headRef.current) headRef.current.textContent = text.slice(0, -1);
-      if (lastRef.current) lastRef.current.textContent = text.slice(-1);
+      const text = formatRunning(ms);
+      // only a new hundredth touches the DOM
+      if (text !== shown && textRef.current) {
+        textRef.current.textContent = text;
+        shown = text;
+      }
       frame = requestAnimationFrame(paint);
     };
     paint();
     return () => cancelAnimationFrame(frame);
   }, [startedAt, hideAfter, hidden]);
-  if (hidden) return <span className="sw-hidden">?.???</span>;
-  // the text nodes belong to the loop above, not to React
-  return (
-    <>
-      <span ref={headRef} />
-      <b ref={lastRef} className="sw-last" />
-    </>
-  );
+  if (hidden) return <span className="sw-hidden">?.??</span>;
+  // the text node belongs to the loop above, not to React
+  return <span ref={textRef} className="sw-running" />;
 };
 
 export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) => {
@@ -355,7 +360,7 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
               ) : lastLocal !== null ? (
                 <ClockText ms={lastLocal} />
               ) : serverRunning ? (
-                <span className="sw-hidden">–.–––</span>
+                <span className="sw-hidden">–.––</span>
               ) : shownRun !== null ? (
                 <ClockText ms={shownRun} />
               ) : (

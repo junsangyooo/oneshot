@@ -59,7 +59,9 @@
   place-items: center; color: var(--text-muted); font-family: var(--type-body-family); font-weight: var(--type-body-strong-style);
   font-size: 2.9cqw; line-height: 1; pointer-events: none;
 }
-.scr--sudoku .su-note.is-hot { color: var(--text-primary); }
+/* each note digit sits in a small box of its own, so the selected / armed digit can light up there too */
+.scr--sudoku .su-note { display: grid; place-items: center; width: 1.2em; height: 1.2em; border-radius: var(--radius-tile-dense); }
+.scr--sudoku .su-note.is-hot { background: var(--accent-default); color: var(--text-on-accent); }
 .scr--sudoku .su-note.is-out { animation: su-note-out 0.4s ease-out forwards; }
 
 @keyframes su-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-14%); } 40% { transform: translateX(14%); } 60% { transform: translateX(-9%); } 80% { transform: translateX(9%); } }

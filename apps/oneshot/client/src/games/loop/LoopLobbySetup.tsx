@@ -3,7 +3,8 @@ import type { LoopDifficulty, LoopOptions } from "@oneshot/shared";
 import { LOOP_DIFFICULTIES, LOOP_SIZES, defaultLoopOptions, isRaceFinish, sanitizeLoopOptions } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Icon, Segmented, Sheet } from "../../ui/kit";
-import { useLobbyOptions, useLobbySync } from "../chess/duel";
+import { useAutoOpen, useLobbyOptions, useLobbySync } from "../chess/duel";
+import type { LobbySetupProps } from "../chess/duel";
 import { RaceFinishBlock, RaceFinishChip } from "../frame/RaceFinishSetup";
 
 const STORAGE_KEY = "oneshot.loop.options";
@@ -36,11 +37,12 @@ const parseOptions = (raw: Record<string, unknown>): LoopOptions | null =>
    su-lobby / su-setup styles): size and difficulty as chips; the host edits
    them in a sheet. Options travel with room:selectGame and are read once at
    the start, so guests see the same chips read-only. */
-export const LoopLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => {
+export const LoopLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: LobbySetupProps) => {
   const t = useT();
   const [options, setOptions] = useLobbyOptions<LoopOptions>("loop", parseOptions, loadOptions);
   const [open, setOpen] = useState(false);
   useLobbySync("loop", options, readOnly);
+  useAutoOpen({ autoOpen, readOnly, onAutoOpened }, () => setOpen(true));
 
   const patch = (part: Partial<LoopOptions>) => {
     const next = { ...options, ...part };

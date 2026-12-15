@@ -1,9 +1,17 @@
 import { isActingHost } from "../../room/members";
 import { useEffect, useRef, useState } from "react";
-import type { DicePlayerPublic, DicePublicState, DiceRoll } from "@oneshot/shared";
-import { DICE_ACTIONS, DICE_ROUNDS_DEFAULT, DICE_ROUNDS_MAX, DICE_ROUNDS_MIN } from "@oneshot/shared";
+import type { DiceMode, DicePlayerPublic, DicePublicState, DiceRoll } from "@oneshot/shared";
+import {
+  DICE_ACTIONS,
+  DICE_MODES,
+  DICE_MODE_DEFAULT,
+  DICE_ROUNDS_DEFAULT,
+  DICE_ROUNDS_MAX,
+  DICE_ROUNDS_MIN,
+  diceValue,
+} from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
-import { Avatar, Button, Chip, Icon, Stepper } from "../../ui/kit";
+import { Avatar, Button, Chip, Icon, Segmented, Stepper } from "../../ui/kit";
 import {
   ActionDock,
   FitBox,
@@ -16,7 +24,7 @@ import {
   useRevealHold,
 } from "../frame";
 import type { FrameStatus, ResultRowData, SizeBand } from "../frame";
-import { isIntIn, useSetupMemory } from "../frame/useSetupMemory";
+import { isIntIn, isOneOf, useSetupMemory } from "../frame/useSetupMemory";
 import { useActionLock, useSendGameAction } from "../frame/useGameAction";
 import { useEndVote } from "../frame/useEndVote";
 import type { GameScreenProps } from "../registry";
@@ -42,6 +50,14 @@ const PIP_CELLS: Record<number, number[]> = {
   5: [1, 3, 5, 7, 9],
   6: [1, 3, 4, 6, 7, 9],
 };
+
+/** the sign between the two dice: d1 + d2 or d1 × d2 */
+const opOf = (mode: DiceMode): string => (mode === "product" ? "×" : "+");
+/** a game state from before the mode existed counts as "sum" */
+const modeOf = (pub: DicePublicState): DiceMode => (pub.mode === "product" ? "product" : "sum");
+/** what a throw scores (the server sends it; older states only had the sum) */
+const valueOf = (pub: DicePublicState, roll: DiceRoll): number =>
+  typeof roll.value === "number" ? roll.value : diceValue(modeOf(pub), roll.d1, roll.d2);
 
 /* One flat die. value=null → the empty "?" face; rolling → tumbling through
    random faces until the real value is shown. */
@@ -105,6 +121,8 @@ type CellSize = "big" | "regular" | "mini" | "micro";
 /* One player's cell in the result grid. */
 const DiceCell = ({
   roll,
+  op,
+  value,
   size,
   isMe,
   name,
@@ -115,6 +133,10 @@ const DiceCell = ({
   onPress,
 }: {
   roll: DiceRoll | null;
+  /** "+" or "×": how the two dice make the value */
+  op: string;
+  /** what the throw scores in this game's mode */
+  value: number | null;
   size: CellSize;
   isMe: boolean;
   name: string;
@@ -187,10 +209,12 @@ const DiceCell = ({
         <div className="dc-cell__line">
           {done ? (
             <>
-              <b className="dc-cell__sum">{roll.sum}</b>
+              <b className="dc-cell__sum">{value}</b>
               {size === "mini" ? (
                 <span className="dc-cell__parts">
-                  {roll.d1}+{roll.d2}
+                  {roll.d1}
+                  {op}
+                  {roll.d2}
                 </span>
               ) : null}
             </>
@@ -215,10 +239,13 @@ const DiceCell = ({
       </div>
       <div className="dc-cell__dice">
         <Die value={stage >= 1 ? (roll?.d1 ?? null) : null} rolling={roll != null && stage < 1} />
+        <span className="dc-cell__op" aria-hidden="true">
+          {op}
+        </span>
         <Die value={stage >= 2 ? (roll?.d2 ?? null) : null} rolling={roll != null && stage < 2} />
         <span className="dc-cell__eq">
           {isMe || size === "big" ? <span className="dc-cell__eqsign">=</span> : null}
-          <b className="dc-cell__sum">{done ? roll.sum : rolling ? "?" : "–"}</b>
+          <b className="dc-cell__sum">{done ? value : rolling ? "?" : "–"}</b>
         </span>
       </div>
       {roll?.auto && done ? (
@@ -282,6 +309,8 @@ const DiceGrid = ({
     <DiceCell
       key={p.playerId}
       roll={p.roll}
+      op={opOf(modeOf(pub))}
+      value={p.roll ? valueOf(pub, p.roll) : null}
       size={size}
       isMe={p.playerId === currentPlayerId}
       name={nameOf(p.playerId)}
@@ -313,6 +342,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
 
   // setup controls (host)
   const [rounds, setRounds] = useSetupMemory<number>("dice.rounds", DICE_ROUNDS_DEFAULT, isIntIn(DICE_ROUNDS_MIN, DICE_ROUNDS_MAX));
+  const [mode, setMode] = useSetupMemory<DiceMode>("dice.mode", DICE_MODE_DEFAULT, isOneOf(DICE_MODES));
   // the in-flight lock on [굴리기] / [시작]: released when the server answers it
   // (ack, refusal, STALE) or goes quiet (lost on a dropped link)
   const { busy: rollPending, run } = useActionLock();
@@ -395,7 +425,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
                 size="lg"
                 className="dc-start"
                 loading={rollPending}
-                onClick={() => run(DICE_ACTIONS.configure, { totalRounds: rounds }, { gated: true })}
+                onClick={() => run(DICE_ACTIONS.configure, { totalRounds: rounds, mode }, { gated: true })}
               >
                 {t("frame.setup.start")}
               </Button>
@@ -408,6 +438,14 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
           isHost={isHost}
           summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
         >
+          <SetupRow label={t("dice.setup.mode")}>
+            <Segmented<DiceMode>
+              label={t("dice.setup.mode")}
+              options={DICE_MODES.map((m) => ({ value: m, label: `${t(`dice.mode.${m}`)} ${m === "product" ? "×" : "+"}` }))}
+              value={mode}
+              onChange={setMode}
+            />
+          </SetupRow>
           <SetupRow label={t("dice.setup.rounds")} hint={`${DICE_ROUNDS_MIN}~${DICE_ROUNDS_MAX}`}>
             <Stepper
               label={t("dice.setup.rounds")}
@@ -432,8 +470,9 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const left = pub.waitingOn.filter((id) => id !== currentPlayerId).length;
   const myRolling = iRolled && !mySettled;
 
+  const mode$ = modeOf(pub);
   const status: FrameStatus = showResult
-    ? { title: fmt(t("dice.roundEnd.title"), { n: pub.roundNumber }), detail: t("dice.roundEnd.sub") }
+    ? { title: fmt(t("dice.roundEnd.title"), { n: pub.roundNumber }), detail: t(`dice.roundEnd.sub.${mode$}`) }
     : pub.phase === "ended"
       ? { title: t("dice.ended") }
       : {
@@ -444,7 +483,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
               : pub.phase === "roundEnd" || (rolledCount >= total && left === 0)
                 ? t("dice.status.rolledAll")
                 : me?.roll
-                  ? fmt(t("dice.status.rolled"), { sum: me.roll.sum, n: left })
+                  ? fmt(t("dice.status.rolled"), { sum: valueOf(pub, me.roll), n: left })
                   : fmt(t("dice.status.watch"), { n: left }),
           progress: fmt(t("dice.progress"), { n: rolledCount, N: total }),
         };
@@ -480,6 +519,8 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   return (
     <GameFrame
       {...frame}
+      // 합 / 곱: the one rule that changes how every value on screen reads
+      subtitle={t(`dice.mode.${mode$}`)}
       round={inRound ? { current: pub.roundNumber, total: pub.totalRounds } : null}
       status={status}
       players={{ display: "stage" }}
@@ -504,7 +545,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   );
 };
 
-/* Round result: this round's ranking by sum (ties share a rank), the running
+/* Round result: this round's ranking by the mode's value (ties share a rank), the running
    total when the game has several rounds, and why tied players are tied. */
 const DiceRoundResult = ({
   pub,
@@ -520,6 +561,8 @@ const DiceRoundResult = ({
   const t = useT();
   const { band } = useFrame();
   const roomy = band === "tablet" || band === "wide";
+  const mode = modeOf(pub);
+  const op = opOf(mode);
   const ranked = markEnds(
     pub.players.map((p, seat) => ({ player: p, rank: p.roundRank ?? pub.players.length, seat })),
   ).sort((a, b) => a.rank - b.rank || a.seat - b.seat);
@@ -533,7 +576,7 @@ const DiceRoundResult = ({
     last,
     offline: roomState.players[p.playerId]?.connectionStatus !== "online",
     tag: p.roll?.auto ? t("dice.cell.autoTag") : null,
-    value: p.roll ? (roomy ? `${p.roll.d1}+${p.roll.d2} = ${p.roll.sum}` : p.roll.sum) : "–",
+    value: p.roll ? (roomy ? `${p.roll.d1}${op}${p.roll.d2} = ${valueOf(pub, p.roll)}` : valueOf(pub, p.roll)) : "–",
     sub: pub.totalRounds > 1 ? fmt(t("dice.roundEnd.total"), { n: p.cumulativeScore }) : null,
   }));
 
@@ -543,7 +586,9 @@ const DiceRoundResult = ({
   const note =
     tie && tie.player.roll ? (
       <div className="dc-tie">
-        <span className="dc-tie__title">{fmt(t("dice.tie"), { n: tie.rank, sum: tie.player.roll.sum })}</span>
+        <span className="dc-tie__title">
+          {fmt(t("dice.tie"), { n: tie.rank, mode: t(`dice.mode.${mode}`), v: valueOf(pub, tie.player.roll) })}
+        </span>
         {tied.length <= 3 && rows.length <= 8
           ? tied.map(({ player: p }) =>
               p.roll ? (
@@ -551,9 +596,9 @@ const DiceRoundResult = ({
                   <Avatar avatarKey={roomState.players[p.playerId]?.avatarKey} size="sm" />
                   <span className="dc-tie__name">{nameOf(p.playerId)}</span>
                   <Die value={p.roll.d1} />
-                  <span>+</span>
+                  <span>{op}</span>
                   <Die value={p.roll.d2} />
-                  <b>= {p.roll.sum}</b>
+                  <b>= {valueOf(pub, p.roll)}</b>
                 </span>
               ) : null,
             )

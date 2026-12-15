@@ -97,6 +97,59 @@ describe("DiceModule", () => {
     expect(pub.roundNumber).toBe(1);
   });
 
+  it("sum / product: missing means sum, an unknown mode is refused, the mode is public", () => {
+    const { module, players, host } = startGame(2);
+    expect(module.getPublicState().mode).toBe("sum");
+    for (const bad of ["times", 1, null, { mode: "product" }]) {
+      expect(act(module, host.id, DICE_ACTIONS.configure, { totalRounds: 2, mode: bad }, true), String(bad)).toMatchObject({
+        ok: false,
+        code: "INVALID_ACTION",
+      });
+    }
+    expect(module.getPublicState().phase).toBe("setup");
+    // a guest cannot pick it either
+    expect(act(module, players[1]!.id, DICE_ACTIONS.configure, { totalRounds: 2, mode: "product" })).toMatchObject({
+      ok: false,
+      code: "HOST_ONLY",
+    });
+    expect(act(module, host.id, DICE_ACTIONS.configure, { totalRounds: 2, mode: "product" }, true)).toMatchObject({ ok: true });
+    expect(module.getPublicState().mode).toBe("product");
+    // the next game starts over from the default
+    module.start({ players, options: {}, randomSeed: "again" });
+    expect(module.getPublicState().mode).toBe("sum");
+    configure(module, host, 1);
+    expect(module.getPublicState().mode).toBe("sum");
+  });
+
+  it("product mode: every throw scores d1 × d2 and the round ranks by it; pips still add d1 + d2", () => {
+    // find a seed where sum and product order two players differently (e.g. 6+1 vs 3×3)
+    for (let seed = 0; seed < 500; seed += 1) {
+      const { module, players, host } = startGame(4, `p${seed}`);
+      act(module, host.id, DICE_ACTIONS.configure, { totalRounds: 1, mode: "product" }, true);
+      rollAll(module, players);
+      const pub = module.getPublicState();
+      for (const p of pub.players) {
+        expect(p.roll!.value).toBe(p.roll!.d1 * p.roll!.d2);
+        expect(p.roll!.sum).toBe(p.roll!.d1 + p.roll!.d2);
+        expect(p.pipTotal).toBe(p.roll!.sum);
+        const expected = 1 + pub.players.filter((o) => o.roll!.value > p.roll!.value).length;
+        expect(p.roundRank).toBe(expected);
+      }
+      const flips = pub.players.some((a) =>
+        pub.players.some((b) => a.roll!.sum > b.roll!.sum && a.roll!.value < b.roll!.value),
+      );
+      if (flips) return; // ranked by product, not by sum, where the two disagree
+    }
+    throw new Error("no seed where sum and product disagree");
+  });
+
+  it("sum mode: the value is d1 + d2", () => {
+    const { module, players, host } = startGame(3);
+    act(module, host.id, DICE_ACTIONS.configure, { totalRounds: 1, mode: "sum" }, true);
+    rollAll(module, players);
+    for (const p of module.getPublicState().players) expect(p.roll!.value).toBe(p.roll!.d1 + p.roll!.d2);
+  });
+
   it("clamps rounds below the minimum", () => {
     const { module, host } = startGame(2);
     configure(module, host, 0);

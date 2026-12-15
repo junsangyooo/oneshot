@@ -82,7 +82,7 @@ export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) =
 |---|---|
 | **관전자** | `currentPlayerId`가 `roomState.players`에 없으면 관전이다. "관전 중" 칩, 비밀 칸·도크 제거(관전 중인 **방장**의 도크는 남긴다 — 설정·다음 라운드), 루트에 `data-watching="1"`. 나 표시는 자연히 0개 |
 | **방 나가기** | ⋯ 메뉴·뒤로가기 → 확인 → `room:leave`(자리를 버림). 방장이면 "진행은 ○○에게 넘어가요"를 덧붙인다. 재연결 배너의 [기다리지 않고 홈으로]는 자리를 남긴다 |
-| **다른 게임** | 공개 상태의 `phase`가 `"setup"`이면 방장에게 ⋯ 메뉴 항목과 `SetupStage`의 버튼으로 `room:returnToLobby` |
+| **다른 게임** | 공개 상태의 `phase`가 `"setup"`이면 방장에게 ⋯ 메뉴 항목과 `SetupStage` 설정 카드 머리의 ✕(`.gf-setup__close`)로 `room:returnToLobby` (로비에 고르기 시트가 열린다) |
 | **재촉·건너뛰기** | `roomState.turnWait`(차례 시간이 없는 대기)를 읽어 방장에게만: 상태 줄에 "○○ 끊김" + `끊김 0:07` → [건너뛰기] / [재촉하기]. 좌석 메뉴에는 잠긴 버튼 + 남은 시간 |
 | **임시 방장** | 깃발 + 아바타 위 '임시'. 좁은 좌석에서도 손패 수를 밀어내지 않는다 |
 
@@ -133,7 +133,8 @@ players={{
 
 - **설정 단계**: `<GameFrame subtitle={t("frame.setup.sub")} …><SetupStage gameId isHost summary={[…]}> <SetupRow label hint><Stepper/></SetupRow> … </SetupStage></GameFrame>`
   방장은 옵션 줄(키트 `Stepper`·`Segmented`·`Toggle`, 카드형은 `ChoiceGroup` + `ChoiceCard`)을, 참가자는 요약 칩 + 룰 3줄을 본다. 시작 버튼은 `dock`에.
-  폰·가로 폰의 방장에게는 룰 3줄을 접고 반직관 규칙 칩 + [룰 전체 보기] [다른 게임]만 남긴다(옵션이 무대를 다 쓴다).
+  방장의 옵션은 대화상자처럼 생긴 카드 하나다: 머리에 게임 이름과 ✕(설정 닫기 → 로비). 설정 화면에는 링크를 달지 않는다 — 전체 규칙은 상단바 `?`, 다른 게임은 ✕·⋯ 메뉴.
+  폰·가로 폰의 방장에게는 룰 3줄을 접고 반직관 규칙 칩만 남긴다(옵션이 무대를 다 쓴다. 전체 규칙은 상단바 `?`가 한 탭 거리).
   가로 폰에서 옵션이 많으면 설정 무대만 세로로 스크롤한다 — 플레이 화면에는 없는 예외다.
 - **손패 가림**: `const [covered, uncover] = useHandCover()` — 앱 화면으로 돌아오면 `true`. `privateZone`을 `<HandCover label onOpen={uncover} art={…} />`로
   바꾸거나(업스테이지·올아웃), 손패를 그대로 두고 `privateCover`로 덮는다(타일). 연결만 잠깐 끊긴 경우는 가리지 않는다.
@@ -152,7 +153,7 @@ players={{
 `.gf`(루트, `data-band` `data-players` `data-count` `data-watching`) · `.gf-spectating` · `.gf-status__title` · `.gf-progress` · `.gf-dock` · `.gf-stage` ·
 `.gf-players .gf-seat`(`is-turn` `is-me` `is-must` `is-off`, `data-seat`) · `.gf-more` · `.gf-vote`(`__tally` `__yes` `__no` `__voted`) ·
 ⋯ 메뉴 `role="menu"` / `role="menuitem"`(`data-item`, 기권은 `forfeit`, 투표는 `endVote`) · `.gf-reconnect` · `.gf-result .result-row`(`is-first` `is-last` `is-me`). · `.gf-wait`(끊김 시계) `.gf-nudge` `.gf-skip`(상태 줄) ·
-`.gf-seatmenu__nudge` `.gf-seatmenu__skip` `.gf-seatmenu__kick` · `.gf-leave__go` `.gf-leave__stay` · `.gf-setup__other` · `.gf-private__cover`.
+`.gf-seatmenu__nudge` `.gf-seatmenu__skip` `.gf-seatmenu__kick` · `.gf-leave__go` `.gf-leave__stay` · `.gf-setup__close` · `.gf-private__cover`.
 
 ## 7. 아직 틀 밖에 있는 것
 

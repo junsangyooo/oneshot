@@ -16,6 +16,7 @@ import {
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip } from "../../ui/kit";
+import { useInkCenter } from "../../ui/useInkCenter";
 import { ActionDock, GameFrame, WatchView, seatsFromRoom, useEndVote, useSendGameAction } from "../frame";
 import type { FrameStatus, WatchEntry } from "../frame";
 import type { GameScreenProps } from "../registry";
@@ -107,6 +108,8 @@ type BoardProps = {
   onUndo: () => void;
 };
 
+const CLUE_GLYPHS = ["0", "1", "2", "3"] as const;
+
 const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo }: BoardProps) => {
   const t = useT();
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -123,6 +126,10 @@ const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo }: BoardP
     cross: boolean;
   } | null>(null);
   const [cursor, setCursor] = useState(() => Math.floor(n / 2) * (n + 1) + Math.floor(n / 2));
+  // clue digits are placed by their measured ink, not the font's em box (see useInkCenter)
+  const [probe, setProbe] = useState<SVGTextElement | null>(null);
+  const ink = useInkCenter(probe, CLUE_GLYPHS);
+  const firstClue = clues.findIndex((clue) => clue >= 0);
 
   const shown = draft ? marks.map((v, e) => draft.get(e) ?? v) : marks;
   const counts = loopCellCounts(n, shown);
@@ -292,20 +299,23 @@ const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo }: BoardP
         onContextMenu={(event) => event.preventDefault()}
       >
         <rect className="lp-paper" x={-0.5} y={-0.5} width={unit} height={unit} />
-        {clues.map((clue, cell) =>
-          clue < 0 ? null : (
+        {clues.map((clue, cell) => {
+          if (clue < 0) return null;
+          const at = ink?.[String(clue)];
+          return (
             <text
               key={`c${cell}`}
+              ref={cell === firstClue ? setProbe : undefined}
               data-cell={cell}
               // a 0 starts out "met" (no lines yet) — only a number the lines reached steps back
-              className={`lp-clue${clue > 0 && counts[cell] === clue ? " is-met" : counts[cell]! > clue ? " is-over" : ""}`}
-              x={(cell % n) + 0.5}
-              y={Math.floor(cell / n) + 0.5}
+              className={`lp-clue${at ? " is-inked" : ""}${clue > 0 && counts[cell] === clue ? " is-met" : counts[cell]! > clue ? " is-over" : ""}`}
+              x={(cell % n) + 0.5 + (at?.dx ?? 0)}
+              y={Math.floor(cell / n) + 0.5 + (at?.dy ?? 0)}
             >
               {clue}
             </text>
-          ),
-        )}
+          );
+        })}
         {sides}
         {dots}
         {readOnly ? null : <circle className="lp-cursor" cx={cc} cy={cr} r={0.22} />}

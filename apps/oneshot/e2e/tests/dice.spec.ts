@@ -201,7 +201,8 @@ test("host end vote from round 2 ends on the results (scores so far), and 한 �
   // lobby: everyone sees the standings so far, labelled as a vote ending
   for (const page of pages) {
     await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator(".results-summary")).toHaveText("투표로 종료");
+    // how a throw counted, then that a vote cut the game short
+    await expect(page.locator(".results-summary")).toHaveText("두 눈의 합으로 순위 · 투표로 종료");
     await expect(page.locator(".results-rows .result-row")).toHaveCount(3);
   }
 
@@ -268,4 +269,87 @@ test("a disconnected player is auto-rolled so the round never stalls", async ({ 
   await expect(host.locator(".gf-result .result-row")).toHaveCount(3);
 
   for (const context of contexts.slice(0, 2)) await context.close();
+});
+
+/* 합 / 곱: the host picks the scoring in the setup; every value on screen
+   follows it, the results say which one it was, and 한 판 더 remembers it. */
+test("product mode: the host picks 곱, every throw shows d1 × d2, the results name the mode, 한 판 더 keeps it", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
+  const page = await context.newPage();
+  await createRoom(page, "혼자");
+  await pickGame(page, "주사위");
+  await page.locator(".lobby-start").click();
+  await expect(statusTitle(page)).toHaveText("게임 설정", { timeout: 10_000 });
+  // 합 is the default; the setup card has no links (rules = the top bar's ?)
+  await expect(page.getByRole("radio", { name: "합 +" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator(".gf-setup")).not.toContainText("규칙 전체 보기");
+  await page.getByRole("radio", { name: "곱 ×" }).click();
+  await page.locator(".scr--dice .gf-dock").getByRole("button", { name: "시작", exact: true }).click();
+
+  await expect(page.locator(".gf-top__title")).toHaveText("주사위 · 곱", { timeout: 10_000 });
+  await rollButton(page).click();
+  await expect(statusTitle(page)).toHaveText("라운드 1 결과", { timeout: 10_000 });
+  await expect(page.locator(".scr--dice .gf-status__detail")).toHaveText("곱이 높을수록 위");
+  await page.getByRole("button", { name: "최종 결과 보기" }).click();
+  await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".results-summary")).toContainText("두 눈의 곱으로 순위");
+
+  // 한 판 더: the setup comes back with 곱 still picked
+  await page.locator(".results-replay").click();
+  await expect(statusTitle(page)).toHaveText("게임 설정", { timeout: 10_000 });
+  await expect(page.getByRole("radio", { name: "곱 ×" })).toHaveAttribute("aria-checked", "true");
+  await context.close();
+});
+
+test("product mode: a cell's value is the product of its two dice, on every seat", async ({ browser }) => {
+  const { contexts, pages } = await openThreeSeats(browser);
+  const [host, guest] = pages as [Page, Page, Page];
+  await pickGame(host, "주사위");
+  await host.locator(".lobby-start").click();
+  await expect(statusTitle(host)).toHaveText("게임 설정", { timeout: 10_000 });
+  await host.getByRole("radio", { name: "곱 ×" }).click();
+  await host.locator(".scr--dice .gf-dock").getByRole("button", { name: "시작", exact: true }).click();
+  // only the host rolls: the round stays open, so the landed cell stays on screen
+  await rollButton(host).click();
+  for (const page of [host, guest]) {
+    const cell = page.locator(".scr--dice .dc-cell", { hasText: "호스트" });
+    await expect(cell).toHaveClass(/is-done/, { timeout: 10_000 });
+    const read = await cell.evaluate((el) => ({
+      dice: [...el.querySelectorAll(".dc-cell__dice .dc-die")].map((d) => d.querySelectorAll(".dc-die__pip").length),
+      op: el.querySelector(".dc-cell__op")?.textContent,
+      value: Number(el.querySelector(".dc-cell__sum")?.textContent),
+    }));
+    expect(read.op).toBe("×");
+    expect(read.dice).toHaveLength(2);
+    expect(read.value).toBe(read.dice[0]! * read.dice[1]!);
+    if (page === host) await expect(statusTitle(host)).toHaveText(`나는 ${read.value} · 2명 남음`);
+  }
+  for (const context of contexts) await context.close();
+});
+
+/* The setup card closes like a dialog: the host's ✕ goes back to the lobby
+   with the game picker open; guests have no ✕. */
+test("setup ✕: the host closes the setup back to the lobby's picker; guests see no ✕", async ({ browser }) => {
+  const { contexts, pages } = await openThreeSeats(browser);
+  const [host, guest] = pages as [Page, Page, Page];
+  await pickGame(host, "주사위");
+  await host.locator(".lobby-start").click();
+  await expect(statusTitle(host)).toHaveText("게임 설정", { timeout: 10_000 });
+  await expect(guest.locator(".scr--dice .gf-setup--guest")).toBeVisible();
+  await expect(guest.locator(".gf-setup__close")).toHaveCount(0);
+  const close = host.locator(".gf-setup__close");
+  await expect(close).toHaveAccessibleName("설정 닫기");
+  // a real tap target, not covered by anything
+  const box = await close.boundingBox();
+  expect(box!.width).toBeGreaterThanOrEqual(44);
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+  await close.click();
+  for (const page of pages) await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  // the host lands on the picker: inline from 1180px, a sheet below
+  await expect(host.locator(".picker").first()).toBeVisible();
+  await expect(guest.locator(".picker-sheet")).toHaveCount(0);
+  for (const context of contexts) await context.close();
 });

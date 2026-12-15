@@ -279,12 +279,11 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf-choice__sub { color: var(--text-muted); font-size: var(--type-caption-size); }
 .gf-choice__check { color: var(--highlight-default); }
 .gf-preview { display: grid; gap: var(--space-control); justify-items: start; padding: var(--space-block); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised); }
-/* host on a phone: no card chrome, the hint and the two links share what room is left */
+/* host on a phone: no card chrome, just the hint under the options */
 .gf-preview--compact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-tight) var(--space-inline); padding: 0; border: 0; background: transparent; }
 .gf[data-band="phone"] .gf-setup--host { gap: var(--space-tight); padding: var(--space-tight) var(--space-inline); }
 /* landscape phone, host: one column, so segmented options keep a 44px target */
 .gf[data-band="landscape"] .gf-setup.gf-setup--host { grid-template-columns: minmax(0, 1fr); }
-.gf-preview__links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-inline); }
 .gf-preview__lines { margin: 0; padding-left: var(--space-section); display: grid; gap: var(--space-inline); }
 /* the preview shares a narrow column on a landscape phone: its lines and the
    hint chip wrap inside it instead of running off the screen */
@@ -298,6 +297,10 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf[data-band="landscape"] .gf-preview__lines { gap: var(--space-hairline); }
 .gf-setup--host .gf-setup__options { padding: var(--space-tight) var(--space-block); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised); }
 .gf-setup--host .gf-setrow:last-child { border-bottom: 0; }
+/* the card's header, like a dialog's: the game's name and ✕ (back to the lobby) */
+.gf-setup__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); padding-bottom: var(--space-tight); border-bottom: var(--border-width) solid var(--border-default); }
+.gf-setup__title { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--type-display-family); font-weight: var(--type-display-style); font-size: var(--type-heading-2-size); line-height: 1.2; }
+.gf-setup__close { flex: 0 0 auto; }
 
 /* ---------- round result ---------- */
 .gf-result { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-inline); padding: var(--space-control); overflow: hidden; }

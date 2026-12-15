@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { SUDOKU_PEERS, sudokuCandidateMask, sudokuNoteDigits } from "../../shared/src/games/sudoku";
+import { pickGame } from "./helpers/room";
 
 /* Sudoku(스도쿠) journeys (ko locale, default pop theme).
    Requires the dev servers (client :5173 + server :2567) to be running.
@@ -21,20 +22,6 @@ import { SUDOKU_PEERS, sudokuCandidateMask, sudokuNoteDigits } from "../../share
    exactly one solution) and uses that to pick right and wrong digits. */
 
 const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
 
 const createRoom = async (page: Page, nickname: string): Promise<string> => {
   await page.goto("/");
@@ -270,6 +257,14 @@ test.describe("sudoku", () => {
     await walkTo(noteCell);
     await page.keyboard.press("Shift+Digit4");
     await expect(cell(page, noteCell).locator('.su-note[data-n="4"]')).toHaveCount(1);
+    // the selected cell's digit lights up inside the notes too (same-number highlight)
+    const four = (await readBoard(page)).findIndex((v) => v === 4);
+    if (four >= 0) {
+      await walkTo(four);
+      await expect(cell(page, noteCell).locator('.su-note.is-hot[data-n="4"]')).toHaveCount(1);
+      await walkTo(noteCell);
+      await expect(page.locator(".scr--sudoku .su-note.is-hot")).toHaveCount(0);
+    }
     await expect(mode(page, "숫자")).toHaveAttribute("aria-checked", "true");
     await page.keyboard.press("KeyM");
     await expect(mode(page, "메모")).toHaveAttribute("aria-checked", "true");
@@ -302,6 +297,26 @@ test.describe("sudoku", () => {
     await expect(progress(page)).toHaveText(`${given + 2}/81`);
     await page.keyboard.press("Escape");
     await expect(key(page, digit)).toHaveAttribute("aria-pressed", "false");
+
+    // ---- a filled cell keeps my place: tap it, press a digit (that arms the
+    // digit and lets go of the selection), then an arrow moves on from THAT
+    // cell — it used to jump to the centre ----
+    const latest = await readBoard(page);
+    const filled = latest.findIndex((v, i) => v !== 0 && i % 9 < 8 && Math.floor(i / 9) < 8 && i !== 40 && i + 1 !== 40);
+    const armable = solution.find((d, i) => latest[i] === 0)!;
+    await cell(page, filled).click();
+    await expect(cell(page, filled)).toHaveClass(/is-sel/);
+    await page.keyboard.press(`Digit${armable}`);
+    await expect(key(page, armable)).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(0);
+    await page.keyboard.press("ArrowRight");
+    expect(await selected()).toBe(filled + 1);
+    await expect(key(page, armable)).toHaveAttribute("aria-pressed", "false");
+    // Esc lets go of the selection too, not of the place
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".scr--sudoku .su-cell.is-sel")).toHaveCount(0);
+    await page.keyboard.press("ArrowDown");
+    expect(await selected()).toBe(filled + 1 + 9);
 
     // ---- H spends one of my hints on a cell ----
     await expect(page.locator(".scr--sudoku .su-hint")).toHaveText("힌트 3");

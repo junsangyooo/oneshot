@@ -108,6 +108,11 @@ test.describe("loop", () => {
       expect(n).toBe(5);
       // the same puzzle on both phones
       expect((await readPuzzle(guest)).clues).toEqual(clues);
+      // every clue is placed by its measured ink (centred in its cell in every engine), not the font box
+      for (const page of [host, guest]) {
+        const total = await page.locator(".scr--loop .lp-clue").count();
+        await expect(page.locator(".scr--loop .lp-clue.is-inked")).toHaveCount(total);
+      }
       await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("푸는 중");
 
       // ---- tap: line → ✕ → empty ----

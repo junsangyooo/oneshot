@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
+import { pickGame } from "./helpers/room";
 
 /* Gomoku(오목) journeys (ko locale, default pop theme).
    Requires the dev servers to be running (client + server).
@@ -19,20 +20,6 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    the watcher journey checks the one asymmetry (a watcher cannot place). */
 
 const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
 
 const createRoom = async (page: Page, nickname: string): Promise<string> => {
   await page.goto("/");

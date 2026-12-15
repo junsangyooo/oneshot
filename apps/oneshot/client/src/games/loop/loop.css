@@ -28,6 +28,8 @@
   fill: var(--text-primary); font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style);
   font-size: 0.58px; text-anchor: middle; dominant-baseline: central; pointer-events: none;
 }
+/* measured: x / y already put the ink's middle on the cell's middle (useInkCenter) */
+.scr--loop .lp-clue.is-inked { dominant-baseline: alphabetic; }
 /* a number its sides already satisfy steps back; one with too many lines warns */
 .scr--loop .lp-clue.is-met { fill: var(--text-muted); }
 .scr--loop .lp-clue.is-over { fill: var(--status-error); }

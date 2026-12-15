@@ -45,8 +45,19 @@ export const closeAll = async (contexts: BrowserContext[]): Promise<void> => {
   for (const context of contexts) await context.close();
 };
 
-/** lobby picker: open the game's detail, then "이 게임 고르기" */
-export const pickGame = async (host: Page, title: string): Promise<void> => {
+/** games with a lobby options card (GAME_LOBBY_SETUP) */
+export const LOBBY_SETUP_GAMES = ["스도쿠", "루프", "체스", "오목"];
+/** the lobby's wide layout (game list inline, options card in view) starts here */
+export const LOBBY_WIDE_PX = 1180;
+/** a lobby options sheet (sudoku / loop: `.su-setup`, chess / gomoku: `.du-setup`) */
+export const lobbySetupSheet = (page: Page) => page.locator(".ui-sheet.su-setup, .ui-sheet.du-setup");
+
+/** lobby picker: open the game's detail, then "이 게임 고르기". On a narrow
+    screen a game with lobby options opens its options sheet right after the
+    pick (the card is under the fold there): that sheet is checked and closed
+    unless `keepSetupOpen`. */
+export const pickGame = async (host: Page, title: string, { keepSetupOpen = false } = {}): Promise<void> => {
+  let picked = false;
   if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
     const change = host.locator(".selected-game__change");
     if (await change.isVisible()) await change.click();
@@ -56,8 +67,17 @@ export const pickGame = async (host: Page, title: string): Promise<void> => {
       )
       .click();
     await host.locator(".detail-pick").click();
+    picked = true;
   }
   await expect(host.locator(".selected-game__name")).toHaveText(title);
+  if (picked && LOBBY_SETUP_GAMES.includes(title) && (host.viewportSize()?.width ?? LOBBY_WIDE_PX) < LOBBY_WIDE_PX) {
+    const sheet = lobbySetupSheet(host);
+    await expect(sheet).toBeVisible();
+    if (!keepSetupOpen) {
+      await sheet.locator(".ui-sheet__foot .ui-btn").click();
+      await expect(sheet).toHaveCount(0);
+    }
+  }
 };
 
 /** the lobby / results ⋯ menu (a sheet of `.menu-item[data-item]`) */

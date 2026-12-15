@@ -18,6 +18,8 @@ import { GameFrame, WatchView, seatsFromRoom, useActionLock, useEndVote, useFram
 import type { FrameStatus, WatchEntry } from "../frame";
 import type { GameScreenProps } from "../registry";
 import { formatElapsed } from "./options";
+import { expireOverlay, newlyFilled, settleOverlay, shownNotes, stripPlaced } from "./noteSync";
+import type { NoteOverlay } from "./noteSync";
 
 const REDUCED_MOTION =
   typeof window !== "undefined" &&
@@ -28,7 +30,8 @@ const WRONG_MS = 900; // a wrong digit stays in its cell, shaking, this long
 const FRESH_MS = 700; // the "just placed" ring on a correct cell
 const NOTE_OUT_MS = 420; // a note digit fading away after an auto-clear
 const PENDING_MAX_MS = 5000; // an optimistic digit nobody answered for
-const OVERLAY_MAX_MS = 2500; // optimistic notes the server never confirmed
+const OVERLAY_MAX_MS = 2500; // an optimistic note edit the server never confirmed
+const OVERLAY_TICK_MS = 500; // how often unconfirmed note edits are checked for age
 
 const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 const ROWS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -105,11 +108,15 @@ const SudokuBoard = ({
   const { locked } = useFrame();
 
   const [sel, setSel] = useState<number | null>(null);
+  /* where the keyboard carries on from: the last cell I selected or tapped.
+     Arming a digit (a digit with a filled cell selected) or Esc lets go of the
+     selection, not of this — the next arrow moves on from here, not from the centre. */
+  const [cursor, setCursor] = useState<number | null>(null);
   const [armed, setArmed] = useState<number | null>(null);
   const [mode, setMode] = useState<Mode>("digit");
   // optimistic layers, reconciled against the server below
   const [pending, setPending] = useState<Record<number, number>>({});
-  const [overlay, setOverlay] = useState<Record<number, number>>({});
+  const [overlay, setOverlay] = useState<NoteOverlay>({});
   // feedback
   const [flash, setFlash] = useState<Flash | null>(null);
   const [clash, setClash] = useState<number[]>([]);
@@ -128,6 +135,8 @@ const SudokuBoard = ({
   const cellEls = useRef<Array<HTMLButtonElement | null>>([]);
   const flashKey = useRef(0);
   const selfRemoved = useRef<Record<number, number>>({});
+  // when each unconfirmed note edit was made (each one ages on its own)
+  const editedAt = useRef<Record<number, number>>({});
   useEffect(
     () => () => {
       for (const id of Object.values(timers.current)) window.clearTimeout(id);
@@ -142,10 +151,7 @@ const SudokuBoard = ({
   const act = (type: string, payload?: unknown) => sendGameAction(type, payload, { track: false });
 
   /* notes as shown: my unconfirmed edits win over the server's copy */
-  const shown = useMemo(
-    () => serverNotes.map((mask, i) => (cells[i] !== 0 ? 0 : (overlay[i] ?? mask))),
-    [serverNotes, overlay, cells],
-  );
+  const shown = useMemo(() => shownNotes(serverNotes, overlay, cells), [serverNotes, overlay, cells]);
 
   /* ---------- feedback helpers ---------- */
   const showWrong = (index: number, value: number) => {
@@ -170,21 +176,20 @@ const SudokuBoard = ({
     });
   }, [cells]);
 
-  // the server's copy caught up with an optimistic note edit
+  /* A new copy of my board: mirror the server's note auto-clear onto my
+     unconfirmed note edits for EVERY cell filled since the last copy (two
+     quick placements can arrive as one render — following only the last
+     placement event left the first one's digit in the notes), then drop the
+     edits the server now agrees with. */
+  const prevCells = useRef<readonly number[] | null>(null);
   useEffect(() => {
-    setOverlay((prev) => {
-      const done = Object.keys(prev).filter(
-        (key) => serverNotes[Number(key)] === prev[Number(key)],
-      );
-      if (done.length === 0) return prev;
-      const next = { ...prev };
-      for (const key of done) delete next[Number(key)];
-      return next;
-    });
-  }, [serverNotes]);
+    const filled = newlyFilled(prevCells.current, cells);
+    prevCells.current = cells;
+    setOverlay((prev) => settleOverlay(stripPlaced(prev, filled, cells), serverNotes, cells));
+  }, [serverNotes, cells]);
 
   // events below fire once per sequence number and read the rest as of then
-  const live = useLatest({ lastResult, board, showWrong, cells, shown, sel });
+  const live = useLatest({ lastResult, board, showWrong, cells, shown, sel, overlay });
 
   // a rejected action changes no state: drop every optimistic layer
   const seenReject = useRef(rejectSeq);
@@ -208,8 +213,8 @@ const SudokuBoard = ({
       showWrong(index, lastResult.value);
   }, [resultSeq, live]);
 
-  // a correct placement on my board (or a hint): pop the digit, and mirror the
-  // server's note auto-clear onto my unconfirmed note edits
+  // a correct placement on my board (or a hint): pop the digit (the notes it
+  // clears are handled with the board copy above)
   const seenPlacement = useRef(board.lastPlacement?.seq ?? 0);
   const placementSeq = board.lastPlacement?.seq;
   useEffect(() => {
@@ -217,18 +222,6 @@ const SudokuBoard = ({
     if (!event || event.seq === seenPlacement.current) return;
     seenPlacement.current = event.seq;
     const index = event.row * 9 + event.col;
-    const bit = sudokuNoteBit(event.value);
-    setOverlay((prev) => {
-      let next = without(prev, index);
-      for (const peer of SUDOKU_PEERS[index] ?? []) {
-        const mask = next[peer];
-        if (mask !== undefined && mask & bit) {
-          if (next === prev) next = { ...prev };
-          next[peer] = mask & ~bit;
-        }
-      }
-      return next;
-    });
     setFresh(index);
     window.clearTimeout(timers.current.fresh);
     timers.current.fresh = window.setTimeout(() => setFresh(null), FRESH_MS);
@@ -290,9 +283,18 @@ const SudokuBoard = ({
     act(SUDOKU_ACTIONS.place, { row: sudokuRow(index), col: sudokuCol(index), value });
   };
 
-  const armOverlayTimeout = () => {
-    window.clearTimeout(timers.current.overlay);
-    timers.current.overlay = window.setTimeout(() => setOverlay({}), OVERLAY_MAX_MS);
+  /* An edit the server never answered must not stay forever — but each one
+     ages on its own: one shared timer re-armed by every note tap kept a stale
+     edit alive for as long as the player kept noting. */
+  const expireTick = () => {
+    timers.current.overlay = undefined;
+    setOverlay((prev) => expireOverlay(prev, editedAt.current, Date.now(), OVERLAY_MAX_MS));
+    if (Object.keys(live.current.overlay).length > 0)
+      timers.current.overlay = window.setTimeout(expireTick, OVERLAY_TICK_MS);
+  };
+  const markEdited = (index: number) => {
+    editedAt.current[index] = Date.now();
+    if (timers.current.overlay === undefined) timers.current.overlay = window.setTimeout(expireTick, OVERLAY_MAX_MS);
   };
 
   const toggleNote = (index: number, value: number) => {
@@ -302,7 +304,7 @@ const SudokuBoard = ({
     const on = (current & bit) === 0;
     if (!on) selfRemoved.current[index] = (selfRemoved.current[index] ?? 0) | bit;
     setOverlay((prev) => ({ ...prev, [index]: on ? current | bit : current & ~bit }));
-    armOverlayTimeout();
+    markEdited(index);
     act(SUDOKU_ACTIONS.note, { row: sudokuRow(index), col: sudokuCol(index), value, on });
   };
 
@@ -311,7 +313,7 @@ const SudokuBoard = ({
     if (readOnly || cells[index] !== 0 || current === 0) return;
     selfRemoved.current[index] = (selfRemoved.current[index] ?? 0) | current;
     setOverlay((prev) => ({ ...prev, [index]: 0 }));
-    armOverlayTimeout();
+    markEdited(index);
     act(SUDOKU_ACTIONS.clearNotes, { row: sudokuRow(index), col: sudokuCol(index) });
   };
 
@@ -344,6 +346,7 @@ const SudokuBoard = ({
   };
 
   const pressCell = (index: number) => {
+    setCursor(index);
     if (armed !== null) {
       const value = cells[index] ?? 0;
       if (value !== 0) setArmed(value);
@@ -359,13 +362,18 @@ const SudokuBoard = ({
     setSel(index);
   };
 
+  /* Arrows move on from the selected cell, or — with nothing selected (a digit
+     was armed on a filled cell, or Esc) — from where I last was. Only the very
+     first arrow, before any cell was ever picked, lands on the centre. */
   const move = (dRow: number, dCol: number) => {
-    const from = sel ?? 40;
-    const row = sel === null ? sudokuRow(from) : (sudokuRow(from) + dRow + 9) % 9;
-    const col = sel === null ? sudokuCol(from) : (sudokuCol(from) + dCol + 9) % 9;
-    const next = row * 9 + col;
+    const from = sel ?? cursor;
+    const next =
+      from === null
+        ? 40
+        : ((sudokuRow(from) + dRow + 9) % 9) * 9 + ((sudokuCol(from) + dCol + 9) % 9);
     setArmed(null);
     setSel(next);
+    setCursor(next);
     cellEls.current[next]?.focus({ preventScroll: true });
   };
 
@@ -500,7 +508,7 @@ const SudokuBoard = ({
                     data-value={value || undefined}
                     aria-label={cellLabel(index, value)}
                     aria-selected={index === sel}
-                    tabIndex={index === (sel ?? 40) ? 0 : -1}
+                    tabIndex={index === (sel ?? cursor ?? 40) ? 0 : -1}
                     onClick={() => pressCell(index)}
                   >
                     {digit ? (

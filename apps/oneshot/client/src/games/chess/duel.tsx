@@ -295,6 +295,32 @@ export const useLobbyOptions = <T,>(
   return [draft ?? fromRoom ?? fallback(), setDraft];
 };
 
+/** Props of a lobby setup card (GAME_LOBBY_SETUP). */
+export type LobbySetupProps = {
+  /** a guest's card: the host's choices, nothing to press */
+  readOnly?: boolean;
+  /** the host just picked this game on a narrow screen: open the options sheet now */
+  autoOpen?: boolean;
+  /** told once the sheet was opened for that pick (so it opens once per pick) */
+  onAutoOpened?: () => void;
+};
+
+/** Open the card's options sheet once when the lobby asks for it: on a phone
+ * the card sits below the fold and a host who just picked the game pressed
+ * start without seeing it. One open per pick — the lobby clears the request. */
+export const useAutoOpen = (
+  { autoOpen = false, readOnly = false, onAutoOpened }: LobbySetupProps,
+  open: () => void,
+): void => {
+  const latest = useRef({ open, onAutoOpened });
+  latest.current = { open, onAutoOpened };
+  useEffect(() => {
+    if (!autoOpen || readOnly) return;
+    latest.current.onAutoOpened?.();
+    latest.current.open();
+  }, [autoOpen, readOnly]);
+};
+
 /** Host: keep the room's stored options equal to `options`. Sent only when
  * the room holds something else — a card that mounts on the way through the
  * lobby ("한 판 더") must not send a selectGame that lands after the game has
@@ -319,15 +345,15 @@ export const LobbySetupCard = ({
   chips,
   sheetTitle,
   readOnly = false,
+  autoOpen,
+  onAutoOpened,
   children,
-}: {
+}: LobbySetupProps & {
   gameId: GameId;
   /** what the server should hold; sent whenever the room has something else */
   options: Record<string, unknown>;
   chips: ReactNode;
   sheetTitle: string;
-  /** a guest's card: the host's choices, nothing to press */
-  readOnly?: boolean;
   children: ReactNode;
 }) => {
   const t = useT();
@@ -335,6 +361,7 @@ export const LobbySetupCard = ({
   const { members, seated } = useSeated();
   const [open, setOpen] = useState(false);
   useLobbySync(gameId, options, readOnly);
+  useAutoOpen({ autoOpen, readOnly, onAutoOpened }, () => setOpen(true));
 
   // two play, the rest watch: with more than two in the room the host may say who plays
   const choosePlayers = members.length > 2 || seated.length !== members.length;

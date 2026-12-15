@@ -3,6 +3,7 @@ import { GOMOKU_BLACK_CHOICES, GOMOKU_RULES, GOMOKU_TURN_SECONDS, defaultGomokuO
 import { fmt, useT } from "../../i18n";
 import { Chip, Segmented } from "../../ui/kit";
 import { LobbySetupCard, SetupGroup, useLobbyOptions, useSeated } from "../chess/duel";
+import type { LobbySetupProps } from "../chess/duel";
 import { GomokuStone } from "./GomokuBoard";
 
 /* kept for the session so a trip through the picker keeps the host's choices */
@@ -24,7 +25,7 @@ export const gomokuRematchOptions = (raw: Record<string, unknown> | undefined): 
 
 /* Lobby card: rule set, move clock, who takes black. The host edits it;
    everyone else sees the same chips read-only. */
-export const GomokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => {
+export const GomokuLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: LobbySetupProps) => {
   const t = useT();
   const { seated: players } = useSeated();
   const [options, setOptions] = useLobbyOptions<GomokuOptions>("gomoku", parseOptions, () => remembered);
@@ -43,6 +44,8 @@ export const GomokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) =
     <LobbySetupCard
       gameId="gomoku"
       readOnly={readOnly}
+      autoOpen={autoOpen}
+      onAutoOpened={onAutoOpened}
       sheetTitle={t("gomoku.setup.sheet")}
       options={options}
       chips={

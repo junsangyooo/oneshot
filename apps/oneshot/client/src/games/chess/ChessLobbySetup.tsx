@@ -4,6 +4,7 @@ import { fmt, useT } from "../../i18n";
 import { Avatar, Chip, Segmented, Stepper } from "../../ui/kit";
 import { ChessPieceArt } from "./ChessPieces";
 import { LobbySetupCard, SetupGroup, useLobbyOptions, useSeated } from "./duel";
+import type { LobbySetupProps } from "./duel";
 
 type Choice = { mode: "random" | "pick"; whiteId: string | null; blackId: string | null; minutes: ChessMinutes; increment: number };
 /* kept for the session so a trip through the picker keeps the host's choices */
@@ -27,7 +28,7 @@ export const chessRematchOptions = (raw: Record<string, unknown> | undefined): R
 
 /* Lobby card: who plays which colour, and the clock. The host edits it;
    everyone else sees the same chips read-only. */
-export const ChessLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => {
+export const ChessLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: LobbySetupProps) => {
   const t = useT();
   const { seated } = useSeated();
   const [choice, setChoice] = useLobbyOptions<Choice>("chess", parseChoice, () => remembered);
@@ -77,6 +78,8 @@ export const ChessLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) =>
     <LobbySetupCard
       gameId="chess"
       readOnly={readOnly}
+      autoOpen={autoOpen}
+      onAutoOpened={onAutoOpened}
       sheetTitle={t("chess.setup.sheet")}
       options={{
         whitePlayerId: mode === "pick" ? white : null,

@@ -7,7 +7,8 @@ import type { GameResultView } from "./registry";
    The default screen already names the winner and lists the totals; these add
    the two things it could not say:
    - the game was stopped by an end vote before its last round, and
-   - (dice) why one of two equal totals ranks above the other. */
+   - (dice) why one of two equal totals ranks above the other, and whether a
+     throw counted by its sum or its product. */
 
 const scoreOf = (roomState: PartyRoomState) => {
   const ranking = roomState.activeGame?.result?.ranking ?? [];
@@ -33,8 +34,10 @@ export const diceResultView = (roomState: PartyRoomState, lang: Lang): GameResul
   }
   // rounds that were scored: the vote can stop a round that is still rolling
   const played = pub.players.every((p) => p.roundRank != null) ? pub.roundNumber : pub.roundNumber - 1;
+  // how a throw counted (합 / 곱), then whether a vote cut it short
+  const modeLine = lookup(lang, `dice.mode.line.${pub.mode === "product" ? "product" : "sum"}`) ?? undefined;
   return {
-    summary: earlyLine(lang, played, pub.totalRounds),
+    summary: [modeLine, earlyLine(lang, played, pub.totalRounds)].filter(Boolean).join(" · "),
     valueOf: scoreOf(roomState),
     subOf: (playerId) =>
       split.has(playerId) ? fmt(lookup(lang, "dice.result.pips") ?? "", { n: pips.get(playerId) ?? 0 }) : undefined,

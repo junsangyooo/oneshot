@@ -1,8 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { GameId } from "@oneshot/shared";
-import { lookup, useLangStore, useT } from "../../i18n";
+import { gameTitle, lookup, useLangStore, useT } from "../../i18n";
 import { gameHowto } from "../../room/gameInfo";
-import { Avatar, Button, Chip, Icon, NickText } from "../../ui/kit";
+import { Avatar, Chip, Icon, IconButton, NickText } from "../../ui/kit";
 import type { IconName } from "../../ui/kit";
 import { useRoomStore } from "../../app/useRoomStore";
 import { useFrame } from "./GameFrame";
@@ -84,20 +84,17 @@ export const ChoiceGroup = ({ label, children }: { label: string; children: Reac
   </div>
 );
 
-/** The three-line rules preview everyone sees during setup. */
+/** The three-line rules preview everyone sees during setup. The full rules
+    are the top bar's ? (always one tap away), so the preview links nowhere. */
 const RulesPreview = ({
   gameId,
-  extra,
   compact = false,
 }: {
   gameId: GameId;
-  extra?: ReactNode;
-  /** only the one hint and the links: for the host on a phone, whose stage is
-      already full of options (the full text is one tap away) */
+  /** only the one hint: for the host on a phone, whose stage is already full
+      of options (the full text is the top bar's ?) */
   compact?: boolean;
 }) => {
-  const t = useT();
-  const { openRules } = useFrame();
   const lang = useLangStore((s) => s.lang);
   const howto = gameHowto(lang, gameId);
   const hint = lookup(lang, `gamehint.${gameId}`);
@@ -115,12 +112,6 @@ const RulesPreview = ({
           {hint}
         </Chip>
       ) : null}
-      <div className="gf-preview__links">
-        <Button kind="ghost" size="sm" icon="help" className="gf-preview__all" onClick={openRules}>
-          {t("frame.rules.full")}
-        </Button>
-        {extra}
-      </div>
     </section>
   );
 };
@@ -128,7 +119,9 @@ const RulesPreview = ({
 export type SetupSummaryItem = { icon?: IconName; label: string };
 
 /** Stage content of the setup step.
-    Host: the option rows (children) + the rules preview.
+    Host: the option rows (children) in a card that works like a dialog — its
+    ✕ closes the setup and goes back to the lobby's game picker (nothing is
+    dealt yet) — + the rules preview.
     Guests: the current choices as chips + the rules preview. */
 export const SetupStage = ({
   gameId,
@@ -144,27 +137,25 @@ export const SetupStage = ({
   children?: ReactNode;
 }) => {
   const t = useT();
+  const lang = useLangStore((s) => s.lang);
   const { band } = useFrame();
   const send = useRoomStore((state) => state.send);
-  // nothing is dealt yet: the host may still go back and pick another game
-  const otherGame = isHost ? (
-    <Button
-      kind="ghost"
-      size="sm"
-      icon="cards"
-      className="gf-setup__other"
-      onClick={() => {
-        useRoomStore.getState().setPickerRequested(true);
-        send({ type: "room:returnToLobby" });
-      }}
-    >
-      {t("frame.menu.otherGame")}
-    </Button>
-  ) : null;
+  // nothing is dealt yet: closing the setup goes back to the lobby, picker open
+  // (the same step as the ⋯ menu's 다른 게임)
+  const close = () => {
+    useRoomStore.getState().setPickerRequested(true);
+    send({ type: "room:returnToLobby" });
+  };
   return (
   <div className={cx("gf-setup", isHost ? "gf-setup--host" : "gf-setup--guest")}>
     {isHost ? (
-      <div className="gf-setup__options">{children}</div>
+      <section className="gf-setup__options" aria-label={t("frame.setup.title")}>
+        <div className="gf-setup__head">
+          <h2 className="gf-setup__title">{gameTitle(lang, gameId, gameId)}</h2>
+          <IconButton icon="close" label={t("frame.setup.close")} className="gf-setup__close" onClick={close} />
+        </div>
+        {children}
+      </section>
     ) : summary && summary.length > 0 ? (
       <div className="gf-setup__summary">
         {summary.map((item, i) => (
@@ -174,7 +165,7 @@ export const SetupStage = ({
         ))}
       </div>
     ) : null}
-    <RulesPreview gameId={gameId} extra={otherGame} compact={isHost && (band === "phone" || band === "landscape")} />
+    <RulesPreview gameId={gameId} compact={isHost && (band === "phone" || band === "landscape")} />
   </div>
   );
 };

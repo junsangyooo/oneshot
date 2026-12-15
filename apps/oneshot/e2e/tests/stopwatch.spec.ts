@@ -8,8 +8,9 @@ import { closeAll, joinRoom, openSeats, pickGame } from "./helpers/room";
    - setup: host-only mode cards (radio "덧셈 …" / "곱셈 …" / "목표 시간 …"),
      target mode adds a target segment ("3초" …) and a clock segment
      ("보임" / "3초 뒤 가림" / "가림"). Start = `.sw-begin`.
-   - play: my watch `.sw-watch` with `.sw-clock` (`.sw-last` = the ms digit,
-     `.sw-hidden` while the clock is hidden), runs `.sw-run b`, the one
+   - play: my watch `.sw-watch` with `.sw-clock` — while it runs `.sw-running`
+     with two decimals ("1.23"); stopped, three with `.sw-last` = the ms digit;
+     `.sw-hidden` while the clock is hidden ("?.??"), runs `.sw-run b`, the one
      button `.sw-press` in the dock (시작 / 정지), the live board `.sw-board .result-row`.
    - everyone plays at once; results are public as soon as a player stops. */
 
@@ -27,6 +28,9 @@ const oneRun = async (page: Page, ms: number): Promise<string> => {
   await expect(press(page)).toHaveText("시작");
   await press(page).click();
   await expect(press(page)).toHaveText("정지");
+  // running: two decimals only (the ms digit is the score — it shows once stopped)
+  await expect(page.locator(".scr--stopwatch .sw-clock .sw-running")).toHaveText(/^\d+\.\d{2}$/);
+  await expect(page.locator(".scr--stopwatch .sw-clock .sw-last")).toHaveCount(0);
   await page.waitForTimeout(ms);
   await press(page).click();
   return (await page.locator(".scr--stopwatch .sw-clock").innerText()).trim();
@@ -116,7 +120,7 @@ test.describe("stopwatch", () => {
 
     // host: the clock is hidden from the first moment
     await press(host).click();
-    await expect(host.locator(".sw-clock .sw-hidden")).toHaveText("?.???");
+    await expect(host.locator(".sw-clock .sw-hidden")).toHaveText("?.??");
     await host.waitForTimeout(2900);
     await press(host).click();
     await expect(host.locator(".sw-clock")).toHaveText(/^\d+\.\d{3}$/);

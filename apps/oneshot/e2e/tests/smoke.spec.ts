@@ -81,8 +81,16 @@ test("host creates, guest joins, host reaches kinggame setup", async ({ browser 
   await expect(guest.locator(".scr--king .gf-setup--guest")).toBeVisible({ timeout: 10_000 });
   await expect(guest.locator(".gf-choice")).toHaveCount(0);
   await expect(guest.locator(".gf-dock")).toHaveCount(0);
-  // nothing is dealt yet: the host can still go back and pick another game
-  await expect(host.locator(".gf-setup__other")).toBeVisible();
+  // nothing is dealt yet: the setup card closes like a dialog (✕ = back to the
+  // lobby's picker) — for the host only; the rules live on the top bar's ?,
+  // so the setup screen carries no links
+  await expect(host.locator(".gf-setup__close")).toBeVisible();
+  await expect(host.locator(".gf-setup__close")).toHaveAttribute("aria-label", "설정 닫기");
+  await expect(guest.locator(".gf-setup__close")).toHaveCount(0);
+  for (const page of [host, guest]) {
+    await expect(page.locator(".gf-setup")).not.toContainText("규칙 전체 보기");
+    await expect(page.locator(".gf-setup")).not.toContainText("다른 게임");
+  }
 
   // no hardcoded default: start stays locked until a mode is picked
   const start = host.locator(".kg-start");

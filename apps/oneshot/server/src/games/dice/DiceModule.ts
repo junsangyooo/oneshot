@@ -11,7 +11,16 @@ import type {
   GameResult,
   PublicPlayerState,
 } from "@oneshot/shared";
-import { DICE_ACTIONS, DICE_ROUNDS_DEFAULT, DICE_ROUNDS_MAX, DICE_ROUNDS_MIN } from "@oneshot/shared";
+import type { DiceMode } from "@oneshot/shared";
+import {
+  DICE_ACTIONS,
+  DICE_MODE_DEFAULT,
+  DICE_ROUNDS_DEFAULT,
+  DICE_ROUNDS_MAX,
+  DICE_ROUNDS_MIN,
+  diceValue,
+  isDiceMode,
+} from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
 import { EndVote, type EndVoteOutcome } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
@@ -30,8 +39,10 @@ const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionRes
 // Round loop: everyone connected presses roll; once every CONNECTED player has
 // rolled, the server auto-rolls any disconnected seats (pure luck stays fair and
 // the round can never deadlock on a dropout) and resolves the round ranking
-// (higher sum = better rank, ties share). Cumulative score = sum of round ranks,
-// lower wins — same convention as upstage/allout.
+// (higher value = better rank, ties share; the value is d1 + d2 or d1 × d2 —
+// the host's `mode`). Cumulative score = sum of round ranks, lower wins — same
+// convention as upstage/allout. Ties on that break by pips rolled (d1 + d2 in
+// both modes).
 export class DiceModule implements GameModule<DiceOptions, DicePublicState, DicePrivateState> {
   readonly id = "dice" as const;
   readonly minPlayers = 1; // solo luck-checking is allowed
@@ -41,6 +52,7 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
 
   private phase: DicePhase = "setup";
   private totalRounds = DICE_ROUNDS_DEFAULT;
+  private mode: DiceMode = DICE_MODE_DEFAULT;
   private roundNumber = 0;
 
   private rolls = new Map<string, DiceRoll>();
@@ -66,6 +78,7 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     this.randomizer = new Randomizer(input.randomSeed);
     this.phase = "setup";
     this.totalRounds = DICE_ROUNDS_DEFAULT;
+    this.mode = DICE_MODE_DEFAULT;
     this.roundNumber = 0;
     this.rolls.clear();
     this.roundRanks.clear();
@@ -102,11 +115,14 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     if (this.phase !== "setup") return fail("STALE_ACTION", "이미 시작된 게임");
     if (!isHost) return fail("HOST_ONLY", "방장만 설정 가능");
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "설정 오류");
-    const totalRounds = (payload as { totalRounds?: unknown }).totalRounds;
+    const { totalRounds, mode } = payload as { totalRounds?: unknown; mode?: unknown };
     if (typeof totalRounds !== "number" || !Number.isInteger(totalRounds)) {
       return fail("INVALID_ACTION", "라운드 수 오류");
     }
+    // missing = the default (older clients); anything else must be a known mode
+    if (mode !== undefined && !isDiceMode(mode)) return fail("INVALID_ACTION", "합/곱 설정 오류");
     this.totalRounds = Math.min(DICE_ROUNDS_MAX, Math.max(DICE_ROUNDS_MIN, totalRounds));
+    this.mode = mode ?? DICE_MODE_DEFAULT;
     this.beginRound();
     return ok();
   }
@@ -214,6 +230,7 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
       phase: this.phase,
       roundNumber: this.roundNumber,
       totalRounds: this.totalRounds,
+      mode: this.mode,
       players,
       waitingOn,
       lastRoundRanking: this.lastRoundRanking ? [...this.lastRoundRanking] : null,
@@ -231,7 +248,7 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
   private makeRoll(auto: boolean): DiceRoll {
     const d1 = this.randomizer.integer(1, 6);
     const d2 = this.randomizer.integer(1, 6);
-    return { d1, d2, sum: d1 + d2, auto };
+    return { d1, d2, sum: d1 + d2, value: diceValue(this.mode, d1, d2), auto };
   }
 
   private beginRound(): void {
@@ -256,15 +273,16 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
   }
 
   private resolveRound(): void {
-    // Standard competition ranking on the sum: rank = 1 + players strictly above.
-    // Ties share a rank (two 10s are both rank 1, the next sum is rank 3).
-    const sums = this.players.map((p) => this.rolls.get(p.id)?.sum ?? 0);
+    // Standard competition ranking on the mode's value: rank = 1 + players
+    // strictly above. Ties share a rank (two 10s are both rank 1, the next is
+    // rank 3). The pip total (the final tiebreaker) adds d1 + d2 in both modes.
+    const values = this.players.map((p) => this.rolls.get(p.id)?.value ?? 0);
     this.players.forEach((p, index) => {
-      const mySum = sums[index] ?? 0;
-      const rank = 1 + sums.filter((s) => s > mySum).length;
+      const mine = values[index] ?? 0;
+      const rank = 1 + values.filter((v) => v > mine).length;
       this.roundRanks.set(p.id, rank);
       this.cumulative.set(p.id, (this.cumulative.get(p.id) ?? 0) + rank);
-      this.pipTotal.set(p.id, (this.pipTotal.get(p.id) ?? 0) + mySum);
+      this.pipTotal.set(p.id, (this.pipTotal.get(p.id) ?? 0) + (this.rolls.get(p.id)?.sum ?? 0));
     });
     this.lastRoundRanking = [...this.players]
       .map((p) => p.id)

@@ -3,7 +3,8 @@ import type { SudokuDifficulty, SudokuOptions } from "@oneshot/shared";
 import { SUDOKU_DIFFICULTIES, SUDOKU_HINTS_MAX } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Icon, Segmented, Sheet, Stepper, Toggle } from "../../ui/kit";
-import { useLobbyOptions, useLobbySync } from "../chess/duel";
+import { useAutoOpen, useLobbyOptions, useLobbySync } from "../chess/duel";
+import type { LobbySetupProps } from "../chess/duel";
 import { RaceFinishBlock, RaceFinishChip } from "../frame/RaceFinishSetup";
 import { SUDOKU_MISTAKE_CHOICES, loadSudokuOptions, sanitizeSudokuOptions, saveSudokuOptions } from "./options";
 
@@ -14,11 +15,12 @@ const parseOptions = (raw: Record<string, unknown>): SudokuOptions | null =>
    (host) a sheet to change them. The options live in the room state — every
    change is sent with `room:selectGame`, the only place the server takes
    them — so guests see the same chips read-only. */
-export const SudokuLobbySetup = ({ readOnly = false }: { readOnly?: boolean }) => {
+export const SudokuLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: LobbySetupProps) => {
   const t = useT();
   const [options, setOptions] = useLobbyOptions<SudokuOptions>("sudoku", parseOptions, loadSudokuOptions);
   const [open, setOpen] = useState(false);
   useLobbySync("sudoku", options, readOnly);
+  useAutoOpen({ autoOpen, readOnly, onAutoOpened }, () => setOpen(true));
 
   const patch = (part: Partial<SudokuOptions>) => {
     const next = { ...options, ...part };

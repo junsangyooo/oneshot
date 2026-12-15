@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { ComponentType } from "react";
 import type { GameId, PartyRoomState } from "@oneshot/shared";
 import { ChessLobbySetup } from "./chess/ChessLobbySetup";
+import type { LobbySetupProps } from "./chess/duel";
 import { GomokuLobbySetup } from "./gomoku/GomokuLobbySetup";
 import { sudokuResultView } from "./sudoku/results";
 import { stopwatchResultView } from "./stopwatch/results";
@@ -107,15 +108,15 @@ export const preloadGameScreens = (): void => {
    host edits it; everyone else gets the same card read-only, so nobody learns
    the clock or the difficulty only once the game is on. Games with an in-game
    setup step do not need this. */
-export const GAME_LOBBY_SETUP: Partial<Record<GameId, ComponentType<{ readOnly?: boolean }>>> = {
+export const GAME_LOBBY_SETUP: Partial<Record<GameId, ComponentType<LobbySetupProps>>> = {
   sudoku: SudokuLobbySetup,
   loop: LoopLobbySetup,
   chess: ChessLobbySetup,
   gomoku: GomokuLobbySetup,
 };
-export const GameLobbySetup = ({ gameId, readOnly = false }: { gameId: GameId; readOnly?: boolean }) => {
+export const GameLobbySetup = ({ gameId, ...props }: LobbySetupProps & { gameId: GameId }) => {
   const Setup = GAME_LOBBY_SETUP[gameId];
-  return Setup ? <Setup readOnly={readOnly} /> : null;
+  return Setup ? <Setup {...props} /> : null;
 };
 
 /* Final-results copy a game overrides (co-op games have no winner line). */

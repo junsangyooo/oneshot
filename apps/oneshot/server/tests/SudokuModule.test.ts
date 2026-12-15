@@ -331,6 +331,36 @@ describe("SudokuModule — race: same puzzle, own boards", () => {
     expect(sudokuHasNote(module.getStateFor("player-2").notes[peer]!, value)).toBe(true);
   });
 
+  it("a correct digit, typed or a hint, leaves no note of it in its row, column or box", () => {
+    for (const how of ["place", "hint"] as const) {
+      const { module, solution } = startGame(1, { hints: 3 });
+      const empties = emptyCells(module);
+      // a target whose row, column AND box each still have an empty cell
+      const target = empties.find((i) =>
+        [sudokuRow, sudokuCol, sudokuBox].every((unit) =>
+          empties.some((j) => j !== i && unit(j) === unit(i)),
+        ),
+      )!;
+      const value = solution[target]!;
+      const peers = empties.filter((j) => SUDOKU_PEERS[target]!.includes(j));
+      const other = value === 9 ? 1 : value + 1;
+      for (const peer of peers) {
+        act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(peer), value, on: true });
+        act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(peer), value: other, on: true });
+      }
+      act(module, "player-1", SUDOKU_ACTIONS.note, { ...rc(target), value: other, on: true });
+      if (how === "place") place(module, "player-1", target, value);
+      else expect(act(module, "player-1", SUDOKU_ACTIONS.hint, rc(target)).ok).toBe(true);
+      const { notes } = module.getStateFor("player-1");
+      expect(notes[target], how).toBe(0);
+      for (const peer of peers) {
+        expect(sudokuHasNote(notes[peer]!, value), `${how}: peer ${peer}`).toBe(false);
+        // only that digit goes: the other note stays
+        expect(sudokuHasNote(notes[peer]!, other), `${how}: peer ${peer} keeps ${other}`).toBe(true);
+      }
+    }
+  });
+
   it("hints come from my own budget and fill my board only", () => {
     const { module, solution } = startGame(2, { hints: 2 });
     const target = emptyCells(module)[3]!;

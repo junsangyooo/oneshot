@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import type { GameCatalogItem, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
+import type { GameCatalogItem, GameId, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
 import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
-import { GameLobbySetup } from "../games/registry";
+import { GAME_LOBBY_SETUP, GameLobbySetup } from "../games/registry";
 import { fmt, useLangStore, useT } from "../i18n";
 import { Button, Chip, ConfirmDialog, GameThumb, Icon, IconButton, PlayerSeat, Sheet, TopBar } from "../ui/kit";
 import { allMembers, memberOf } from "./members";
@@ -56,6 +56,10 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
   const [allOpen, setAllOpen] = useState(false);
   const [detail, setDetail] = useState<GameCatalogItem | null>(null);
   const [kickTarget, setKickTarget] = useState<PublicPlayerState | null>(null);
+  /* the game the host just picked, when it has lobby options and the screen is
+     narrow: its card sits under the fold there (a host pressed start without
+     ever seeing it), so the card opens its options sheet — once, for that pick */
+  const [setupAsk, setSetupAsk] = useState<GameId | null>(null);
 
   const players = allMembers(roomState);
   const me = memberOf(roomState, currentPlayerId);
@@ -173,6 +177,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
 
   const openDetail = (game: GameCatalogItem) => setDetail(game);
   const pick = (game: GameCatalogItem) => {
+    setSetupAsk(!wide && GAME_LOBBY_SETUP[game.id] ? game.id : null);
     send({ type: "room:selectGame", gameId: game.id });
     setDetail(null);
     setPickerOpen(false);
@@ -288,7 +293,14 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
               </div>
             </section>
           ) : null}
-          {selectedGame ? <GameLobbySetup gameId={selectedGame.id} readOnly={!isHost} /> : null}
+          {selectedGame ? (
+            <GameLobbySetup
+              gameId={selectedGame.id}
+              readOnly={!isHost}
+              autoOpen={isHost && !wide && setupAsk === selectedGame.id}
+              onAutoOpened={() => setSetupAsk(null)}
+            />
+          ) : null}
 
           {/* wide: the game list sits inline — the host picks from it, guests read it */}
           {wide ? (

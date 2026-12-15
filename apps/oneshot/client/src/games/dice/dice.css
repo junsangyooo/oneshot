@@ -50,6 +50,7 @@
 .scr--dice .dc-cell__must { min-height: 0; padding: var(--space-hairline) var(--space-inline); border-color: var(--waiting-default); background: var(--bg-raised); color: var(--waiting-default); font-size: var(--type-caption-size); }
 .scr--dice .dc-cell__rolling, .scr--dice .dc-cell__note { color: var(--text-muted); font-size: var(--type-caption-size); white-space: nowrap; }
 .scr--dice .dc-cell__dice { display: flex; align-items: center; gap: var(--space-tight); }
+.scr--dice .dc-cell__op { flex: 0 0 auto; color: var(--text-muted); font-family: var(--type-numeral-family); font-size: var(--type-label-size); line-height: 1; }
 .scr--dice .dc-cell__eq { flex: 0 0 auto; white-space: nowrap; margin-left: auto; display: flex; align-items: baseline; gap: var(--space-inline); font-family: var(--type-numeral-family); }
 .scr--dice .dc-cell__sum { white-space: nowrap; font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-heading-1-size); line-height: 1; }
 .scr--dice .dc-cell__eqsign { font-size: var(--type-heading-1-size); line-height: 1; }

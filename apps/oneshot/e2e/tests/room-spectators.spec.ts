@@ -1,6 +1,17 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, createRoom, joinRoom, nicknameInput, openRoomMenu, openSeats, pickGame, toast } from "./helpers/room";
+import {
+  LOBBY_WIDE_PX,
+  closeAll,
+  createRoom,
+  joinRoom,
+  lobbySetupSheet,
+  nicknameInput,
+  openRoomMenu,
+  openSeats,
+  pickGame,
+  toast,
+} from "./helpers/room";
 
 /* Watching journeys: "sit this one out" + the start lock (startBlock), and a
    late joiner who watches the running game and is dealt in from the next one.
@@ -24,6 +35,11 @@ test("a two-seat game with three in the room: no lock, the third watches without
   await card.click();
   await host.locator(".detail-pick").click();
   await expect(host.locator(".selected-game__name")).toHaveText("오목");
+  // a narrow lobby opens the picked game's options sheet once: close it
+  if ((host.viewportSize()?.width ?? LOBBY_WIDE_PX) < LOBBY_WIDE_PX) {
+    await lobbySetupSheet(host).locator(".ui-sheet__foot .ui-btn").click();
+    await expect(lobbySetupSheet(host)).toHaveCount(0);
+  }
 
   for (const page of pages) {
     await expect(page.locator(".lobby-lock")).toHaveCount(0);

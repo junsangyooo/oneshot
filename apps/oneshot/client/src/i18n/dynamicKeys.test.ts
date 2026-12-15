@@ -13,6 +13,10 @@ const FAMILIES: Array<{ name: string; keys: string[] }> = [
     name: "king modes",
     keys: ["free", "mild", "spicy", "custom"].flatMap((m) => [`king.mode.${m}`, `king.mode.${m}.desc`, `king.chip.${m}`]),
   },
+  {
+    name: "dice modes",
+    keys: ["sum", "product"].flatMap((m) => [`dice.mode.${m}`, `dice.mode.line.${m}`, `dice.roundEnd.sub.${m}`]),
+  },
   { name: "game titles", keys: gameCatalog.filter((g) => g.status === "available").map((g) => `game.${g.id}`) },
 ];
 
