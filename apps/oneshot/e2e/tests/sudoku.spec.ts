@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import { SUDOKU_PEERS, sudokuCandidateMask, sudokuNoteDigits } from "../../shared/src/games/sudoku";
-import { closeAll, openGameMenu, openSeats, pickGame } from "./helpers/room";
+import { closeAll, openGameMenu, openSeats, pickGame, seatOf } from "./helpers/room";
 
 /* Sudoku(스도쿠) journeys (ko locale, default pop theme).
    Requires the dev servers (client :5173 + server :2567) to be running.
@@ -142,7 +142,8 @@ test.describe("sudoku", () => {
     await expect(cell(guest, target)).toHaveClass(/is-placed/);
     await expect(progress(guest)).toHaveText(`${given + 1}/81`);
     // the host's board is untouched — they see only the guest's progress on the seat
-    await expect(host.locator(".gf-seat", { hasText: "지영" })).toContainText(`${given + 1}/81`);
+    // one opponent: their progress rides in the top-bar chip (a seat on wider screens)
+    await expect(seatOf(host, "지영")).toContainText(`${given + 1}/81`);
     await expect(cell(host, target)).not.toHaveAttribute("data-value", /.+/);
     await expect(progress(host)).toHaveText(`${given}/81`);
     expect(await readBoard(host), "nobody else's digits reach my board").toEqual(clues);
@@ -338,7 +339,7 @@ test.describe("sudoku", () => {
     }
     await expect(statusTitle(host)).toHaveText("탈락");
     await expect(host.locator(".scr--sudoku .gf-status")).toContainText("1명 푸는 중");
-    await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("탈락");
+    await expect(seatOf(guest, "호스트")).toContainText("탈락");
     // knocked out: the pad is gone, the standings open on my own frozen board
     await expect(host.locator(".scr--sudoku .su-key")).toHaveCount(0);
     await expect(host.locator(".gf-watch__view .su-board--watch")).toBeVisible();

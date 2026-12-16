@@ -6,4 +6,5 @@ export const rummikubManifest: GameManifest = {
   glyph: "▤",
   keyLine: 2,
   thumb: true,
+  layout: { focus: "table" },
 };

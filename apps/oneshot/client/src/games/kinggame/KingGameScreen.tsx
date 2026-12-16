@@ -498,7 +498,7 @@ const ModeChip = ({ mode, adult }: { mode: KingGameMode | null; adult?: boolean 
 };
 
 const KingStage = ({ fitKey, children }: { fitKey: string; children: ReactNode }) => (
-  <FitBox fitKey={fitKey} className="kg-fit">
+  <FitBox fitKey={fitKey} className="kg-fit" main>
     <div className="kg-stage">{children}</div>
   </FitBox>
 );

@@ -93,6 +93,14 @@ export const openRoomMenu = async (page: Page): Promise<void> => {
 
 export const toast = (page: Page) => page.locator(".ui-toast");
 
+/** What another player's seat says. Board games (sudoku, loop, stopwatch) on a
+    phone show the others as the top-bar chip: with ONE other player the chip
+    carries that player's progress ("푸는 중", "1/2회"); from the tablet up it is
+    their seat in the rail / grid. Two-player journeys read either; the chip is
+    matched by the player's name in its label, so it is never someone else's. */
+export const seatOf = (page: Page, name: string) =>
+  page.locator(".gf-top .gf-chip--one").and(page.locator(`[aria-label*="${name}"]`)).or(page.locator(".gf-players .gf-seat, .gf-rail .gf-seat").filter({ hasText: name }));
+
 /** the game frame's ⋯ menu (role=menu, items `[data-item]`) */
 export const openGameMenu = async (page: Page): Promise<void> => {
   await page.getByRole("button", { name: "메뉴", exact: true }).click();

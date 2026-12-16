@@ -63,6 +63,14 @@ describe("game assembly", () => {
     }
   }, 30_000);
 
+  it("says what its screen is about (layout.focus), so the frame sizes the players by it", () => {
+    const focuses = ["board", "table", "seats", "stage", "duel"];
+    for (const m of GAME_MANIFESTS) expect(focuses, `${m.id} layout.focus`).toContain(m.layout?.focus);
+    // the race games keep a solo-size board, the hand games a table
+    for (const id of ["sudoku", "loop", "stopwatch"] as const) expect(manifestOf(id)?.layout.focus).toBe("board");
+    for (const id of ["upstage", "allout"] as const) expect(manifestOf(id)?.layout.focus).toBe("table");
+  });
+
   it("draws a glyph in both themes and has thumbnails in both", () => {
     for (const id of available) {
       const m = manifestOf(id)!;

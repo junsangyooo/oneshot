@@ -88,11 +88,9 @@
 }
 .gf-vote .ui-btn { flex: 0 0 auto; min-height: var(--size-touch); }
 
-/* a landscape phone has no row to spare: the band floats over the stage's top edge */
-.gf[data-band="landscape"] .gf-main { position: relative; }
-.gf[data-band="landscape"] .gf-band { position: absolute; z-index: 5; top: var(--space-tight); left: 0; right: 0; justify-content: center; pointer-events: none; }
-.gf[data-band="landscape"] .gf-band > * { pointer-events: auto; }
-.gf[data-band="landscape"] .gf-band + .gf-band { top: calc(var(--size-touch) + var(--space-inline)); }
+/* a landscape phone: the band takes its own row (it used to float over the
+   stage and covered the board's top row) — the stage below is fit-to-size */
+.gf[data-band="landscape"] .gf-band { justify-content: center; }
 
 /* ---------- status line ---------- */
 .gf-status {
@@ -209,10 +207,18 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf-seat__tag--off { color: var(--text-muted); }
 
 .gf-more {
-  flex: 0 0 auto; align-self: center; min-width: var(--size-touch); min-height: var(--size-touch); padding: 0 var(--space-inline);
+  position: relative; flex: 0 0 auto; align-self: center; min-width: var(--size-touch); min-height: var(--size-touch); padding: 0 var(--space-inline);
   border: var(--border-width) solid var(--border-default); border-radius: var(--radius-pill); background: var(--bg-raised); color: var(--text-primary);
   font-family: var(--type-numeral-family); font-size: var(--type-label-size); cursor: pointer;
 }
+
+/* an offline seat behind "+n" keeps its mark on the button */
+.gf-more__off {
+  position: absolute; top: calc(var(--space-snug) * -1); right: calc(var(--space-snug) * -1); display: grid; place-items: center;
+  width: var(--size-16); height: var(--size-16); border: var(--border-width-hairline) solid var(--border-default);
+  border-radius: var(--radius-pill); background: var(--bg-raised); color: var(--text-muted);
+}
+.gf-more__off .ui-icon { width: var(--size-10); height: var(--size-10); }
 
 /* ---------- player display variants ---------- */
 .gf-players { flex: 0 0 auto; min-width: 0; }
@@ -249,6 +255,7 @@ button.gf-seat:hover { background: var(--bg-raised); }
 
 /* ---------- sheets ---------- */
 .gf-all__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-inline); }
+.gf-rules__setup { margin: 0 0 var(--space-block); font-family: var(--type-display-family); font-size: var(--type-body-size); color: var(--text-primary); }
 .gf-rules__summary { margin: 0; padding: var(--space-control) var(--space-control) var(--space-control) var(--space-32); border-radius: var(--radius-control); background: var(--bg-subtle); display: grid; gap: var(--space-tight); font-weight: var(--type-body-strong-style); }
 .gf-rules__hint { justify-self: start; }
 .gf-rules__body { display: grid; gap: var(--space-control); }
@@ -455,3 +462,100 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf[data-band="landscape"] .gf-result--dense .result-row > .result-row__rank,
 .gf[data-band="landscape"] .gf-result--dense .result-row > .ui-avatar { grid-row: span 2; }
 .gf[data-band="landscape"] .gf-result--dense .result-row > .result-row__score { grid-column: 3; justify-self: start; line-height: 1.1; }
+
+/* =========================================================
+   TOP-BAR CHIP (board games on phones) — the others as one
+   44px button between the title and the icons. Same skin as
+   the icon buttons beside it (border, radius, shadow from the
+   theme); it opens the all-players sheet.
+   ========================================================= */
+/* the room code (widest in the arcade face) always shows whole; the title ellipsizes, then the chip value */
+.gf-top--chip .gf-top__text { flex: 1 1 0; min-width: calc(var(--size-touch) * 1.6); }
+.gf-top--chip .gf-top__mid { flex: 0 1 auto; min-width: 0; }
+.gf-top--chip .gf-chip { flex-shrink: 1; min-width: var(--size-touch); }
+.gf[data-band="landscape"] .gf-top--chip .gf-top__text { flex: 0 1 auto; }
+.gf[data-band="landscape"] .gf-top--chip .gf-top__mid { flex: 1 1 0; }
+.gf-chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--space-tight); min-width: var(--size-touch);
+  height: var(--size-touch); max-width: 100%; padding: 0 var(--space-snug);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-pill);
+  background: var(--bg-raised); color: var(--text-primary); box-shadow: var(--shadow-raised);
+  font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: transform var(--motion-duration-fast) var(--motion-easing), box-shadow var(--motion-duration-fast) var(--motion-easing);
+}
+.gf-chip:hover { background: var(--bg-subtle); }
+.gf-chip:active { transform: translate(var(--press-shift-x), var(--press-shift-y)); box-shadow: var(--shadow-pressed); }
+.gf-chip:focus-visible { outline: var(--border-width) solid var(--focus-ring); outline-offset: 2px; }
+/* the compact bars drop the icon buttons' shadow: the chip matches them */
+.gf[data-band="landscape"] .gf-chip { box-shadow: none; }
+@media (max-height: 700px) { .gf[data-band="phone"] .gf-chip { box-shadow: none; } }
+.gf-chip__faces { display: flex; align-items: center; }
+.gf-chip__face { position: relative; display: block; flex: 0 0 auto; }
+/* a stack read left to right: the first face on top, each next one tucked under it */
+.gf-chip__face + .gf-chip__face { margin-left: calc(var(--space-block) * -1); }
+.gf-chip__face:nth-child(1) { z-index: 3; }
+.gf-chip__face:nth-child(2) { z-index: 2; }
+.gf-chip__face:nth-child(3) { z-index: 1; }
+.gf-chip__face .ui-avatar { width: var(--size-avatar-sm); height: var(--size-avatar-sm); }
+.gf-chip__face.is-off .ui-avatar img, .gf-chip__face.is-out .ui-avatar img { opacity: 0.4; }
+.gf-chip__face.is-turn .ui-avatar { border-color: var(--turn-default); }
+.gf-chip__badge {
+  position: absolute; right: calc(var(--space-tight) * -1); bottom: calc(var(--space-tight) * -1);
+  display: grid; place-items: center; min-width: var(--size-16); height: var(--size-16); padding: 0 var(--space-hairline);
+  border: var(--border-width-hairline) solid var(--border-default); border-radius: var(--radius-pill);
+  background: var(--bg-raised); color: var(--text-primary);
+  font-family: var(--type-numeral-family); font-size: var(--type-card-label-size); line-height: 1;
+}
+.gf-chip__badge .ui-icon { width: var(--size-10); height: var(--size-10); }
+.gf-chip__badge--off { color: var(--text-muted); }
+.gf-chip__badge--place { background: var(--accent-default); color: var(--text-on-accent); }
+.gf-chip__badge--done { color: var(--status-success); }
+.gf-chip__value, .gf-chip__more {
+  position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--type-numeral-family); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); line-height: 1.2;
+}
+.gf-chip__value { max-width: calc(var(--size-56) * 1.5); }
+.gf-chip__value--word { font-family: var(--type-body-family); }
+/* a phone's bar shares ~200px between the title, the code and the chip: the
+   value drops to caption size so neither the progress nor the title is cut */
+.gf[data-band="phone"] .gf-chip__value, .gf[data-band="phone"] .gf-chip__more { font-size: var(--type-caption-size); }
+/* arcade's pixel digits are ~1.6× wider than pop's: the value is the one thing in the chip that must read whole */
+.gf[data-band="phone"] .gf-chip__value { max-width: none; flex: 0 0 auto; }
+.gf[data-band="phone"] .gf-chip { gap: var(--space-hairline); padding-inline: var(--space-tight) var(--space-snug); }
+.gf-chip__more { overflow: visible; }
+.gf-chip__more .gf-chip__badge { top: calc(var(--space-inline) * -1); bottom: auto; right: calc(var(--space-snug) * -1); }
+
+/* =========================================================
+   OPPONENTS' LINE (table games on a portrait phone) — one row
+   of 44px cells, like the chess opponent bar: 32px avatar,
+   the hand count on its lower edge, one state pin.
+   ========================================================= */
+.gf-players--line { display: flex; align-items: center; justify-content: center; gap: var(--space-tight); min-height: var(--size-touch); }
+.gf-seat--mini {
+  flex: 0 0 var(--size-touch); width: var(--size-touch); height: var(--size-touch); min-height: 0; padding: 0;
+  display: grid; justify-items: center; align-content: start;
+}
+/* pins and the count sit on the cell, not the avatar: they keep to its corners and lower edge */
+.gf-seat--mini .gf-seat__face { position: static; margin-top: var(--space-hairline); }
+.gf-seat--mini .ui-avatar { width: var(--size-avatar-sm); height: var(--size-avatar-sm); }
+.gf-seat--mini .gf-seat__pin { width: var(--size-16); height: var(--size-16); border-width: var(--border-width-hairline); }
+.gf-seat--mini .gf-seat__pin .ui-icon { width: var(--size-10); height: var(--size-10); }
+.gf-seat--mini .gf-seat__pin--off, .gf-seat--mini .gf-seat__pin--turn, .gf-seat--mini .gf-seat__pin--must,
+.gf-seat--mini .gf-seat__pin--pass, .gf-seat--mini .gf-seat__pin--done { top: 0; bottom: auto; left: 0; right: auto; }
+/* inside the cell: the line packs cells 4px apart, a pin hanging out would sit on the neighbour's */
+.gf-seat--mini .gf-seat__pin--flag, .gf-seat--mini .gf-seat__pin--crown { top: 0; left: auto; right: 0; }
+/* acting host: the flag carries the word, as the big seats' "임시" tag does */
+.gf-seat--mini .gf-seat__pin--temp { display: inline-flex; align-items: center; width: auto; padding-inline: var(--space-hairline); gap: 1px; font-family: var(--type-body-family); font-size: var(--type-card-label-size); font-weight: var(--type-body-strong-style); line-height: 1; }
+.gf-seat--mini .gf-seat__play { border-width: 3px 0 3px 5px; }
+.gf-seat__pin--off, .gf-seat__pin--pass { color: var(--text-muted); }
+.gf-seat--mini.is-pass .ui-avatar img { opacity: 0.45; }
+.gf-seat--mini .gf-seat__count {
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+  max-width: calc(var(--size-touch) - var(--space-hairline)); overflow: hidden; text-overflow: ellipsis;
+  padding: 0 var(--space-hairline); border: var(--border-width-hairline) solid var(--border-default);
+  background: var(--bg-raised); color: var(--text-primary); font-family: var(--type-numeral-family);
+  font-size: var(--type-card-label-size); line-height: 1.2;
+}
+.gf-seat--mini.is-turn { box-shadow: var(--shadow-raised); }
+.gf-seat--mini.is-turn .gf-seat__count { background: var(--bg-raised); color: var(--text-primary); }
+.gf-players--line .gf-more { min-height: var(--size-touch); }

@@ -466,7 +466,7 @@ const SudokuBoard = ({
       {...(locked ? { inert: true } : {})}
     >
       <div className="su-boardbox">
-        <div className="su-board" role="grid" aria-label={t("sudoku.board")}>
+        <div className="su-board" role="grid" aria-label={t("sudoku.board")} data-gf-main="">
           {ROWS.map((row) => (
             <div key={row} role="row" className="su-row">
               {DIGITS.map((n) => {
@@ -806,7 +806,14 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
       players={{
         // everyone solves at once: there is no order to number
         unordered: true,
-        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({ count: seatCount(p.id) })),
+        seats: seatsFromRoom(roomState, currentPlayerId, (p) => {
+          const status = tally.get(p.id)?.status;
+          return {
+            count: seatCount(p.id),
+            state: status === "out" || status === "gaveUp" ? "out" : null,
+            place: status === "done" ? (tally.get(p.id)?.place ?? null) : null,
+          };
+        }),
       }}
     >
       {watching && watch ? (

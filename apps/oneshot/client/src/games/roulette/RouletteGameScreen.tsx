@@ -131,7 +131,7 @@ const Wheel = ({
   // font sizes mirror roulette.css (.rl-label): 14 alone, 10 names
   const nameEm = sliceLabelRoom(count, labelRadius, R) / (count === 1 ? 14 : 10);
   return (
-    <div className={`rl-wheel${landed ? " is-landed" : ""}`} data-slices={count} data-mode={mode}>
+    <div className={`rl-wheel${landed ? " is-landed" : ""}`} data-slices={count} data-mode={mode} data-gf-main="">
       <svg className="rl-wheel__svg" viewBox="-112 -112 224 224" role="img" aria-label={t("game.roulette")}>
         <circle className="rl-wheel__ring" r={108} />
         <g

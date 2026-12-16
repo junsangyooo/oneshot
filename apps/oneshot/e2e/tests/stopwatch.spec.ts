@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame, seatOf } from "./helpers/room";
 
 /* Stopwatch(스톱워치) journeys (ko locale, default pop theme).
 
@@ -54,7 +54,7 @@ test.describe("stopwatch", () => {
     expect(t1).toMatch(/^\d+\.\d{3}$/);
     await expect(host.locator(".sw-run b").first()).toHaveText(t1.slice(-1));
     await expect(statusTitle(host)).toHaveText("측정 2/2");
-    await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("1/2회");
+    await expect(seatOf(guest, "호스트")).toContainText("1/2회");
     const t2 = await oneRun(host, 320);
     const hostScore = Number(t1.slice(-1)) + Number(t2.slice(-1));
     await expect(statusTitle(host)).toHaveText(`내 점수 ${hostScore}`);
@@ -149,7 +149,7 @@ test.describe("stopwatch", () => {
     await oneRun(host, 200);
     await oneRun(host, 200);
     await expect(statusTitle(host)).toHaveText(/^내 점수 \d+$/);
-    await expect(guest.locator(".gf-seat", { hasText: "지영" })).toContainText("대기");
+    await expect(seatOf(host, "지영")).toContainText("대기");
 
     await openGameMenu(host);
     await host.locator('[role="menuitem"][data-item="endVote"]').click();

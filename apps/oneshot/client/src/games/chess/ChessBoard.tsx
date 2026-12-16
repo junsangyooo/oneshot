@@ -236,6 +236,7 @@ export const ChessBoard = ({
       ref={setBoard}
       className={cx("ch-board", canMove && "is-live", drag && !drag.returning && "is-dragging")}
       data-flipped={flipped ? "1" : "0"}
+      data-gf-main=""
       role="grid"
       aria-label={t("chess.board")}
       onPointerDown={onPointerDown}

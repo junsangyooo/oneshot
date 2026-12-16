@@ -4,11 +4,13 @@ import { gameCatalog } from "@oneshot/shared";
 import { Button } from "../../ui/kit";
 import { ActionDock, GameFrame } from "./GameFrame";
 import { seatsFromRoom } from "./layout";
-import type { PlayerVariant } from "./layout";
+import type { PlayerDensity, PlayerVariant } from "./layout";
 
 /* /_frame — the frame with made-up players, for checking the player-display
    variants and overlays without starting a game. Query: ?n=8 (players)
    &turn=1 (turn game) &vote=1 &watch=1 &select=1 &display=<variant>
+   &density=chip|line|full (the auto display as a board / table / seats game;
+   the page itself is a "table" game, so a phone shows the line)
    &wait=idle|off (host waiting on the actor: needs &host=1) &offer=1 &side=1.
    Dev aid only: its strings are not user copy. */
 const NAMES = ["민수", "지수", "지우", "수아", "현우", "서연", "도윤", "건우", "소희", "하준", "예린", "지호", "유나", "시우", "채원", "다은", "은우", "하린", "서준", "지아", "하은", "준서", "태윤", "가온", "나은", "도현", "수빈", "예준", "라희", "민재", "아린", "로운"];
@@ -64,7 +66,10 @@ export const FrameGallery = () => {
   const seats = seatsFromRoom(roomState, meId, (p) => ({
     state: turnBased ? (p.seatIndex === turn ? "turn" : null) : p.seatIndex % 3 === 0 ? "must" : "done",
     count: `${3 + ((p.seatIndex * 5) % 11)}장`,
+    // a finished place for some seats: the chip's badges
+    place: !turnBased && p.seatIndex % 3 === 1 ? p.seatIndex : null,
   }));
+  const density = (query.get("density") ?? undefined) as PlayerDensity | undefined;
   const display = (query.get("display") ?? "auto") as PlayerVariant | "auto";
   const selecting = query.get("select") === "1";
 
@@ -82,6 +87,7 @@ export const FrameGallery = () => {
       }}
       players={{
         display,
+        density,
         seats,
         turnBased,
         select: selecting

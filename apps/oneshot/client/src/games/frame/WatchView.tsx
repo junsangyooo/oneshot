@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Icon, IconButton, NickText } from "../../ui/kit";
@@ -15,7 +15,9 @@ import type { ResultRowData } from "./resultRow";
    Open (a row picked): the standings slide to the left — as rows on a tablet
    or wider, as a rail of avatars on a phone — and the picked player's board
    fills the right. The close button (or Esc, or the same row again) slides
-   back. Nothing is hidden for good: every row stays one tap away. */
+   back. Nothing is hidden for good: every row stays one tap away.
+   While it is on screen the frame's own player display steps aside (the
+   standings already list everyone; the list stays in the ⋯ menu). */
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
@@ -39,7 +41,12 @@ export const WatchView = ({
   initialPick?: string | null;
 }) => {
   const t = useT();
-  const { band } = useFrame();
+  const { band, setWatchView } = useFrame();
+  // before paint, so the frame never draws the players twice for a frame
+  useLayoutEffect(() => {
+    setWatchView(true);
+    return () => setWatchView(false);
+  }, [setWatchView]);
   const [picked, setPicked] = useState<string | null>(initialPick);
   // a picked player who left the table closes the view
   const current = picked && entries.some((e) => e.id === picked) ? picked : null;

@@ -7,4 +7,5 @@ export const stopwatchManifest: GameManifest = {
   glyph: "◷",
   keyLine: 2,
   thumb: true,
+  layout: { focus: "board" },
 };

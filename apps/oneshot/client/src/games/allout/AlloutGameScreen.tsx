@@ -474,7 +474,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         forfeit={{ available: phase !== "ended" }}
       >
         {phase === "play" ? (
-          <div className={`ao-table${around ? " ao-table--around" : ""}${picking ? " is-picking" : ""}`} data-auto={auto} data-attack={pending} data-color={activeColor}>
+          <div className={`ao-table${around ? " ao-table--around" : ""}${picking ? " is-picking" : ""}`} data-gf-main="" data-auto={auto} data-attack={pending} data-color={activeColor}>
             {around
               ? aroundSeats(order, seated ? currentPlayerId : null).map((pos) => {
                   const seat = seats.find((s) => s.id === pos.id);

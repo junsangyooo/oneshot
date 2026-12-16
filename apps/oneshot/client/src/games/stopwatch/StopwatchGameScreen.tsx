@@ -301,12 +301,15 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
       forfeit={{ available: pub.phase === "play" && !me?.done }}
       players={{
         unordered: true,
-        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({ count: seatCount(p.id) })),
+        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({
+          count: seatCount(p.id),
+          place: pub.players.find((x) => x.playerId === p.id)?.rank ?? null,
+        })),
       }}
     >
       <div className="sw-stage">
         {me ? (
-          <div className={`sw-watch${running ? " is-running" : ""}${me.done ? " is-done" : ""}`}>
+          <div className={`sw-watch${running ? " is-running" : ""}${me.done ? " is-done" : ""}`} data-gf-main="">
             {target ? <Chip icon="clock" className="sw-target">{fmt(t("stopwatch.target"), { t: targetText })}</Chip> : null}
             <div className="sw-clock" aria-live={running ? "off" : "polite"}>
               {startedAt !== null ? (

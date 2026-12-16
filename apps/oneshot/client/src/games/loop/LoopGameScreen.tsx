@@ -98,11 +98,13 @@ type BoardProps = {
   done: boolean;
   onStroke: (changes: Change[]) => void;
   onUndo: () => void;
+  /** my own board (not one watched): the game's main play element */
+  main?: boolean;
 };
 
 const CLUE_GLYPHS = ["0", "1", "2", "3"] as const;
 
-const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo }: BoardProps) => {
+const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo, main = false }: BoardProps) => {
   const t = useT();
   const svgRef = useRef<SVGSVGElement | null>(null);
   // marks drawn by the stroke in progress (shown on top of `marks`)
@@ -283,6 +285,7 @@ const LoopBoard = ({ n, clues, marks, readOnly, done, onStroke, onUndo }: BoardP
         ref={svgRef}
         className={`lp-board${done ? " is-done" : ""}${readOnly ? " is-readonly" : ""}`}
         data-n={n}
+        data-gf-main={main ? "" : undefined}
         viewBox={`-0.5 -0.5 ${unit} ${unit}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -503,10 +506,14 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       stageBare
       players={{
         unordered: true,
-        seats: seatsFromRoom(roomState, currentPlayerId, (p) => ({
-          count: seatCount(p.id),
-          state: tally.get(p.id)?.status === "done" ? "done" : null,
-        })),
+        seats: seatsFromRoom(roomState, currentPlayerId, (p) => {
+          const status = tally.get(p.id)?.status;
+          return {
+            count: seatCount(p.id),
+            state: status === "done" ? "done" : status === "gaveUp" ? "out" : null,
+            place: status === "done" ? (tally.get(p.id)?.place ?? null) : null,
+          };
+        }),
       }}
       dock={
         readOnly ? null : (
@@ -532,6 +539,7 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         />
       ) : (
         <LoopBoard
+          main
           n={n}
           clues={pub.clues}
           marks={marks}

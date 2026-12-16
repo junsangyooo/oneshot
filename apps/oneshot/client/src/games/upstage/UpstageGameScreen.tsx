@@ -405,7 +405,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
       ) : phase === "tax" ? (
         <TaxStage pairs={pairs} pending={pub.pendingTaxReceivers} nameOf={nameOf} meId={currentPlayerId} />
       ) : phase === "play" ? (
-        <FitBox fitKey={`${follow?.cards.length ?? 0}|${band}`} className="up-table">
+        <FitBox fitKey={`${follow?.cards.length ?? 0}|${band}`} className="up-table" main>
           <div className="up-pile" data-count={follow?.count ?? 0} data-value={follow?.value ?? ""}>
             <StageFeed feed={feed} icon={<Icon name="replay" />} />
             {follow ? (

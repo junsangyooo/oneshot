@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bandFor, compactSeats, normalizeSeats, playerVariantFor, turnWindow } from "./layout";
+import { bandFor, chipSeats, compactSeats, lineSeats, normalizeSeats, playerVariantFor, turnWindow } from "./layout";
 import type { FrameSeat } from "./layout";
 
 const seat = (i: number, extra: Partial<FrameSeat> = {}): FrameSeat => ({
@@ -21,31 +21,111 @@ describe("size bands", () => {
   });
 });
 
-describe("player display variant by head count", () => {
-  it("follows the phone column of the contract", () => {
-    expect(playerVariantFor("phone", 1, false)).toBe("none");
-    expect(playerVariantFor("phone", 2, false)).toBe("duo");
-    expect(playerVariantFor("phone", 3, false)).toBe("strip");
-    expect(playerVariantFor("phone", 6, false)).toBe("strip");
-    expect(playerVariantFor("phone", 7, false)).toBe("rows2");
-    expect(playerVariantFor("phone", 12, false)).toBe("rows2");
-    expect(playerVariantFor("phone", 13, true)).toBe("window");
-    expect(playerVariantFor("phone", 13, false)).toBe("compact");
-    expect(playerVariantFor("phone", 30, true)).toBe("window");
+describe("player display variant by head count (focus \"seats\": the count-driven display)", () => {
+  const seats = (band: Parameters<typeof playerVariantFor>[0], n: number, turn = false) =>
+    playerVariantFor(band, n, turn, "seats");
+  it("follows the phone column of the contract — two players are a strip, not a duo", () => {
+    expect(seats("phone", 1)).toBe("none");
+    expect(seats("phone", 2)).toBe("strip");
+    expect(seats("phone", 3)).toBe("strip");
+    expect(seats("phone", 6)).toBe("strip");
+    expect(seats("phone", 7)).toBe("rows2");
+    expect(seats("phone", 12)).toBe("rows2");
+    expect(seats("phone", 13, true)).toBe("window");
+    expect(seats("phone", 13)).toBe("compact");
+    expect(seats("phone", 30, true)).toBe("window");
   });
   it("uses rails on a landscape phone and on wide screens, a full grid on tablets", () => {
-    expect(playerVariantFor("landscape", 2, false)).toBe("rail");
-    expect(playerVariantFor("landscape", 6, false)).toBe("rail");
-    expect(playerVariantFor("landscape", 8, false)).toBe("rail2");
-    expect(playerVariantFor("landscape", 9, false)).toBe("railCompact");
-    expect(playerVariantFor("tablet", 2, false)).toBe("duo");
-    expect(playerVariantFor("tablet", 17, false)).toBe("grid");
-    expect(playerVariantFor("tablet", 30, false)).toBe("grid");
-    expect(playerVariantFor("tablet", 31, false)).toBe("compact");
-    expect(playerVariantFor("wide", 8, false)).toBe("rail");
-    expect(playerVariantFor("wide", 9, false)).toBe("rail2");
-    expect(playerVariantFor("wide", 24, false)).toBe("rail2");
-    expect(playerVariantFor("wide", 25, false)).toBe("railCompact");
+    expect(seats("landscape", 2)).toBe("rail");
+    expect(seats("landscape", 6)).toBe("rail");
+    expect(seats("landscape", 8)).toBe("rail2");
+    expect(seats("landscape", 9)).toBe("railCompact");
+    expect(seats("tablet", 2)).toBe("grid");
+    expect(seats("tablet", 17)).toBe("grid");
+    expect(seats("tablet", 30)).toBe("grid");
+    expect(seats("tablet", 31)).toBe("compact");
+    expect(seats("wide", 2)).toBe("rail");
+    expect(seats("wide", 8)).toBe("rail");
+    expect(seats("wide", 9)).toBe("rail2");
+    expect(seats("wide", 24)).toBe("rail2");
+    expect(seats("wide", 25)).toBe("railCompact");
+  });
+});
+
+describe("player display variant by the game's focus", () => {
+  it("board games: a top-bar chip on phones (portrait and landscape), the full display from the tablet up", () => {
+    for (const n of [2, 4, 8]) {
+      expect(playerVariantFor("phone", n, false, "board")).toBe("chip");
+      expect(playerVariantFor("landscape", n, false, "board")).toBe("chip");
+    }
+    expect(playerVariantFor("phone", 1, false, "board")).toBe("none");
+    expect(playerVariantFor("tablet", 2, false, "board")).toBe("grid");
+    expect(playerVariantFor("wide", 2, false, "board")).toBe("rail");
+    expect(playerVariantFor("wide", 8, false, "board")).toBe("rail");
+  });
+  it("table games: one line on a portrait phone (13+ in turns: the turn window), rails / grid elsewhere", () => {
+    for (const n of [2, 3, 8, 12]) expect(playerVariantFor("phone", n, true, "table")).toBe("line");
+    expect(playerVariantFor("phone", 13, true, "table")).toBe("window");
+    expect(playerVariantFor("phone", 13, false, "table")).toBe("line");
+    expect(playerVariantFor("landscape", 8, true, "table")).toBe("rail2");
+    expect(playerVariantFor("tablet", 8, true, "table")).toBe("grid");
+    expect(playerVariantFor("wide", 3, true, "table")).toBe("rail");
+  });
+  it("stage and duel games draw their own players", () => {
+    expect(playerVariantFor("phone", 6, false, "stage")).toBe("none");
+    expect(playerVariantFor("wide", 2, true, "duel")).toBe("none");
+  });
+  it("a game may override its focus with a density", () => {
+    expect(playerVariantFor("phone", 8, true, "table", "full")).toBe("rows2");
+    expect(playerVariantFor("phone", 4, false, "seats", "chip")).toBe("chip");
+    expect(playerVariantFor("tablet", 4, false, "board", "chip")).toBe("grid");
+  });
+});
+
+describe("the opponents' line", () => {
+  const table = Array.from({ length: 8 }, (_, i) => seat(i));
+  it("leaves me out and starts with the seat after mine", () => {
+    const seats = table.map((s, i) => (i === 3 ? { ...s, me: true } : s));
+    const { shown, hidden } = lineSeats(seats, 7);
+    expect(shown.map((s) => s.id)).toEqual(["p4", "p5", "p6", "p7", "p0", "p1", "p2"]);
+    expect(hidden).toBe(0);
+  });
+  it("keeps the turn seat, must-act and offline seats when they do not all fit; +n takes a cell", () => {
+    const seats = table.map((s, i) =>
+      i === 0 ? { ...s, me: true } : i === 6 ? { ...s, state: "turn" as const } : i === 7 ? { ...s, offline: true } : s,
+    );
+    const { shown, hidden, hiddenOffline } = lineSeats(seats, 5);
+    expect(shown.map((s) => s.id)).toEqual(["p1", "p2", "p6", "p7"]);
+    expect(hidden).toBe(3);
+    expect(hiddenOffline).toBe(0);
+    expect(shown.length + 1).toBeLessThanOrEqual(5);
+  });
+  it("a watcher sees everyone in seat order", () => {
+    expect(lineSeats(table, 9).shown.map((s) => s.id)).toEqual(table.map((s) => s.id));
+  });
+});
+
+describe("the top-bar chip", () => {
+  it("one opponent: just them", () => {
+    const { others, shown, hidden } = chipSeats([seat(0, { me: true }), seat(1)]);
+    expect(others).toBe(1);
+    expect(shown.map((s) => s.id)).toEqual(["p1"]);
+    expect(hidden).toBe(0);
+  });
+  it("three faces at most, offline ones first, the rest behind +n", () => {
+    const seats = Array.from({ length: 8 }, (_, i) => seat(i, { me: i === 0, offline: i === 6 || i === 7 }));
+    const { others, shown, hidden, hiddenOffline } = chipSeats(seats);
+    expect(others).toBe(7);
+    expect(shown.map((s) => s.id)).toEqual(["p6", "p7", "p1"]);
+    expect(hidden).toBe(4);
+    expect(hiddenOffline).toBe(0);
+  });
+  it("the finished come first by place, whatever their seat — then the offline", () => {
+    const seats = Array.from({ length: 6 }, (_, i) =>
+      seat(i, { me: i === 1, offline: i === 2, place: i === 5 ? 1 : i === 4 ? 2 : undefined }),
+    );
+    expect(chipSeats(seats).shown.map((s) => s.id)).toEqual(["p5", "p4", "p2"]);
+    expect(chipSeats(seats).hidden).toBe(2);
   });
 });
 

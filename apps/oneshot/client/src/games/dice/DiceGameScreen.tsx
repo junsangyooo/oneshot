@@ -324,7 +324,7 @@ const DiceGrid = ({
     );
   };
   return (
-    <FitBox fitKey={`${band}-${count}-${shape.size}`} className={`dc-fit${count === 1 ? " dc-fit--solo" : ""}`}>
+    <FitBox fitKey={`${band}-${count}-${shape.size}`} className={`dc-fit${count === 1 ? " dc-fit--solo" : ""}`} main>
       <div className="dc-board" data-size={shape.size} data-count={count}>
         {mine ? <div className="dc-mine">{cell(mine, "big")}</div> : null}
         {rest.length > 0 ? (

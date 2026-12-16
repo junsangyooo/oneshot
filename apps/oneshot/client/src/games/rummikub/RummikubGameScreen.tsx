@@ -1183,7 +1183,8 @@ export const RummikubGameScreen = ({
       players={
         immersive
           ? { display: "stage", seats: seatsFor("row") }
-          : { seats: seatsFor("col"), turnBased: true, order: pub.order }
+          : // the tile game fits its own rack and board around the full display (coming soon: not reworked)
+            { seats: seatsFor("col"), turnBased: true, order: pub.order, density: "full" }
       }
       stageBare
       privateZone={hand}

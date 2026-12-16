@@ -7,4 +7,5 @@ export const upstageManifest: GameManifest = {
   glyph: "⛁",
   keyLine: 2,
   thumb: true,
+  layout: { focus: "table" },
 };

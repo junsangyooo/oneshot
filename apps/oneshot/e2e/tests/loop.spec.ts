@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame, seatOf } from "./helpers/room";
 import { loopEdgeDots } from "../../shared/src/games/loop";
 import { countLoopSolutions } from "../../server/src/games/loop/loopSolver";
 
@@ -113,7 +113,7 @@ test.describe("loop", () => {
         const total = await page.locator(".scr--loop .lp-clue").count();
         await expect(page.locator(".scr--loop .lp-clue.is-inked")).toHaveCount(total);
       }
-      await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("푸는 중");
+      await expect(seatOf(guest, "호스트")).toContainText("푸는 중");
 
       // ---- tap: line → ✕ → empty ----
       const e0 = solution[0]!;
@@ -157,7 +157,7 @@ test.describe("loop", () => {
       await expect(host.locator(".gf-watch__view .lp-board")).toHaveClass(/is-done/);
       await expect(guest.locator(".gf-watch")).toHaveCount(0);
       await expect(host.locator(".lp-undo")).toHaveCount(0);
-      await expect(guest.locator(".gf-seat", { hasText: "호스트" })).toContainText("1등");
+      await expect(seatOf(guest, "호스트")).toContainText("1등");
       // every number is satisfied on a solved board (a 0 never steps back: it starts out "met")
       await expect(host.locator(".lp-clue.is-over")).toHaveCount(0);
       const nonZero = clues.filter((c) => c > 0).length;
@@ -250,7 +250,14 @@ test.describe("loop", () => {
       await guest.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
       await expect(statusTitle(guest)).toHaveText("기권");
       await expect(guest.locator(".gf-watch")).toBeVisible();
-      await expect(host.locator(".gf-seat", { hasText: "지영" })).toContainText("기권");
+      // the finisher's standings replace the frame's player display (no list twice);
+      // everyone is still one ⋯ item away, with what they are doing
+      await expect(host.locator(".gf-players, .gf-rail, .gf-chip")).toHaveCount(0);
+      await openGameMenu(host);
+      await host.locator('[role="menuitem"][data-item="players"]').click();
+      await expect(host.locator(".gf-all .gf-seat", { hasText: "지영" })).toContainText("기권");
+      await host.locator(".gf-all .ui-sheet__foot .ui-btn").click();
+      await expect(host.locator(".gf-all")).toHaveCount(0);
       await expect(third.locator(".gf-watch")).toHaveCount(0);
 
       // the last solver gives up → the results

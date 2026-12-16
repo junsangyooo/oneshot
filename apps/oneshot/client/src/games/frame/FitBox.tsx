@@ -11,11 +11,14 @@ export const FitBox = ({
   fitKey,
   min = 0.45,
   className,
+  main = false,
   children,
 }: {
   fitKey: string | number;
   min?: number;
   className?: string;
+  /** this box is the game's main play element (`data-gf-main`, README §5) */
+  main?: boolean;
   children: ReactNode;
 }) => {
   const [outer, setOuter] = useState<HTMLDivElement | null>(null);
@@ -67,7 +70,7 @@ export const FitBox = ({
   }, [outer, inner, fitKey, min]);
 
   return (
-    <div ref={setOuter} className={`gf-fit${className ? ` ${className}` : ""}`}>
+    <div ref={setOuter} className={`gf-fit${className ? ` ${className}` : ""}`} data-gf-main={main ? "" : undefined}>
       <div ref={setInner} className="gf-fit__inner">
         {children}
       </div>

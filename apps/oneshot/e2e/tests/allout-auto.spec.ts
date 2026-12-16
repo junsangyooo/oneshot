@@ -125,8 +125,15 @@ test("allout shows the table to both seats and a hand only to its owner", async 
   await expect(guest.locator(".ao-top")).toHaveAttribute("data-card", top!);
   for (const page of [host, guest]) {
     await expect(page.locator(".ao-color")).toContainText(/지금 색 (빨강|노랑|파랑|초록)/);
-    await expect(page.locator(".gf-seat.is-turn")).toHaveCount(1);
-    await expect(page.locator(".gf-seat.is-me")).toHaveCount(1);
+    // a phone shows the opponent as one line (me left out — my hand is below);
+    // wider screens show both seats
+    if ((await page.locator(".gf-players--line").count()) > 0) {
+      await expect(page.locator(".gf-seat.is-me")).toHaveCount(0);
+      await expect(page.locator(".gf-players--line .gf-seat")).toHaveCount(1);
+    } else {
+      await expect(page.locator(".gf-seat.is-turn")).toHaveCount(1);
+      await expect(page.locator(".gf-seat.is-me")).toHaveCount(1);
+    }
     await expect(page.locator(".gf-seat:not(.is-me)")).toContainText("7장");
   }
 

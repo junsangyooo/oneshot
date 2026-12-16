@@ -173,7 +173,7 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   // Speaking order = seat order, counted from 1. The frame's one-column rail
   // already prints "n번째" under each name, so the number is added only elsewhere.
   const ordered = Object.values(roomState.players).sort((a, b) => a.seatIndex - b.seatIndex);
-  const railRows = playerVariantFor(band, ordered.length, false) === "rail" && band !== "landscape";
+  const railRows = playerVariantFor(band, ordered.length, false, "seats") === "rail" && band !== "landscape";
   const seats = seatsFromRoom(roomState, currentPlayerId, (p) =>
     railRows ? null : { nickname: `${ordered.findIndex((o) => o.id === p.id) + 1} ${p.nickname}` },
   );
@@ -194,7 +194,7 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         }
         dock={null}
       >
-        <div className="li-stage">
+        <div className="li-stage" data-gf-main="">
           <span className="li-stage__label">{t("liar.reveal.category")}</span>
           <b className="li-stage__cat">{categoryId ? t(`liarcat.${categoryId}`) : "—"}</b>
           <Chip icon="users" className="li-stage__count">

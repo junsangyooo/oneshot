@@ -10,6 +10,10 @@
 /* the mistake count is the one fact that must never be cut off */
 .scr--sudoku .gf-status__text { flex: 0 0 auto; }
 .scr--sudoku .gf-status__title { overflow: visible; }
+/* …so where the count and both chips can't share one line (arcade's wide digits
+   at 360px in English) the chips move under it, kept right, instead of spilling */
+.scr--sudoku .gf-status:not(.gf-status--inline) { flex-wrap: wrap; row-gap: var(--space-hairline); }
+.scr--sudoku .gf-status:not(.gf-status--inline) .gf-status__end { margin-inline-start: auto; }
 .scr--sudoku .gf-status--inline { gap: var(--space-tight); padding-inline: var(--space-inline) var(--space-tight); }
 .scr--sudoku .gf-status--inline .ui-chip { padding-inline: var(--space-tight); gap: var(--space-hairline); }
 .scr--sudoku .su-timer { font-variant-numeric: tabular-nums; }

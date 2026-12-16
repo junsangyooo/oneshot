@@ -7,4 +7,5 @@ export const kinggameManifest: GameManifest = {
   adult: true,
   keyLine: 2,
   thumb: true,
+  layout: { focus: "seats" },
 };

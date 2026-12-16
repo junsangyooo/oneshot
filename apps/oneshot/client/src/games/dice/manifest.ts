@@ -7,4 +7,5 @@ export const diceManifest: GameManifest = {
   glyph: "⚄",
   keyLine: 3,
   thumb: true,
+  layout: { focus: "stage" },
 };

@@ -126,6 +126,7 @@ export const GomokuBoard = ({
     <div
       ref={setEl}
       className={cx("go-board", canPlace && "is-live", winLine && "is-won")}
+      data-gf-main=""
       role="grid"
       aria-label={t("gomoku.board")}
       onPointerLeave={() => setHover(null)}

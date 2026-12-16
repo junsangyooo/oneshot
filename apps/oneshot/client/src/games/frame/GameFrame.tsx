@@ -6,6 +6,7 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { ADULT_GAMES } from "../../design/games";
 import { fmt, gameRules, gameRulesLink, gameTitle, lookup, useLangStore, useT } from "../../i18n";
 import { gameHowto } from "../../room/gameInfo";
+import { manifestOf } from "../manifests";
 import { isWatching, memberOf } from "../../room/members";
 import { leaveBodyFor } from "../../room/RoomMenu";
 import { useBackGuard } from "../../ui/useBackGuard";
@@ -21,9 +22,9 @@ import {
   seatsFromRoom,
   useSizeBand,
 } from "./layout";
-import type { FrameSeat, PlayerVariant, SizeBand } from "./layout";
+import type { FrameSeat, PlayerDensity, PlayerVariant, SizeBand } from "./layout";
 import { useServerSkew } from "./useServerSkew";
-import { PlayerDisplay, Seat } from "./PlayerDisplay";
+import { PlayerChip, PlayerDisplay, Seat } from "./PlayerDisplay";
 import type { SeatPress, SeatProps } from "./PlayerDisplay";
 
 const cx = (...parts: Array<string | false | null | undefined>): string =>
@@ -65,6 +66,9 @@ export type FramePlayers = {
       "stage": the game draws the players inside its stage (grid, wheel, ring).
       "none": nobody is shown. A PlayerVariant forces that variant. */
   display?: "auto" | "stage" | "none" | PlayerVariant;
+  /** overrides what the game's focus (manifest `layout.focus`) picks under
+      "auto": "chip" / "line" on phones, or "full" = the count-driven display */
+  density?: PlayerDensity;
   /** defaults to seatsFromRoom(roomState, currentPlayerId) */
   seats?: FrameSeat[];
   /** a single-turn game: 13+ on a phone uses the turn window */
@@ -193,6 +197,9 @@ export type FrameContextValue = {
   openSeatMenu: ((playerId: string) => void) | null;
   /** opens the 기권 confirm; `null` when this viewer cannot forfeit now */
   openForfeit: (() => void) | null;
+  /** WatchView says it is on screen: its standings list everyone, so the
+      frame's own player display steps aside (WatchView calls this itself) */
+  setWatchView: (shown: boolean) => void;
 };
 const FrameContext = createContext<FrameContextValue>({
   band: "phone",
@@ -201,6 +208,7 @@ const FrameContext = createContext<FrameContextValue>({
   locked: false,
   openSeatMenu: null,
   openForfeit: null,
+  setWatchView: () => undefined,
 });
 export const useFrame = (): FrameContextValue => useContext(FrameContext);
 
@@ -316,11 +324,14 @@ const RulesSheetView = ({
   onClose,
   gameId,
   rules,
+  subtitle,
 }: {
   open: boolean;
   onClose: () => void;
   gameId: GameId;
   rules?: FrameRules;
+  /** this game's options (difficulty…): a narrow top bar may cut them, here they are whole */
+  subtitle?: string;
 }) => {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
@@ -340,6 +351,7 @@ const RulesSheetView = ({
         </Button>
       }
     >
+      {subtitle ? <p className="gf-rules__setup">{subtitle}</p> : null}
       {summary.length > 0 ? (
         <ol className="gf-rules__summary">
           {summary.map((line, i) => (
@@ -429,6 +441,8 @@ export const GameFrame = ({
   const [allOpen, setAllOpen] = useState(false);
   const [seatMenuId, setSeatMenuId] = useState<string | null>(null);
   const [forfeitOpen, setForfeitOpen] = useState(false);
+  // a WatchView is on the stage (it lists every player itself)
+  const [watchView, setWatchView] = useState(false);
 
   useBackGuard(() => setLeaveOpen(true));
 
@@ -480,19 +494,24 @@ export const GameFrame = ({
   };
   const seats = normalizeSeats(players?.seats ?? seatsFromRoom(roomState, currentPlayerId));
   const display = players?.display ?? "auto";
+  // what the game is about decides how much room the players get (manifest)
+  const focus = manifestOf(gameId)?.layout.focus ?? "seats";
   const variant: PlayerVariant =
-    display === "stage" || display === "none"
+    display === "stage" || display === "none" || watchView
       ? "none"
       : display === "auto"
-        ? playerVariantFor(band, seats.length, players?.turnBased ?? false)
+        ? playerVariantFor(band, seats.length, players?.turnBased ?? false, focus, players?.density)
         : display;
+  // the display stepped aside for a WatchView: the list is one ⋯ item away
+  const playersInMenu = watchView && display !== "stage" && display !== "none" && seats.length > 1;
   const select = players?.select ?? null;
   const rail = isRailVariant(variant);
 
   /* a step that picks a seat: big displays pick in place, crowded ones
-     (7+ on a phone, any landscape phone) pick from the 44px grid sheet */
+     (7+ on a phone, any landscape phone, the top-bar chip) pick from the 44px grid sheet */
   const selectInSheet =
-    !!select && (band === "landscape" || (band === "phone" && seats.length >= 7));
+    !!select &&
+    (band === "landscape" || (band === "phone" && seats.length >= 7) || variant === "chip" || watchView);
   const selectKey = select ? select.candidates.join(",") : "";
   // (changes only together with selectKey, so it adds no extra runs)
   const singleCandidate = select?.candidates.length === 1;
@@ -615,6 +634,16 @@ export const GameFrame = ({
       icon: "gear",
       onSelect: () => setSettingsOpen(true),
     },
+    ...(playersInMenu
+      ? [
+          {
+            id: "players",
+            label: fmt(t("frame.players.all"), { n: seats.length }),
+            icon: "users" as const,
+            onSelect: () => setAllOpen(true),
+          },
+        ]
+      : []),
     ...(menu ?? []),
     // setup step, nothing dealt yet: the host may still pick another game
     ...(isHost && inSetup
@@ -650,9 +679,7 @@ export const GameFrame = ({
     },
   ];
 
-  const duo = variant === "duo";
-  const meSeat = seats.find((s) => s.me) ?? null;
-  const topSeats = duo && meSeat ? seats.filter((s) => !s.me) : seats;
+  const chip = variant === "chip" ? <PlayerChip seats={seats} onOpen={openAll} /> : null;
   const display$ = (list: FrameSeat[], v: PlayerVariant) => (
     <PlayerDisplay
       seats={list}
@@ -691,6 +718,7 @@ export const GameFrame = ({
     locked: linkLost,
     openSeatMenu: isHost ? (playerId) => setSeatMenuId(playerId) : null,
     openForfeit: canForfeit && !linkLost ? openForfeit : null,
+    setWatchView,
   };
 
   return (
@@ -717,9 +745,9 @@ export const GameFrame = ({
             </Banner>
           </div>
         ) : (
-          <header className="ui-topbar gf-top">
+          <header className={cx("ui-topbar gf-top", chip && "gf-top--chip")}>
             <div className="ui-topbar__text gf-top__text">
-              <span className="ui-topbar__title gf-top__title">
+              <span className="ui-topbar__title gf-top__title" title={subtitle ? `${title} · ${subtitle}` : title}>
                 {subtitle ? `${title} · ${subtitle}` : title}
               </span>
               <span className="ui-topbar__sub gf-top__sub">
@@ -728,11 +756,12 @@ export const GameFrame = ({
                 {isAdult ? <Chip kind="adult">19+</Chip> : null}
               </span>
             </div>
-            {statusInBar || (voteInBar && voteBand) || (chipInBar && spectatorChip) ? (
+            {statusInBar || (voteInBar && voteBand) || (chipInBar && spectatorChip) || chip ? (
               <div className="gf-top__mid">
                 {statusInBar ? <StatusLine status={shownStatus} inline /> : null}
                 {voteInBar ? voteBand : null}
                 {chipInBar ? spectatorChip : null}
+                {chip}
               </div>
             ) : null}
             <div className="ui-topbar__actions">
@@ -790,7 +819,7 @@ export const GameFrame = ({
               <div className="gf-band">{spectatorChip}</div>
             ) : null}
             {offer ? <div className="gf-band gf-offer">{offer}</div> : null}
-            {!rail && variant !== "none" ? display$(topSeats, duo ? "strip" : variant) : null}
+            {!rail && variant !== "none" && variant !== "chip" ? display$(seats, variant) : null}
             {statusInBar ? null : <StatusLine status={shownStatus} />}
             <section className={cx("gf-stage", stageBare && "gf-stage--bare")}>
               {loading ? (
@@ -803,7 +832,6 @@ export const GameFrame = ({
                 children
               )}
             </section>
-            {duo && meSeat ? display$([meSeat], "strip") : null}
             {side && band !== "tablet" && band !== "wide" ? (
               <div className="gf-sidepanel gf-sidepanel--strip">{side}</div>
             ) : null}
@@ -833,6 +861,7 @@ export const GameFrame = ({
           onClose={() => setRulesOpen(false)}
           gameId={gameId}
           rules={rules}
+          subtitle={subtitle}
         />
         <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 

@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import type { GameId, PartyRoomState } from "@oneshot/shared";
 import type { Lang } from "../i18n";
+import type { GameFocus } from "./frame/layout";
 import type { LobbySetupProps } from "./lobbySetup";
 
 /* =========================================================
@@ -60,4 +61,11 @@ export type GameManifest = {
   keyLine: 1 | 2 | 3;
   /** thumbnails in both themes: public/themes/{pop,arcade}/games/<id>.webp */
   thumb: boolean;
+  /** what the screen is about — the frame sizes the player display by it
+      (games/frame/README.md §3): "board" race games keep a solo-size board
+      (the others become a top-bar chip on phones), "table" turn-based hand
+      games show the opponents as one line on a portrait phone, "seats" games
+      are about the seats, "stage" games draw their players in their stage,
+      "duel" games draw two player bars. Required: a new game must decide. */
+  layout: { focus: GameFocus };
 };

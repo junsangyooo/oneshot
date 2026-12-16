@@ -10,4 +10,5 @@ export const sudokuManifest: GameManifest = {
   glyph: "▦",
   keyLine: 3,
   thumb: true,
+  layout: { focus: "board" },
 };

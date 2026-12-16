@@ -81,13 +81,13 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`, 이름·얼굴 `faceOf`(좌석→관전자→떠난 사람→기권 순)·`playerName`·결과 줄 `rowFace`) — §9. 끊김은 `connectionStatus !== "online"`이다(상태는 `online`·`reconnecting` 둘뿐) |
 | 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 주소창 동기화) · `client/src/app/seatLoop.ts`(자리 되찾기 루프 하나 — 켤 때·끊겼을 때 공용) · `client/src/transport/ColyseusRoomTransport.ts`(입장 두 단계·시간 제한·`leaving` 표시) · `client/src/transport/closeCodes.ts`(닫힘 코드 → 할 일) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API, 모양은 shared `RoomSummary`) |
 | 설정 시트 | `client/src/ui/SettingsSheet.tsx` (`SettingsModal`, 게임 화면도 이걸 쓴다) |
-| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupFrame`(설정 단계 전체: 상태 줄·무대·[시작] 도크와 잠금)·`RoundResult`·`ResultRow`/`markEnds`(`resultRow.tsx`, 결과 화면도 쓰는 가벼운 모듈)·`FitBox`·`useHandCover`/`HandCover`·`WatchView`(실시간 순위 + 남의 판 보기)·`race.tsx`(`ElapsedChip`·`formatElapsed`·`RaceFinishBlock`/`RaceFinishChip`, 경주 게임 공용)·`notify()`(토스트 한 줄)·`useServerSkew()`(서버 시계 보정), CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
+| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupFrame`(설정 단계 전체: 상태 줄·무대·[시작] 도크와 잠금)·`RoundResult`·`ResultRow`/`markEnds`(`resultRow.tsx`, 결과 화면도 쓰는 가벼운 모듈)·`FitBox`·`useHandCover`/`HandCover`·`WatchView`(실시간 순위 + 남의 판 보기)·`race.tsx`(`ElapsedChip`·`formatElapsed`·`RaceFinishBlock`/`RaceFinishChip`, 경주 게임 공용)·`PlayerChip`(상단바 칩)·줄 표시(`Seat shape="mini"`)·`notify()`(토스트 한 줄)·`useServerSkew()`(서버 시계 보정), CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
 | 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/hand/`(`handKit.tsx`·`hand.css`), 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/duel/`(체스·오목: 제안 칩·⋯ 요청 훅 `useDuelRequests`·플레이어 줄 `DuelPlayerBar`·로비 카드 `DuelLobbyCard`·결과 `DuelResult`), 로비 옵션 카드 껍데기 `games/lobbySetup.tsx`(`LobbySetupCard`·`SetupGroup`·`SetupLine`, CSS `lobbySetup.css`). **게임 폴더끼리는 import하지 않는다**(공용은 `frame/`·`duel/`·`hand/`·`secret/`·`games/` 최상위 파일, `games/assembly.test.ts`가 막는다) |
 | 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`, `normalizeThemeId`) |
 | 다국어 | `client/src/i18n/index.ts` (`useT`, `fmt`, `gameTitle`, `gameRules`) |
 | 아바타 | `client/src/design/avatars.ts`(캐릭터 01~10 + 빈자리 00, 옛 키 매핑) + `public/themes/<theme>/avatars/` |
 | 게임 표시 메타 | `client/src/design/games.ts` (`gameMeta`, `GAME_ORDER`, `ADULT_GAMES`, `gameThumb`, `GAME_THUMB_IDS`) — 전부 매니페스트에서 나온다(직접 적지 않는다) |
-| **게임 매니페스트** | 게임마다 `client/src/games/<dir>/manifest.ts`(화면·결과 화면·로비 옵션 카드·결과 문구 로더, 기억한 옵션, 대체 글자, 19+, 굵게 쓸 방법 줄, 썸네일 여부, 타입은 `games/manifest.ts`) + **목록 하나** `games/manifests.ts`(`GAME_MANIFESTS`, 표시 순서). `games/registry.tsx`는 이걸 읽어 청크를 받고(`useLoaded`·`preloadGameScreens`) `selectGameMessage`·`GameLobbySetup`을 만든다. `games/assembly.test.ts`가 판매 중인 게임마다 매니페스트·화면·글리프(두 테마)·썸네일·문구·CSS import를 확인한다 |
+| **게임 매니페스트** | 게임마다 `client/src/games/<dir>/manifest.ts`(화면·결과 화면·로비 옵션 카드·결과 문구 로더, 기억한 옵션, 대체 글자, 19+, 굵게 쓸 방법 줄, 썸네일 여부, **필수 `layout.focus`**(플레이어 표시를 정한다, §3-9), 타입은 `games/manifest.ts`) + **목록 하나** `games/manifests.ts`(`GAME_MANIFESTS`, 표시 순서). `games/registry.tsx`는 이걸 읽어 청크를 받고(`useLoaded`·`preloadGameScreens`) `selectGameMessage`·`GameLobbySetup`을 만든다. `games/assembly.test.ts`가 판매 중인 게임마다 매니페스트·화면·글리프(두 테마)·썸네일·문구·CSS import를 확인한다 |
 | 전체화면 | `client/src/ui/useFullscreen.ts` (`useAutoFullscreen`, `useFullscreenPref`) — 터치 기기에서만 자동 진입 |
 | 스크롤 없는 레이아웃 fit | `client/src/games/rummikub/fit.ts` (`useFitTarget`, `useFitHand/Board/Rail`) — §8 |
 | 상태/에러 페이지 | `client/src/ui/states.tsx` (`StateScreen`, `StateKind`) + `ui/StatusScreen.tsx` |
@@ -182,6 +182,11 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
      줄여서 44px 밑으로 내려가느니 **시트로 옮긴다**(왕게임 가로 폰 12명 이상의 번호 키패드 시트 `king-pad`가 선례).
    - **스코프된 툴바 안에 `position:fixed` 요소를 넣지 않는다.** 부모 밖으로 튀어나가 다른 버튼과 겹친다. 언어·테마 전환은 설정 시트 하나로 통일.
    - **1차 액션은 틀의 도크(`ActionDock`)에 둔다.** 손패가 길어져도 도크는 밀리지 않는다. 내 행동이 없으면 도크를 `null`로 접고 이유는 상태 줄이 말한다.
+   - **플레이 화면은 인원과 상관없이 혼자 할 때처럼 크다**(소유자 결정). 플레이어 표시는 매니페스트의 `layout.focus`가 정한다(`games/frame/README.md` §3):
+     `board`(스도쿠·루프·스톱워치) = 폰·가로 폰에서 다른 사람들은 **상단바 칩 하나**(`.gf-chip`, 44px, 누르면 전체 목록 시트 — 진행·방장 좌석 메뉴는 거기),
+     `table`(업스테이지·올아웃) = 세로 폰에서 **상대만 한 줄**(`.gf-players--line`, 44px 칸, 나는 빠지고 차례인 사람은 늘 보인다),
+     `seats`(왕게임·라이어) = 인원표, `stage`(주사위·룰렛)·`duel`(체스·오목) = 게임이 직접. 2명용 마주 보기(`duo`)는 없다 — 2명도 3~6명과 같다.
+     폰에서 주 플레이 요소(`[data-gf-main]`)는 2명·8명에서도 혼자일 때의 95% 이상이다(`e2e/tests/frame-solo-size.spec.ts`). 커지는 건 끝내기 투표 띠(44px)뿐이다.
    - **한 줄에 몇 개 들어가는지는 재서 정한다.** 업스테이지 손패는 "한 줄 7묶음"을 가정했다가 2열 레일 옆(가로 폰 8명)에서 58px 넘쳐
      옆으로 스크롤됐다. 지금은 손패 폭을 `ResizeObserver`로 재서 줄당 묶음 수를 정한다(`UpstageCards.tsx`의 `HandStacks`).
    - **보조 트리거(설정 등)는 긴 라벨 대신 통용 아이콘 하나**로 둔다(설정=톱니바퀴). 라벨은 `aria-label`/`title`로 남기고
@@ -341,7 +346,7 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
 5. `server/tests/`에 봇 테스트 추가(2~10명이 한 판을 끝까지 도는지). **추방/재접속 엣지를 반드시 포함**한다: phase 도중(특히 액션 대기 phase) 주체 추방 → 정지하지 않고 진행하는지, 끊김 중 투표가 데드락하지 않는지 회귀 테스트로 박는다.
 
 ### (C) 클라이언트 표시 메타 + 다국어
-6. `client/src/games/foo/manifest.ts` — `fooManifest: GameManifest`(`screen` 로더, `glyph`, `keyLine`, `thumb`, 필요하면 `adult`·`resultScreen`·`lobbySetup`+`rememberedOptions`·`resultView`)를 만들고
+6. `client/src/games/foo/manifest.ts` — `fooManifest: GameManifest`(`screen` 로더, `glyph`, `keyLine`, `thumb`, **`layout: { focus }`**(`"board"｜"table"｜"seats"｜"stage"｜"duel"` — 무엇에 관한 화면인지, §3-9), 필요하면 `adult`·`resultScreen`·`lobbySetup`+`rememberedOptions`·`resultView`)를 만들고
    `games/manifests.ts`의 `GAME_MANIFESTS`에 한 줄 넣는다(그 자리가 목록 순서다). 표시 메타·레지스트리·라우팅은 여기서 나온다.
 7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, 그리고 고르기 카드·상세 시트가 읽는
    `gametime.foo`(대략 시간) · `howto.foo.1`~`3`(게임 방법 3줄, "~합니다" 문장) 추가. 한 줄 꼬리표·태그라인은 만들지 않는다.
@@ -402,6 +407,8 @@ export const FooGameScreen = ({ roomState, privateState, currentPlayerId }: Game
      (`roomState.players[id]?.isHost`로 보면 관전 중인 방장의 설정 화면이 사라진다).
    - **무대에 좌석을 직접 그리면**(`players.display: "stage"` — 주사위 격자·룰렛 조각·올아웃 둘러앉기) `Seat` 대신 `StageSeat`를 쓴다.
      그래야 방장의 좌석 메뉴(재촉·건너뛰기·내보내기)가 사라지지 않는다.
+   - **주 플레이 요소에 `data-gf-main`을 단다**(판·테이블·시계 상자·원판, `FitBox`면 `main`). focus가 고른 표시를 이 게임만 바꿔야 하면 `players.density`(`"chip"｜"line"｜"full"`) — 타일이 `"full"`이다.
+     경주 게임은 좌석에 `place`(끝낸 순위)를 실으면 칩 배지가 숫자로 보인다. `WatchView`를 무대에 그리면 틀의 플레이어 표시는 저절로 비켜서고 목록은 ⋯ `[data-item="players"]`로 간다.
    - **손패 게임**은 `useHandCover()` + `HandCover`로 앱 복귀 시 손패를 가린다(`secret_covered`). 손패를 언마운트하면 안 되는 게임(드래그 상태·fit)은
      `privateCover`로 덮는다(타일).
    - **차례 시간이 없는 대기**(무제한·왕게임)에서 방장의 재촉·건너뛰기는 틀이 `roomState.turnWait`로 단다. 게임이 자기 건너뛰기를 가지면 `hostWait={false}`
@@ -748,7 +755,8 @@ const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2
   .map((el) => [el.className, getComputedStyle(el).overflowY]);
 ```
 
-- 함께 뽑을 수치: 좌석 수 · `is-turn` 개수(정확히 1) · `is-me` 개수(정확히 1) ·
+- 함께 뽑을 수치: 좌석 수 · `is-turn` 개수(차례 진행 중이면 화면 전체에서 정확히 1 — 단 세로 폰의 상대 줄(`line`)에서는 내가 차례일 때 0, 아닐 때 1) ·
+  `is-me` 개수(표시가 나를 그리는 변형 `strip`·`rows2`·`window`·`compact`·`grid`·`rail*`에서 정확히 1, 상단바 칩(`chip`)·상대 줄(`line`)·관전자는 0 — 내 정보는 상태 줄과 비밀 칸) · 주 요소(`[data-gf-main]`) 크기 ·
   손패 줄 수 · 타일 폭 · 가로 넘침 · 1차 버튼 도달 가능 여부.
 - **말줄임(`…`)은 넘침이 아니다.** `scrollable: false`면 스크롤바가 생길 수 없으니 오탐으로 걸러낸다.
 - 극단값을 반드시 넣는다: **최대 인원(8인) × 최소 화면**, **손패를 계속 뽑아 키운 상태**.

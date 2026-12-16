@@ -3,7 +3,7 @@
 모든 게임 화면이 같이 쓰는 껍데기다. 게임은 **무대(Stage)와 내 비밀 칸(PrivateZone)만 직접 그리고**, 나머지는 데이터로 넘긴다.
 계약 원본은 `product/frame-contract.md`(마지막 절 "인원별 플레이어 표시"가 우선), 선례는 `games/dice`, `games/roulette`.
 
-미리보기: `/_frame?n=8&turn=1&vote=1&host=1&select=1&watch=1&display=<variant>&wait=idle|off&offer=1&side=1` (가짜 플레이어로 틀만 띄운다.
+미리보기: `/_frame?n=8&turn=1&vote=1&host=1&select=1&watch=1&display=<variant>&density=chip|line|full&wait=idle|off&offer=1&side=1` (가짜 플레이어로 틀만 띄운다. 이 페이지는 "table" 게임이라 폰에서 줄이 나오고, `display=chip`·`density=chip`이면 상단바 칩.
 `wait`은 `host=1`과 같이 써야 방장의 재촉·건너뛰기가 보인다).
 
 ## 1. 가장 짧은 예
@@ -90,11 +90,23 @@ export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) =
 
 ## 3. 플레이어 표시 (`players`)
 
+**플레이 화면은 혼자 할 때처럼 크다**(소유자 결정). 그래서 플레이어 표시는 인원보다 먼저 **게임이 무엇에 관한 것인지**로 정한다.
+매니페스트의 `layout.focus`가 그것이다(`games/<id>/manifest.ts`, **필수** — 타입이 강제하고 `games/assembly.test.ts`가 모든 게임을 확인한다).
+
+| `focus` | 게임 | 세로 폰(<600) | 가로 폰(높이<500) | 태블릿 · 넓은 화면 |
+|---|---|---|---|---|
+| `board` | 스도쿠·루프·스톱워치(각자 판을 동시에) | `chip` 상단바 칩 | `chip` | `grid` · `rail`(아래 표) |
+| `table` | 업스테이지·올아웃(차례 + 손패), 타일 | `line` 상대 한 줄(13명+ 차례 중이면 `window`) | 레일(아래 표) | 아래 표 |
+| `seats` | 왕게임·라이어·바보 라이어 | 아래 표 | 아래 표 | 아래 표 |
+| `stage` | 주사위·룰렛 | 없음 — 무대에 `StageSeat`로 직접 | | |
+| `duel` | 체스·오목 | 없음 — 대국 바(`duel/`) | | |
+
 ```ts
 players={{
-  display: "auto",        // 기본. 크기 구간 × 인원으로 틀이 고른다
+  display: "auto",        // 기본. 크기 구간 × focus × 인원으로 틀이 고른다
         // "stage": 무대에 합침(게임이 격자·원판·둘레로 직접 그림) → 틀은 플레이어 줄을 안 그린다
         // "none": 표시 없음.  변형 이름을 직접 주면 강제
+  density,                // 선택: "chip" | "line" | "full" — focus가 고를 것을 이 게임만 바꿀 때("full" = 아래 인원표)
   seats,                  // 생략하면 seatsFromRoom(roomState, currentPlayerId)
   turnBased: true,        // 한 명씩 차례인 게임: 폰 13명 이상에서 '차례 창'
   order,                  // 진행 방향의 차례 순서(패스·다 낸 사람은 게임이 빼서 준다)
@@ -102,17 +114,32 @@ players={{
 }}
 ```
 
+**`chip`**(`.gf-chip`, 상단바 제목과 아이콘 사이의 44px 버튼): 나를 뺀 다른 사람들. 1명이면 그 사람 얼굴 + 진행("28/81"·"1등"·"포기"·"탈락"),
+2명 이상이면 얼굴 3개까지 겹쳐서 + 배지(끊김 · 순위 `place` · ✓) + "+n". 얼굴은 끝낸 사람(순위 순) → 끊긴 사람 → 자리 순으로 받고, "+n" 뒤에 끊긴 사람이 있으면 "+n"에 끊김 배지가 붙는다. 칩의 `aria-label`이 같은 내용(상대 1명이면 이름과 진행, 여럿이면 완료·끊김 인원)을 말로 싣는다. 폰에서 값은 잘리지 않는다 — 좁으면 제목이 먼저 줄고, 잘린 옵션(난이도 등 `subtitle`)은 `?` 규칙 시트 맨 위에 그대로 있다.
+줄 칸(`mini`)의 임시 방장은 깃발에 '임시'가 붙는다(큰 좌석의 '임시' 꼬리표와 같은 뜻).
+누르면 전체 목록 시트(사람마다 진행, 방장은 거기서 좌석 메뉴 — 재촉·건너뛰기·내보내기). **내 진행은 상태 줄**에 있으니 칩에 넣지 않는다.
+라벨은 `frame.players.chip`("참가자 3명 · 목록 열기"). 360px 상단바에서는 제목이 말줄임으로 먼저 줄어든다. 좌석을 고르는 단계면 시트에서 고른다.
+
+**`line`**(`.gf-players--line`, 한 줄 44px): 나를 뺀 상대들을 **내 다음 자리부터** 테이블 순서로, 칸 하나 = `Seat shape="mini"`(`.gf-seat--mini`):
+32px 아바타 · 아바타 아래 가장자리에 손패 수(`count`, 없으면 `note`) · 상태 핀 하나(끊김 > 차례 ▶ > 해야 함 > 패스 > 냈음) · 방장 깃발/왕관. 차례 칸은 차례 색.
+이름은 칸의 `aria-label`/`title`("지영 · 7장 · 차례"). 줄 폭을 **재서**(ResizeObserver) 칸 수를 정하고, 다 안 들어가면 차례 > 해야 함 > 끊김 > 나머지 순으로 남기고 "+n"(끊김 배지 포함)이 마지막 칸을 쓴다 —
+**차례인 사람은 절대 "+n" 뒤로 가지 않는다**. 내 손패는 비밀 칸, 내 할 일은 상태 줄이 말한다.
+
+**`WatchView`가 무대에 있으면**(다 푼 사람·관전자의 순위표) 틀의 플레이어 표시는 비켜선다 — 순위표가 이미 모두를 보여 준다. 목록은 ⋯ 메뉴의 `[data-item="players"]`("참가자 n명")로 한 탭 거리다.
+게임이 할 일은 없다(`WatchView`가 `useFrame().setWatchView`로 알린다).
+
+`density: "full"`(그리고 focus `seats`)의 인원표 — **2명도 3~6명과 같다**(2명용 마주 보기 배치는 없다):
+
 | 인원 | 세로 폰(<600) | 가로 폰(높이<500) | 태블릿(600~1199) | 넓은 화면(≥1200) |
 |---|---|---|---|---|
 | 1 | 없음 | 없음 | 없음 | 없음 |
-| 2 | `duo` 마주 보기 | `rail` | `duo` | `duo` |
-| 3~6 | `strip` 가로 줄 | `rail` 64폭 | `grid` 72px | `rail` 220폭 |
+| 2~6 | `strip` 가로 줄 | `rail` 64폭 | `grid` 72px | `rail` 220폭 |
 | 7~8 | `rows2` 2줄 전체 | `rail2` 2열 | `grid` | `rail` |
 | 9~12 | `rows2` | `railCompact` +n | `grid` | `rail2` 2열 |
 | 13~24 | `window`(차례 게임) / `compact` +n | `railCompact` | `grid`(30명까지) | `rail2` |
 | 25+ | 위와 같음 | `railCompact` | 31명부터 `compact` | `railCompact` |
 
-판정 함수는 `playerVariantFor(band, count, turnBased)`(순수 함수, `layout.test.ts`).
+판정 함수는 `playerVariantFor(band, count, turnBased, focus, density?)`(순수 함수, `layout.test.ts`). 줄·칩에 누가 남는지는 `lineSeats`·`chipSeats`.
 
 ### 좌석 상태 어휘 (`FrameSeat`)
 
@@ -124,6 +151,7 @@ players={{
 | `count` | "7장" 같은 수. **끊겨도 그대로 보인다** |
 | `note` | "1등" 같은 짧은 말 |
 | `king` | 왕관. 왕게임의 왕 전용 |
+| `place` | 경주 게임에서 끝낸 순위 — 칩의 배지에 숫자로 |
 | `me` `host` `tempHost` `offline` | `seatsFromRoom`이 방 상태에서 채운다(나 칩·깃발·'임시'·'끊김') |
 
 좁은 좌석(2줄·레일 2열·축약)은 표시를 2개까지만 남긴다: 끊김 > 차례·해야 함 > 손패 수 > 패스·냈음·n등 > 방장.
@@ -156,11 +184,15 @@ players={{
   `fitKey`는 내용의 자연 크기가 바뀔 때마다 달라져야 한다(인원·단계·밀도).
 - 공개 연출 동안 결과 숨기기는 `useRevealHold(until)`. `until`은 렌더 중에 세운다(effect에서 세우면 한 프레임 샌다 — 주사위 참고).
 - 크기별 배치는 미디어쿼리 대신 `.gf[data-band="…"]`로 건다(JS의 변형 판정과 항상 같은 구간).
+- **게임의 주 플레이 요소에는 `data-gf-main`을 단다**(스도쿠 판·루프 판·스톱워치 시계 상자·업스테이지/올아웃 테이블·체스/오목 판·주사위 칸·룰렛 원판·왕게임/라이어 무대).
+  `FitBox`면 `main` prop. e2e가 이걸로 "인원이 늘어도 혼자일 때 크기"를 잰다(`e2e/tests/frame-solo-size.spec.ts`).
+- 가로 폰의 끝내기 투표 띠는 **제 줄을 차지한다**(무대 위에 떠서 판의 첫 줄을 덮던 것을 고쳤다). 무대는 fit이라 그만큼 줄어든다.
 
 ## 6. e2e 셀렉터 계약
 
 `.gf`(루트, `data-band` `data-players` `data-count` `data-watching`) · `.gf-spectating` · `.gf-status__title` · `.gf-progress` · `.gf-dock` · `.gf-stage` ·
-`.gf-players .gf-seat`(`is-turn` `is-me` `is-must` `is-off`, `data-seat`) · `.gf-more` · `.gf-vote`(`__tally` `__yes` `__no` `__voted`) ·
+`.gf-players .gf-seat`(`is-turn` `is-me` `is-must` `is-off`, `data-seat`) · `.gf-more` · `.gf-chip`(`--one`, `__face` `__badge` `__value` `__more`) ·
+`.gf-players--line .gf-seat--mini`(`aria-label`에 이름) · `[data-gf-main]` · ⋯ `[data-item="players"]`(WatchView 중) · `.gf-vote`(`__tally` `__yes` `__no` `__voted`) ·
 ⋯ 메뉴 `role="menu"` / `role="menuitem"`(`data-item`, 기권은 `forfeit`, 투표는 `endVote`) · `.gf-reconnect` · `.gf-result .result-row`(`is-first` `is-last` `is-me`). · `.gf-wait`(끊김 시계) `.gf-nudge` `.gf-skip`(상태 줄) ·
 `.gf-seatmenu__nudge` `.gf-seatmenu__skip` `.gf-seatmenu__kick` · `.gf-leave__go` `.gf-leave__stay` · `.gf-setup__close` · `.gf-private__cover`.
 

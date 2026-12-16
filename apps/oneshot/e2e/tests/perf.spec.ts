@@ -1,6 +1,6 @@
 import { devices, expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, CDPSession, Page } from "@playwright/test";
-import { closeAll, createRoom, joinRoom, pickGame } from "./helpers/room";
+import { closeAll, createRoom, joinRoom, pickGame, seatOf } from "./helpers/room";
 
 /* Performance guard rails (mobile-chrome only, CPU throttled 4×).
 
@@ -283,9 +283,9 @@ test.describe("perf", () => {
     const task0 = await taskSeconds(cdp);
     // the host starts and stops one run: two room states reach the guest
     await host.locator(".sw-press").click();
-    await expect(guest.locator('.gf-seat:has-text("호스트")')).toContainText("측정 중");
+    await expect(seatOf(guest, "호스트")).toContainText("측정 중");
     await host.locator(".sw-press").click();
-    await expect(guest.locator('.gf-seat:has-text("호스트")')).toContainText("1/2회");
+    await expect(seatOf(guest, "호스트")).toContainText("1/2회");
     await guest.waitForTimeout(300);
     const perf = await guest.evaluate(() => ({ ...window.__perf }));
     const busyMs = ((await taskSeconds(cdp)) - task0) * 1000;

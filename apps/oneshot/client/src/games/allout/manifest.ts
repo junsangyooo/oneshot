@@ -7,4 +7,5 @@ export const alloutManifest: GameManifest = {
   glyph: "◆",
   keyLine: 3,
   thumb: true,
+  layout: { focus: "table" },
 };
