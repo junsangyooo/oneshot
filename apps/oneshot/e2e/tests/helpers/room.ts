@@ -22,17 +22,22 @@ export const joinRoom = async (page: Page, code: string, nickname: string): Prom
   await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
 };
 
+export type ContextOptions = Parameters<Browser["newContext"]>[0];
+
+/** a player's browser context, opted out of auto fullscreen (a fullscreen
+    page makes setViewportSize fail, AGENTS §8-8) */
+export const gameContext = async (browser: Browser, contextOptions: ContextOptions = {}): Promise<BrowserContext> => {
+  const context = await browser.newContext(contextOptions);
+  await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
+  return context;
+};
+
 /** one browser context per player, first name creates the room */
-export const openSeats = async (
-  browser: Browser,
-  names: string[],
-  contextOptions: Parameters<Browser["newContext"]>[0] = {},
-) => {
+export const openSeats = async (browser: Browser, names: string[], contextOptions: ContextOptions = {}) => {
   const contexts: BrowserContext[] = [];
   const pages: Page[] = [];
   for (let i = 0; i < names.length; i += 1) {
-    const context = await browser.newContext(contextOptions);
-    await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
+    const context = await gameContext(browser, contextOptions);
     contexts.push(context);
     pages.push(await context.newPage());
   }
@@ -45,12 +50,12 @@ export const closeAll = async (contexts: BrowserContext[]): Promise<void> => {
   for (const context of contexts) await context.close();
 };
 
-/** games with a lobby options card (GAME_LOBBY_SETUP) */
+/** games with a lobby options card (their manifest has `lobbySetup`) */
 export const LOBBY_SETUP_GAMES = ["스도쿠", "루프", "체스", "오목"];
 /** the lobby's wide layout (game list inline, options card in view) starts here */
 export const LOBBY_WIDE_PX = 1180;
-/** a lobby options sheet (sudoku / loop: `.su-setup`, chess / gomoku: `.du-setup`) */
-export const lobbySetupSheet = (page: Page) => page.locator(".ui-sheet.su-setup, .ui-sheet.du-setup");
+/** a lobby options sheet (every game: `.ls-sheet`, games/lobbySetup.tsx) */
+export const lobbySetupSheet = (page: Page) => page.locator(".ui-sheet.ls-sheet");
 
 /** lobby picker: open the game's detail, then "이 게임 고르기". On a narrow
     screen a game with lobby options opens its options sheet right after the
@@ -87,3 +92,54 @@ export const openRoomMenu = async (page: Page): Promise<void> => {
 };
 
 export const toast = (page: Page) => page.locator(".ui-toast");
+
+/** the game frame's ⋯ menu (role=menu, items `[data-item]`) */
+export const openGameMenu = async (page: Page): Promise<void> => {
+  await page.getByRole("button", { name: "메뉴", exact: true }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+};
+
+/** A late joiner while a game is running: the invite link offers
+    [관전하며 대기] instead of 참여, and it lands on the game screen as a
+    watcher. `problems` collects page errors and console errors from the start. */
+export const joinAsSpectator = async (browser: Browser, code: string, nickname = "구경꾼") => {
+  const context = await gameContext(browser);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(message.text());
+  });
+  await page.goto(`/r/${code}`);
+  await nicknameInput(page).fill(nickname);
+  await expect(page.getByRole("button", { name: "참여", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "관전하며 대기", exact: true }).click();
+  await expect(page.locator('.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
+  expect(new URL(page.url()).pathname).toBe(`/r/${code}`);
+  return { context, page, problems };
+};
+
+/** The watcher contract (AGENTS §4-E-15): the watching root and chip, no
+    "나" marker anywhere, no dock, no private zone, no console errors. */
+export const expectWatching = async (page: Page, problems: string[]): Promise<void> => {
+  await expect(page.locator('.gf[data-watching="1"]')).toBeVisible();
+  await expect(page.locator(".gf-spectating")).toBeVisible();
+  await expect(page.locator(".is-me")).toHaveCount(0);
+  await expect(page.locator(".ui-chip--me")).toHaveCount(0);
+  await expect(page.locator(".gf-dock")).toHaveCount(0);
+  await expect(page.locator(".gf-private")).toHaveCount(0);
+  expect(problems).toEqual([]);
+};
+
+/** 1:1 games (chess, gomoku): a request from the wide panel `.du-actions`, else
+    the ⋯ menu. 기권 is the frame's forfeit item (room:forfeit). */
+export const duelRequest = async (page: Page, kind: "takeback" | "draw" | "resign"): Promise<void> => {
+  const id = kind === "resign" ? "forfeit" : kind;
+  const panel = page.locator(`.du-actions [data-item="${id}"]`);
+  if ((await panel.count()) > 0) {
+    await panel.click();
+    return;
+  }
+  await openGameMenu(page);
+  await page.locator(`[role="menuitem"][data-item="${id}"]`).click();
+};

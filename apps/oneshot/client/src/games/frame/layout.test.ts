@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bandFor, compactSeats, normalizeSeats, playerVariantFor, turnWindow } from "./layout";
 import type { FrameSeat } from "./layout";
-import { shortName, sliceColors, sliceLabelMode } from "../roulette/slices";
 
 const seat = (i: number, extra: Partial<FrameSeat> = {}): FrameSeat => ({
   id: `p${i}`,
@@ -88,23 +87,5 @@ describe("compact display", () => {
     const { shown, hidden } = compactSeats(seats, 5);
     expect(shown.map((s) => s.id)).toEqual(["p0", "p1", "p9", "p14", "p17"]);
     expect(hidden).toBe(15);
-  });
-});
-
-describe("roulette slices", () => {
-  it("labels by head count: names ≤8, short names ≤16, numbers beyond", () => {
-    expect(sliceLabelMode(8)).toBe("name");
-    expect(sliceLabelMode(9)).toBe("short");
-    expect(sliceLabelMode(16)).toBe("short");
-    expect(sliceLabelMode(17)).toBe("number");
-    expect(shortName("도윤이네")).toBe("도윤");
-  });
-  it("keeps the character colour and thickens the divider between same-coloured neighbours", () => {
-    const slices = sliceColors(["01", "01", "02", "03"]);
-    expect(slices[0]!.color).toBe(slices[1]!.color);
-    expect(slices.map((s) => s.thickAfter)).toEqual([true, false, false, false]);
-    // the wheel wraps: last and first are neighbours too
-    expect(sliceColors(["04", "02", "04"]).map((s) => s.thickAfter)).toEqual([false, false, true]);
-    expect(sliceColors(["04"])[0]!.thickAfter).toBe(false);
   });
 });

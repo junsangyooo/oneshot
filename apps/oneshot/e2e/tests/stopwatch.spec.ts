@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, joinRoom, openSeats, pickGame } from "./helpers/room";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
 
 /* Stopwatch(스톱워치) journeys (ko locale, default pop theme).
 
@@ -109,13 +109,9 @@ test.describe("stopwatch", () => {
     for (const page of pages) await expect(page.locator(".sw-target")).toHaveText("목표 3초");
 
     // a late joiner watches: no watch, no button
-    const watcherContext = await browser.newContext();
-    await watcherContext.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-    const watcher = await watcherContext.newPage();
-    await watcher.goto(`/r/${code}`);
-    await watcher.getByLabel("닉네임", { exact: true }).fill("구경꾼");
-    await watcher.getByRole("button", { name: "관전하며 대기" }).click();
-    await expect(watcher.locator('.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
+    const { context: watcherContext, page: watcher, problems } = await joinAsSpectator(browser, code);
+    contexts.push(watcherContext);
+    await expectWatching(watcher, problems);
     await expect(watcher.locator(".sw-watch, .sw-press")).toHaveCount(0);
 
     // host: the clock is hidden from the first moment
@@ -139,7 +135,6 @@ test.describe("stopwatch", () => {
     await expect(host.locator(".results-headline")).toHaveText("호스트 우승!");
     await expect(host.locator(".result-row", { hasText: "지영" })).toContainText(/오차 2\.\d{3}/);
 
-    await watcherContext.close();
     await closeAll(contexts);
   });
 
@@ -156,7 +151,7 @@ test.describe("stopwatch", () => {
     await expect(statusTitle(host)).toHaveText(/^내 점수 \d+$/);
     await expect(guest.locator(".gf-seat", { hasText: "지영" })).toContainText("대기");
 
-    await host.getByRole("button", { name: "메뉴", exact: true }).click();
+    await openGameMenu(host);
     await host.locator('[role="menuitem"][data-item="endVote"]').click();
     await expect(guest.locator(".gf-vote")).toBeVisible();
     await guest.locator(".gf-vote__yes").click();

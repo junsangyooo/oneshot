@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { GomokuColor, GomokuPublicState } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
-import type { GameScreenProps } from "../registry";
-import { DuelResult } from "../chess/duel";
-import type { DuelCard } from "../chess/duel";
+import type { GameScreenProps } from "../manifest";
+import { DuelResult } from "../duel/DuelResult";
+import type { DuelCard } from "../duel/DuelResult";
 import { GomokuStone } from "./GomokuBoard";
-import { gomokuRematchOptions } from "./GomokuLobbySetup";
-import { GomokuGameScreen, gomokuResultText, gomokuSeat } from "./GomokuGameScreen";
+import { GomokuGameScreen } from "./GomokuGameScreen";
+import { gomokuResultText, gomokuSeat } from "./results";
 
 /* Results phase: the final board first (the winning line is on it), then the
    win / lose cards with the host's next actions. */
@@ -33,7 +33,6 @@ export const GomokuResultScreen = (props: GameScreenProps) => {
       headline={winner ? `${headline}!` : headline}
       detail={[reason, fmt(t("gomoku.result.moves"), { n: pub.moves.length }), t(`gomoku.rule.${pub.rule}`)].join(" · ")}
       cards={[card(mine), card(mine === "white" ? "black" : "white")]}
-      rematchOptions={gomokuRematchOptions(props.roomState.selectedGameOptions)}
       onShowBoard={() => setView("board")}
     />
   );

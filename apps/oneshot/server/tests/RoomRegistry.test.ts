@@ -27,13 +27,11 @@ describe("RoomRegistry", () => {
 
     registry.register(roomCode, {
       summary: () => ({
-        roomId: "room-1",
         roomCode,
         phase: "lobby",
         playerCount: 0,
         selectedGameId: "kinggame",
         activeGameId: null,
-        exists: true,
         hostNickname: "host",
         spectatorCount: 0,
         joinsAsSpectator: false,
@@ -41,7 +39,7 @@ describe("RoomRegistry", () => {
       }),
     });
 
-    expect(registry.summary(roomCode)?.roomId).toBe("room-1");
+    expect(registry.summary(roomCode)?.hostNickname).toBe("host");
     registry.unregister(roomCode);
     expect(registry.summary(roomCode)).toBeNull();
     expect(registry.isAllocated(roomCode)).toBe(false);

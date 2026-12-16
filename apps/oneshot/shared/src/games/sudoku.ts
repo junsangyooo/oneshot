@@ -12,7 +12,6 @@
 // (index = row * 9 + col, rows/cols 0-based). Digits are 1..9, 0 = empty.
 // Pencil notes are a 9-bit mask per cell (bit d-1 set = digit d noted).
 
-import type { EndVoteView } from "../schema/domain";
 import type { RaceFinish } from "./race";
 
 export const SUDOKU_SIZE = 9;
@@ -101,14 +100,10 @@ export type SudokuPublicState = {
   solution: number[] | null;
   /** Open "stop here" vote (someone is taking too long). Passing it ends the
    * game; whoever has not finished ranks by cells filled. */
-  endVote?: SudokuEndVote | null;
-  endVoteCooldownUntil?: number | null; // epoch ms; re-propose blocked until then
   /** true when the game ended by that vote */
   stopped?: boolean;
 };
 
-export type SudokuEndVote = EndVoteView;
-export type SudokuVoteEndPayload = { agree: boolean };
 
 export type SudokuActionFeedbackKind =
   | "placed" // correct — the cell is now filled
@@ -137,8 +132,6 @@ export const SUDOKU_ACTIONS = {
   note: "sudoku:note", // { row, col, value, on? } — on omitted = toggle
   clearNotes: "sudoku:clearNotes", // { row, col }
   hint: "sudoku:hint", // { row?, col? } — omitted = server picks an empty cell
-  proposeEnd: "sudoku:proposeEnd", // anyone seated (finished too): open the vote to stop (cooldown after a reject)
-  voteEnd: "sudoku:voteEnd", // { agree }
   giveUp: "sudoku:giveUp", // stop solving: my board locks, I watch
 } as const;
 

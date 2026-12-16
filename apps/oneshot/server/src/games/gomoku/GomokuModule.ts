@@ -31,6 +31,7 @@ import {
   isGomokuBoardFull,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
+import { DuelOffers } from "../duelOffers";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -70,7 +71,6 @@ const sanitizeOptions = (raw: unknown): GomokuOptions => {
 //    GOMOKU_CLAIM_AFTER_MS the opponent may claim the win.
 export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState, GomokuPrivateState> {
   readonly id = "gomoku" as const;
-  readonly minPlayers = 2;
 
   private options: GomokuOptions = { ...defaultGomokuOptions };
   private seats: Record<GomokuColor, string | null> = { black: null, white: null };
@@ -81,13 +81,9 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
   private turnDeadline: number | null = null;
   private forbidden: GomokuPoint[] = [];
   private winLine: GomokuPoint[] | null = null;
-  private takebackRequest: { from: GomokuColor } | null = null;
-  private drawOffer: { from: GomokuColor } | null = null;
-  // One draw offer / takeback request per side per position (move count), as
-  // in chess: a declined one cannot be re-sent until a stone is placed.
-  private lastDrawOfferAt: Record<GomokuColor, number> = { black: -1, white: -1 };
-  private lastTakebackAt: Record<GomokuColor, number> = { black: -1, white: -1 };
-  private disconnectedSince: Record<GomokuColor, number | null> = { black: null, white: null };
+  /** Draw offers, takeback requests (one per side per position), the claim
+   * after a long disconnect — shared with chess. */
+  private readonly offers = new DuelOffers<GomokuColor>(["black", "white"], GOMOKU_CLAIM_AFTER_MS);
   private result: GomokuResult | null = null;
 
   start(input: { players: PublicPlayerState[]; options: GomokuOptions; randomSeed: string }): void {
@@ -106,32 +102,26 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     this.seats = hostIsBlack ? { black: host.id, white: guest.id } : { black: guest.id, white: host.id };
 
     const now = Date.now();
-    this.disconnectedSince = {
-      black: this.isOnline(players, this.seats.black) ? null : now,
-      white: this.isOnline(players, this.seats.white) ? null : now,
-    };
+    this.offers.reset();
+    for (const color of ["black", "white"] as const) {
+      if (!this.isOnline(players, this.seats[color])) this.offers.left(color, now);
+    }
     this.board = createGomokuBoard();
     this.moves = [];
     this.turn = "black";
     this.turnNumber = 1;
     this.forbidden = [];
     this.winLine = null;
-    this.takebackRequest = null;
-    this.drawOffer = null;
-    this.lastDrawOfferAt = { black: -1, white: -1 };
-    this.lastTakebackAt = { black: -1, white: -1 };
     this.result = null;
     this.resetDeadline();
   }
 
   handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult {
     const { playerId, action } = input;
-    const isTimeout = action.type === GOMOKU_ACTIONS.timeout;
     if (this.result) {
       // A late input that crossed the end of the game: stale, not an error.
       return fail("STALE_ACTION", "이미 끝난 게임");
     }
-    if (isTimeout) return this.timeout(action.payload);
     // The clock already ran out: whatever arrived late, the game is over.
     // Returns ok so the room sweeps the result (a failure would not).
     if (this.expireIfLate()) return ok();
@@ -149,27 +139,22 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
         return this.requestTakeback(color);
       case GOMOKU_ACTIONS.acceptTakeback:
         return this.acceptTakeback(color);
-      case GOMOKU_ACTIONS.declineTakeback:
-        if (!this.takebackRequest) return fail("INVALID_ACTION", "무르기 요청 없음", { key: "duel.noTakeback" });
-        this.takebackRequest = null; // opponent declines / requester withdraws
-        return ok();
-      case GOMOKU_ACTIONS.offerDraw:
-        if (this.drawOffer) return fail("INVALID_ACTION", "이미 무승부 제안 있음", { key: "duel.drawOpen" });
-        if (this.lastDrawOfferAt[color] === this.moves.length) {
-          return fail("INVALID_ACTION", "한 수 둔 뒤 다시 제안 가능", { key: "duel.drawOnce" });
-        }
-        this.drawOffer = { from: color };
-        this.lastDrawOfferAt[color] = this.moves.length;
-        return ok();
-      case GOMOKU_ACTIONS.acceptDraw:
-        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안 없음", { key: "duel.noDrawOffer" });
-        if (this.drawOffer.from === color) return fail("INVALID_ACTION", "상대 응답 대기 중", { key: "duel.waiting" });
+      case GOMOKU_ACTIONS.declineTakeback: // opponent declines / requester withdraws
+        return this.offers.declineTakeback() ?? ok();
+      case GOMOKU_ACTIONS.offerDraw: {
+        // both sides offering is an agreement (as in chess)
+        const answer = this.offers.offerDraw(color, this.moves.length);
+        if (answer === "agreed") this.end(null, "draw-agreed");
+        return typeof answer === "string" ? ok() : answer;
+      }
+      case GOMOKU_ACTIONS.acceptDraw: {
+        const refusal = this.offers.acceptDraw(color);
+        if (refusal) return refusal;
         this.end(null, "draw-agreed");
         return ok();
-      case GOMOKU_ACTIONS.declineDraw:
-        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안 없음", { key: "duel.noDrawOffer" });
-        this.drawOffer = null; // opponent declines / offerer withdraws
-        return ok();
+      }
+      case GOMOKU_ACTIONS.declineDraw: // opponent declines / offerer withdraws
+        return this.offers.declineDraw() ?? ok();
       case GOMOKU_ACTIONS.claimWin:
         return this.claimWin(color);
       default:
@@ -195,13 +180,10 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
       lastMove: this.lastMove ? { ...this.lastMove } : null,
       winLine: this.winLine ? this.winLine.map((p) => ({ ...p })) : null,
       forbidden: playing ? this.forbidden.map((p) => ({ ...p })) : [],
-      takebackRequest: this.takebackRequest ? { ...this.takebackRequest } : null,
-      drawOffer: this.drawOffer ? { ...this.drawOffer } : null,
-      asked: {
-        takeback: (["black", "white"] as const).filter((c) => this.lastTakebackAt[c] === this.moves.length),
-        draw: (["black", "white"] as const).filter((c) => this.lastDrawOfferAt[c] === this.moves.length),
-      },
-      disconnectedSince: { ...this.disconnectedSince },
+      takebackRequest: this.offers.takebackRequest ? { ...this.offers.takebackRequest } : null,
+      drawOffer: this.offers.drawOffer ? { ...this.offers.drawOffer } : null,
+      asked: this.offers.asked(this.moves.length),
+      disconnectedSince: this.offers.disconnectedSince(),
       claimAfterMs: GOMOKU_CLAIM_AFTER_MS,
       result: this.result ? { ...this.result } : null,
     };
@@ -211,20 +193,19 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     return { color: this.colorOf(playerId) };
   }
 
-  /** Room clock: the turn limit ends the game by itself, even if no client
-   * ever reports the timeout. */
+  /** Room clock: the turn limit ends the game by itself (no client reports it). */
   tick(now: number): boolean {
     return this.expireIfLate(now);
   }
 
   onPlayerLeave(playerId: string): void {
     const color = this.colorOf(playerId);
-    if (color && this.disconnectedSince[color] === null) this.disconnectedSince[color] = Date.now();
+    if (color) this.offers.left(color, Date.now());
   }
 
   onPlayerReturn(playerId: string): void {
     const color = this.colorOf(playerId);
-    if (color) this.disconnectedSince[color] = null;
+    if (color) this.offers.back(color);
   }
 
   onPlayerRemoved(playerId: string): void {
@@ -233,7 +214,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     if (!this.result) this.end(gomokuOpponent(color), "kicked");
     // No ghost: the seat is vacated in the public state and the ranking.
     this.seats[color] = null;
-    this.disconnectedSince[color] = null;
+    this.offers.back(color);
   }
 
   /** room:forfeit (catalog "module"): the game's own GOMOKU_ACTIONS.resign. */
@@ -250,7 +231,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
       five: "오목 완성",
       resign: "기권",
       timeout: "시간 초과",
-      abandoned: "상대 접속 끊김",
+      disconnect: "상대 접속 끊김",
       kicked: "상대 퇴장",
       "draw-agreed": "합의 무승부",
       "board-full": "판이 가득 차 무승부",
@@ -293,8 +274,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
     this.board[gomokuIndex(x, y)] = gomokuCellOf(color);
     this.moves.push({ n: this.moves.length + 1, x, y, color });
     // Playing on is an implicit "no" to anything still on the table.
-    this.takebackRequest = null;
-    this.drawOffer = null;
+    this.offers.afterMove(color, false);
 
     if (check.winLine) {
       this.winLine = check.winLine;
@@ -310,20 +290,13 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
   }
 
   private requestTakeback(color: GomokuColor): ActionResult {
-    if (this.takebackRequest) return fail("INVALID_ACTION", "이미 무르기 요청 있음", { key: "duel.takebackOpen" });
-    if (!this.moves.some((m) => m.color === color)) return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
-    if (this.lastTakebackAt[color] === this.moves.length) {
-      return fail("INVALID_ACTION", "한 수 둔 뒤 다시 요청 가능", { key: "duel.takebackOnce" });
-    }
-    this.takebackRequest = { from: color };
-    this.lastTakebackAt[color] = this.moves.length;
-    return ok();
+    const possible = this.moves.some((m) => m.color === color);
+    return this.offers.requestTakeback(color, this.moves.length, possible, {}) ?? ok();
   }
 
   private acceptTakeback(color: GomokuColor): ActionResult {
-    const request = this.takebackRequest;
-    if (!request) return fail("INVALID_ACTION", "무르기 요청 없음", { key: "duel.noTakeback" });
-    if (request.from === color) return fail("INVALID_ACTION", "상대 응답 대기 중", { key: "duel.waiting" });
+    const request = this.offers.acceptTakeback(color);
+    if ("ok" in request) return request;
     // Rewind until the requester is to move again: their own last stone, plus
     // the reply to it when the opponent has already answered.
     const count = this.turn === request.from ? 2 : 1;
@@ -331,36 +304,15 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
       const move = this.moves.pop();
       if (move) this.board[gomokuIndex(move.x, move.y)] = 0;
     }
-    this.takebackRequest = null;
-    this.drawOffer = null;
     this.beginTurn(request.from);
     return ok();
   }
 
   private claimWin(color: GomokuColor): ActionResult {
-    const since = this.disconnectedSince[gomokuOpponent(color)];
-    if (since === null) return fail("INVALID_ACTION", "상대 접속 중", { key: "duel.opponentOnline" });
-    const left = GOMOKU_CLAIM_AFTER_MS - (Date.now() - since);
-    if (left > 0) {
-      const seconds = Math.ceil(left / 1000);
-      return fail("INVALID_ACTION", `${seconds}초 뒤 승리 선언 가능`, {
-        key: "claimWait",
-        params: { seconds },
-      });
-    }
-    this.end(color, "abandoned");
+    const refusal = this.offers.claimRefusal(color, Date.now());
+    if (refusal) return refusal;
+    this.end(color, "disconnect");
     return ok();
-  }
-
-  /** Any client may report the clock; the server only trusts its own deadline.
-   * A report that changes nothing is STALE_ACTION: no broadcast, no actionSeq
-   * bump (the room's tick ends the game at the deadline anyway). */
-  private timeout(payload: unknown): ActionResult {
-    const stale = fail("STALE_ACTION", "시간이 남아 있음");
-    if (this.turnDeadline === null) return stale; // no limit
-    const turnNumber = (payload as { turnNumber?: unknown } | null | undefined)?.turnNumber;
-    if (typeof turnNumber !== "number" || turnNumber !== this.turnNumber) return stale;
-    return this.expireIfLate() ? ok() : stale;
   }
 
   // ------------------------------------------------------------ helpers
@@ -408,8 +360,7 @@ export class GomokuModule implements GameModule<GomokuOptions, GomokuPublicState
   private end(winner: GomokuColor | null, reason: GomokuEndReason): void {
     this.result = { winner, reason };
     this.turnDeadline = null;
-    this.takebackRequest = null;
-    this.drawOffer = null;
+    this.offers.closeAll();
     this.forbidden = [];
   }
 }

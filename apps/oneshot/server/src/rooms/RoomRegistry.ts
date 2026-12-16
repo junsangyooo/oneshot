@@ -1,24 +1,7 @@
-import type { GameId, PartyRoomState } from "@oneshot/shared";
+import type { RoomSummary } from "@oneshot/shared";
 import type { ServerConfig } from "../config/env";
 import { getServerConfig } from "../config/env";
 import { RoomCodeGenerator } from "../core/RoomCodeGenerator";
-
-export type RoomSummary = {
-  roomId: string;
-  roomCode: string;
-  phase: PartyRoomState["phase"];
-  playerCount: number;
-  selectedGameId: GameId;
-  activeGameId: GameId | null;
-  exists: true;
-  // --- added ---
-  hostNickname: string; // who runs the room right now (temporary host included)
-  spectatorCount: number; // watching the running game (included in playerCount)
-  joinsAsSpectator: boolean; // a new join now would watch until this game ends
-  /** Only meaningful with ?nickname=: that name matches a DISCONNECTED seat,
-   * so the join screen may offer "○○님인가요? 이어하기" (join with resume). */
-  resumeCandidate: boolean;
-};
 
 type RoomEntry = {
   summary(nickname?: string): RoomSummary;

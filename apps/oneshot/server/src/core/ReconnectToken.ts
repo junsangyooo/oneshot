@@ -1,42 +1,15 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { ReconnectTokenEnvelope } from "@oneshot/shared";
+import { readReconnectTokenEnvelope } from "@oneshot/shared";
 
-type TokenEnvelope = {
-  v: 1;
-  roomCode: string;
-  secret: string;
-};
+// The token's format (base64url JSON with the room code and a secret) lives in
+// @oneshot/shared, where the client reads the room code out of it. The server
+// only ever stores a hash of the secret.
+export { encodeReconnectToken } from "@oneshot/shared";
 
 export const createReconnectSecret = (): string => crypto.randomUUID().replaceAll("-", "");
 
-export const encodeReconnectToken = (roomCode: string, secret: string): string => {
-  const json = JSON.stringify({ v: 1, roomCode, secret } satisfies TokenEnvelope);
-  return Buffer.from(json, "utf8").toString("base64url");
-};
-
-export const decodeReconnectToken = (token: string): TokenEnvelope | null => {
-  try {
-    const decoded = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as unknown;
-    if (
-      typeof decoded === "object" &&
-      decoded !== null &&
-      "v" in decoded &&
-      "roomCode" in decoded &&
-      "secret" in decoded &&
-      decoded.v === 1 &&
-      typeof decoded.roomCode === "string" &&
-      typeof decoded.secret === "string"
-    ) {
-      return {
-        v: 1,
-        roomCode: decoded.roomCode,
-        secret: decoded.secret,
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-};
+export const decodeReconnectToken = (token: string): ReconnectTokenEnvelope | null => readReconnectTokenEnvelope(token);
 
 export const hashReconnectSecret = (secret: string, sessionSecret: string): string =>
   createHash("sha256").update(`${sessionSecret}:${secret}`).digest("hex");

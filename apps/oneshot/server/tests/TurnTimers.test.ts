@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AlloutCard, PublicPlayerState, UpstageCard } from "@oneshot/shared";
+import type { AlloutCard, UpstageCard } from "@oneshot/shared";
 import {
   ALLOUT_ACTIONS,
   ALLOUT_AUTO_PASS_MS,
@@ -17,31 +17,13 @@ import type { GameModule } from "../src/games/GameModule";
 import { KingGameModule } from "../src/games/kinggame/KingGameModule";
 import { RummikubModule } from "../src/games/rummikub/RummikubModule";
 import { UpstageModule } from "../src/games/upstage/UpstageModule";
+import { tableVote } from "./helpers/vote";
+import { act, makePlayers } from "./helpers/players";
 
 // Turn timers (D-turn-timer / D-upstage-timeout), the upstage dealing window
 // (D-upstage-declare-window), server-side forced moves, the host-skip hooks,
 // and the vote-chip tally. Time is vitest's fake system clock.
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `p${index}`,
-    nickname: `P${index}`,
-    avatarKey: "a",
-    themeId: "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (
-  module: GameModule<never, unknown, unknown> | { handleAction: UpstageModule["handleAction"] },
-  playerId: string,
-  type: string,
-  payload?: unknown,
-  isHost = false,
-) => module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -70,7 +52,7 @@ const P2 = (id: string, color: "red" | "yellow" | "blue" | "green"): AlloutCard 
 
 const startAllout = (count: number, turnSeconds?: number) => {
   const module = new AlloutModule();
-  module.start({ players: makePlayers(count), options: {}, randomSeed: "timer-allout" });
+  module.start({ players: makePlayers(count, "p", 0), options: {}, randomSeed: "timer-allout" });
   const payload: Record<string, unknown> = { totalRounds: 2, bankruptcyOn: false, bankruptcyLimit: 15 };
   if (turnSeconds !== undefined) payload.turnSeconds = turnSeconds;
   const result = act(module, "p0", ALLOUT_ACTIONS.configure, payload, true);
@@ -244,7 +226,7 @@ const star = (i: number): UpstageCard => ({ id: `tstar-${i}`, value: "star" });
 
 const startUpstage = (count: number, opts: { penalty?: boolean; turnSeconds?: number; seed?: string } = {}) => {
   const module = new UpstageModule();
-  module.start({ players: makePlayers(count), options: {}, randomSeed: opts.seed ?? "timer-upstage" });
+  module.start({ players: makePlayers(count, "p", 0), options: {}, randomSeed: opts.seed ?? "timer-upstage" });
   const payload: Record<string, unknown> = { penalty: opts.penalty ?? false, totalHands: 2 };
   if (opts.turnSeconds !== undefined) payload.turnSeconds = opts.turnSeconds;
   const result = act(module, "p0", UPSTAGE_ACTIONS.configure, payload, true);
@@ -567,7 +549,7 @@ describe("upstage — host-skip hooks", () => {
 describe("rummikub — server tick + skip hook", () => {
   const startRummikub = (turnSeconds: number) => {
     const module = new RummikubModule();
-    module.start({ players: makePlayers(3), options: {}, randomSeed: "timer-rk" });
+    module.start({ players: makePlayers(3, "p", 0), options: {}, randomSeed: "timer-rk" });
     act(module, "p0", RUMMIKUB_ACTIONS.configure, { turnSeconds }, true);
     return module;
   };
@@ -585,12 +567,6 @@ describe("rummikub — server tick + skip hook", () => {
     expect(pub.currentTurnPlayerId).not.toBe(first);
     expect(pub.players.find((p) => p.playerId === first)!.handCount).toBe(handBefore + 1);
     expect(pub.turnDeadline).toBe(Date.now() + 30_000);
-    // the old client hint for the already-handled turn is a no-op → STALE_ACTION
-    expect(act(module, "p1", RUMMIKUB_ACTIONS.timeout, { turnNumber: pub0.turnNumber })).toMatchObject({
-      ok: false,
-      code: "STALE_ACTION",
-    });
-    expect(module.getPublicState().turnNumber).toBe(pub.turnNumber);
   });
 
   it("unlimited: no tick timeout, the host skip draws one for the actor", () => {
@@ -612,7 +588,7 @@ describe("rummikub — server tick + skip hook", () => {
 describe("kinggame — host-skip hooks", () => {
   it("the king is the actor while a mission is pending; skipping deals a new turn", () => {
     const module = new KingGameModule();
-    module.start({ players: makePlayers(4), options: {}, randomSeed: "timer-king" });
+    module.start({ players: makePlayers(4, "p", 0), options: {}, randomSeed: "timer-king" });
     expect(module.getCurrentActorId()).toBeNull(); // setup
     act(module, "p0", KING_ACTIONS.configure, { mode: "mild" }, true);
 
@@ -631,80 +607,49 @@ describe("kinggame — host-skip hooks", () => {
 // =============================== VOTE CHIP ===============================
 
 describe("end vote tally — 찬성 n / 접속 N · 과반 m (connected base)", () => {
-  type Tally = { agreeCount: number; rejectCount: number; connectedCount: number; needed: number };
-  type VoteModule = {
-    handleAction: UpstageModule["handleAction"];
-    onPlayerLeave(id: string): void;
-    getPublicState(): { endVote: (Tally & { votes: Record<string, boolean> }) | null };
-  };
-
-  const cases: Array<{ name: string; make: () => VoteModule; propose: string; vote: string }> = [
-    {
-      name: "upstage",
-      propose: UPSTAGE_ACTIONS.proposeEnd,
-      vote: UPSTAGE_ACTIONS.voteEnd,
-      make: () => startUpstage(5).module,
-    },
-    {
-      name: "allout",
-      propose: ALLOUT_ACTIONS.proposeEnd,
-      vote: ALLOUT_ACTIONS.voteEnd,
-      make: () => startAllout(5).module,
-    },
+  type AnyModule = GameModule<unknown, unknown, unknown>;
+  const cases: Array<{ name: string; make: () => AnyModule }> = [
+    { name: "upstage", make: () => startUpstage(5).module as AnyModule },
+    { name: "allout", make: () => startAllout(5).module as AnyModule },
     {
       name: "rummikub",
-      propose: RUMMIKUB_ACTIONS.proposeEnd,
-      vote: RUMMIKUB_ACTIONS.voteEnd,
       make: () => {
         const module = new RummikubModule();
-        module.start({ players: makePlayers(5), options: {}, randomSeed: "vote-rk" });
+        module.start({ players: makePlayers(5, "p", 0), options: {}, randomSeed: "vote-rk" });
         act(module, "p0", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-        return module;
+        return module as AnyModule;
       },
     },
     {
       name: "dice",
-      propose: DICE_ACTIONS.proposeEnd,
-      vote: DICE_ACTIONS.voteEnd,
       make: () => {
         const module = new DiceModule();
-        module.start({ players: makePlayers(5), options: {}, randomSeed: "vote-dice" });
+        module.start({ players: makePlayers(5, "p", 0), options: {}, randomSeed: "vote-dice" });
         act(module, "p0", DICE_ACTIONS.configure, { totalRounds: 3 }, true);
         for (let i = 0; i < 5; i += 1) act(module, `p${i}`, DICE_ACTIONS.roll);
         act(module, "p0", DICE_ACTIONS.nextRound); // votes open from round 2
-        return module;
+        return module as AnyModule;
       },
     },
   ];
 
   for (const c of cases) {
     it(`${c.name}: exposes agree / connected / needed, and a drop shrinks the base`, () => {
-      const module = c.make();
-      expect(act(module, "p0", c.propose)).toMatchObject({ ok: true });
-      expect(module.getPublicState().endVote).toMatchObject({
-        agreeCount: 1,
-        rejectCount: 0,
-        connectedCount: 5,
-        needed: 3,
-      });
+      const vote = tableVote(c.make(), makePlayers(5, "p", 0).map((p) => p.id));
+      expect(vote.propose("p0")).toMatchObject({ ok: true });
+      expect(vote.state().endVote).toMatchObject({ agreeCount: 1, rejectCount: 0, connectedCount: 5, needed: 3 });
 
-      act(module, "p1", c.vote, { agree: false });
-      expect(module.getPublicState().endVote).toMatchObject({ agreeCount: 1, rejectCount: 1, connectedCount: 5 });
+      vote.vote("p1", false);
+      expect(vote.state().endVote).toMatchObject({ agreeCount: 1, rejectCount: 1, connectedCount: 5 });
 
       // one player drops: 4 connected → a majority is still 3
-      module.onPlayerLeave("p4");
-      expect(module.getPublicState().endVote).toMatchObject({ agreeCount: 1, connectedCount: 4, needed: 3 });
+      vote.drop("p4");
+      expect(vote.state().endVote).toMatchObject({ agreeCount: 1, connectedCount: 4, needed: 3 });
 
       // the voter who said no drops: their vote no longer counts, base 3 → 2 needed
-      module.onPlayerLeave("p1");
-      expect(module.getPublicState().endVote).toMatchObject({
-        agreeCount: 1,
-        rejectCount: 0,
-        connectedCount: 3,
-        needed: 2,
-      });
-      // the raw votes map is still there for older clients
-      expect(module.getPublicState().endVote?.votes.p0).toBe(true);
+      vote.drop("p1");
+      expect(vote.state().endVote).toMatchObject({ agreeCount: 1, rejectCount: 0, connectedCount: 3, needed: 2 });
+      expect(vote.state().endVote?.votes.p0).toBe(true);
     });
   }
 });

@@ -5,25 +5,11 @@ import {
   GOMOKU_SIZE,
   type GomokuOptions,
   type GomokuPublicState,
-  type PublicPlayerState,
 } from "@oneshot/shared";
 import { GomokuModule } from "../src/games/gomoku/GomokuModule";
+import { actAs, makePlayers } from "./helpers/players";
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, i) => ({
-    id: `player-${i + 1}`,
-    nickname: `P${i + 1}`,
-    avatarKey: `shot-${i + 1}`,
-    themeId: i % 2 === 0 ? "cyber" : "cozy",
-    seatIndex: i,
-    isHost: i === 0,
-    connectionStatus: "online" as const,
-    joinedAt: i,
-    lastSeenAt: i,
-  }));
-
-const act = (m: GomokuModule, playerId: string, type: string, payload?: unknown) =>
-  m.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost: playerId === "player-1" });
+const act = actAs("player-1");
 
 // host = black (B), guest = white (W) unless overridden
 const B = "player-1";
@@ -296,10 +282,18 @@ describe("GomokuModule — draw offers", () => {
     expect(act(m, B, GOMOKU_ACTIONS.acceptDraw).ok).toBe(false);
     expect(act(m, B, GOMOKU_ACTIONS.offerDraw).ok).toBe(true);
     expect(pub(m).drawOffer).toEqual({ from: "black" });
-    expect(act(m, W, GOMOKU_ACTIONS.offerDraw).ok).toBe(false);
-    expect(act(m, B, GOMOKU_ACTIONS.acceptDraw).ok).toBe(false); // own offer
+    expect(act(m, B, GOMOKU_ACTIONS.offerDraw)).toMatchObject({ ok: false, detail: { key: "duel.drawOpen" } });
+    expect(act(m, B, GOMOKU_ACTIONS.acceptDraw)).toMatchObject({ ok: false, detail: { key: "duel.waiting" } }); // own offer
     expect(act(m, "player-3", GOMOKU_ACTIONS.acceptDraw).ok).toBe(false);
     expect(act(m, W, GOMOKU_ACTIONS.acceptDraw).ok).toBe(true);
+    expect(pub(m).result).toEqual({ winner: null, reason: "draw-agreed" });
+    expect(pub(m).drawOffer).toBeNull();
+  });
+
+  it("both sides offering is an agreement, as in chess", () => {
+    const m = start();
+    expect(act(m, B, GOMOKU_ACTIONS.offerDraw).ok).toBe(true);
+    expect(act(m, W, GOMOKU_ACTIONS.offerDraw).ok).toBe(true);
     expect(pub(m).result).toEqual({ winner: null, reason: "draw-agreed" });
     expect(pub(m).drawOffer).toBeNull();
   });
@@ -317,15 +311,15 @@ describe("GomokuModule — draw offers", () => {
 });
 
 describe("GomokuModule — move clock", () => {
-  it("has no deadline and ignores timeouts when unlimited", () => {
+  it("has no deadline when unlimited; no client reports a timeout", () => {
     const m = start({ turnSeconds: 0 });
     expect(pub(m).turnDeadline).toBeNull();
-    // D4: a no-op report is STALE_ACTION (no broadcast, no actionSeq bump)
-    expect(act(m, W, GOMOKU_ACTIONS.timeout, { turnNumber: 1 })).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(m.tick(Date.now() + 3_600_000)).toBe(false);
+    expect(act(m, W, "gomoku:timeout", { turnNumber: 1 })).toMatchObject({ ok: false, code: "INVALID_ACTION" });
     expect(pub(m).result).toBeNull();
   });
 
-  it("ignores early and stale timeouts, then the side to move loses", () => {
+  it("the room clock: nothing before the deadline, then the side to move loses", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const m = start({ turnSeconds: 15 });
@@ -333,18 +327,14 @@ describe("GomokuModule — move clock", () => {
     expect(place(m, B, 7, 7).ok).toBe(true);
 
     vi.setSystemTime(1_010_000);
-    expect(act(m, B, GOMOKU_ACTIONS.timeout, { turnNumber: 2 })).toMatchObject({ code: "STALE_ACTION" }); // too early
+    expect(m.tick(Date.now())).toBe(false); // too early
     expect(pub(m).result).toBeNull();
 
     vi.setSystemTime(1_016_000); // past white's 15s
-    expect(act(m, B, GOMOKU_ACTIONS.timeout, { turnNumber: 1 })).toMatchObject({ code: "STALE_ACTION" }); // stale turn
-    expect(act(m, B, GOMOKU_ACTIONS.timeout, {})).toMatchObject({ code: "STALE_ACTION" }); // junk payload
-    expect(pub(m).result).toBeNull();
-    // any client — even a spectator — may report it
-    expect(act(m, "player-3", GOMOKU_ACTIONS.timeout, { turnNumber: 2 }).ok).toBe(true);
+    expect(m.tick(Date.now())).toBe(true);
     expect(pub(m).result).toEqual({ winner: "black", reason: "timeout" });
     expect(pub(m).turnDeadline).toBeNull();
-    expect(act(m, W, GOMOKU_ACTIONS.timeout, { turnNumber: 2 })).toMatchObject({ code: "STALE_ACTION" }); // already over
+    expect(m.tick(Date.now())).toBe(false); // already over
   });
 
   it("a move restarts the clock", () => {
@@ -385,7 +375,7 @@ describe("GomokuModule — disconnects and kicks", () => {
 
     vi.setSystemTime(2_000_000 + GOMOKU_CLAIM_AFTER_MS);
     expect(act(m, B, GOMOKU_ACTIONS.claimWin).ok).toBe(true);
-    expect(pub(m).result).toEqual({ winner: "black", reason: "abandoned" });
+    expect(pub(m).result).toEqual({ winner: "black", reason: "disconnect" });
   });
 
   it("returning resets the disconnect clock", () => {

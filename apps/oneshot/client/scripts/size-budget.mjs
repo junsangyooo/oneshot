@@ -5,7 +5,9 @@
      node scripts/size-budget.mjs [distDir]      (default: dist)
 
    Budgets:
-     entry JS           ≤ 105   the module index.html loads
+     entry JS           ≤ 79    the module index.html loads (game screens, lobby
+                                cards, results copy, the QR encoder and the
+                                frame preview are chunks of their own)
      vendor JS          ≤ 120   react, colyseus, zustand … (cached across deploys)
      entry CSS          ≤ 45    the stylesheet index.html links (render-blocking)
      theme font CSS     ≤ 16    each theme's font stylesheet the boot script links
@@ -41,7 +43,7 @@ const check = (label, file, budget) => {
 };
 
 const entryJs = fromHtml(/<script[^>]+type="module"[^>]+src="\/?([^"]+)"/g).find((f) => /index-[^/]+\.js$/.test(f));
-check("entry JS", entryJs, 105);
+check("entry JS", entryJs, 79);
 
 const vendor = fs.readdirSync(assets).find((f) => /^vendor-.*\.js$/.test(f));
 check("vendor JS", vendor && path.join(assets, vendor), 120);

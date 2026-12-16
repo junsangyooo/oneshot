@@ -3,42 +3,23 @@ import {
   RUMMIKUB_ACTIONS,
   isValidMeld,
   meldValue,
-  type PublicPlayerState,
   type RummikubPublicState,
   type Tile,
   type TileColor,
 } from "@oneshot/shared";
+import { tableVote } from "./helpers/vote";
 import { RummikubModule } from "../src/games/rummikub/RummikubModule";
 import type { RummikubCore } from "../src/games/rummikub/rummikubCore";
+import { act, makePlayers } from "./helpers/players";
 
 // ------------------------------- helpers -------------------------------
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, i) => ({
-    id: `player-${i + 1}`,
-    nickname: `P${i + 1}`,
-    avatarKey: `shot-${i + 1}`,
-    themeId: i % 2 === 0 ? "arcade" : "pop",
-    seatIndex: i,
-    isHost: i === 0,
-    connectionStatus: "online" as const,
-    joinedAt: i,
-    lastSeenAt: i,
-  }));
-
-const act = (
-  module: RummikubModule,
-  playerId: string,
-  type: string,
-  payload?: unknown,
-  isHost = false,
-) => module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
 
 const start = (count: number, seed = "seed") => {
   const module = new RummikubModule();
   const players = makePlayers(count);
   module.start({ players, options: {}, randomSeed: seed });
-  return { module, players, host: players[0]! };
+  return { module, players, host: players[0]!, vote: tableVote(module, players.map((p) => p.id)) };
 };
 
 const pubOf = (m: RummikubModule) => m.getPublicState();
@@ -382,34 +363,8 @@ describe("Rummikub — winning & drawing", () => {
   });
 });
 
-describe("Rummikub — timer", () => {
-  it("ignores a stale-turn timeout and a too-early timeout", () => {
-    const { module } = start(2);
-    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 120 }, true);
-    const before = pubOf(module);
-    // wrong turn number -> no-op
-    act(module, "player-2", RUMMIKUB_ACTIONS.timeout, { turnNumber: 999 });
-    expect(pubOf(module).currentTurnPlayerId).toBe(before.currentTurnPlayerId);
-    // correct turn but deadline not reached -> no-op
-    act(module, "player-2", RUMMIKUB_ACTIONS.timeout, { turnNumber: before.turnNumber });
-    expect(pubOf(module).currentTurnPlayerId).toBe(before.currentTurnPlayerId);
-  });
-
-  it("auto-draws and advances when the deadline passes", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(1_000_000));
-    const { module } = start(2);
-    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 15 }, true);
-    const before = pubOf(module);
-    const beforeHand = privOf(module, "player-1").hand.length;
-    vi.setSystemTime(new Date(1_000_000 + 16_000)); // past the 15s deadline
-    act(module, "player-2", RUMMIKUB_ACTIONS.timeout, { turnNumber: before.turnNumber });
-    const after = pubOf(module);
-    expect(after.currentTurnPlayerId).toBe("player-2");
-    expect(privOf(module, "player-1").hand.length).toBe(beforeHand + 1); // auto-drew
-  });
-});
-
+// The turn clock is the room tick's (TurnTimers.test.ts): the client no longer
+// reports a timeout, and the host skip is the room's room:skipTurn.
 describe("Rummikub — kick / disconnect robustness", () => {
   it("advances the turn when the current player is removed (no deadlock)", () => {
     const { module } = start(3);
@@ -440,33 +395,12 @@ describe("Rummikub — kick / disconnect robustness", () => {
     expect(over!.winnerPlayerIds).toEqual(["player-1"]);
   });
 
-  it("host can skip a disconnected current player", () => {
-    const { module } = start(3);
-    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    module.onPlayerLeave("player-1"); // current player disconnects
-    const r = module.handleAction({
-      playerId: "player-1",
-      action: { type: RUMMIKUB_ACTIONS.skipTurn, clientActionId: "t" },
-      isHost: true,
-      skipAllowed: true, // the room's grace has passed
-    });
-    expect(r.ok).toBe(true);
-    expect(pubOf(module).currentTurnPlayerId).toBe("player-2");
-  });
-
-  it("does not skip a connected current player", () => {
-    const { module } = start(3);
-    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    const r = act(module, "player-1", RUMMIKUB_ACTIONS.skipTurn, undefined, true);
-    expect(r.ok).toBe(false);
-  });
-
   it("passes an early-end vote by connected quorum while one player is disconnected", () => {
-    const { module } = start(3);
+    const { module, vote } = start(3);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    module.onPlayerLeave("player-3");
-    act(module, "player-1", RUMMIKUB_ACTIONS.proposeEnd);
-    act(module, "player-2", RUMMIKUB_ACTIONS.voteEnd, { agree: true });
+    vote.drop("player-3");
+    vote.propose("player-1");
+    vote.vote("player-2", true);
     const over = module.isOver();
     expect(over).not.toBeNull();
     expect(over!.canceled).toBe(true);
@@ -475,37 +409,37 @@ describe("Rummikub — kick / disconnect robustness", () => {
   // The in-game settings menu exposes "end vote" to everyone, so a second tap
   // (or a second player tapping at the same moment) must not open a rival vote.
   it("refuses a second proposal while a vote is already open", () => {
-    const { module } = start(3);
+    const { module, vote } = start(3);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    expect(act(module, "player-1", RUMMIKUB_ACTIONS.proposeEnd).ok).toBe(true);
-    expect(act(module, "player-1", RUMMIKUB_ACTIONS.proposeEnd).ok).toBe(false);
-    expect(act(module, "player-2", RUMMIKUB_ACTIONS.proposeEnd).ok).toBe(false);
-    expect(pubOf(module).endVote?.proposedBy).toBe("player-1");
+    expect(vote.propose("player-1").ok).toBe(true);
+    expect(vote.propose("player-1").ok).toBe(false);
+    expect(vote.propose("player-2").ok).toBe(false);
+    expect(vote.state().endVote?.proposedBy).toBe("player-1");
   });
 
   it("blocks re-proposing for a cooldown once a vote is rejected", () => {
-    const { module } = start(3);
+    const { module, vote } = start(3);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    act(module, "player-1", RUMMIKUB_ACTIONS.proposeEnd);
-    act(module, "player-2", RUMMIKUB_ACTIONS.voteEnd, { agree: false });
-    act(module, "player-3", RUMMIKUB_ACTIONS.voteEnd, { agree: false });
-    expect(pubOf(module).endVote).toBeNull();
+    vote.propose("player-1");
+    vote.vote("player-2", false);
+    vote.vote("player-3", false);
+    expect(vote.state().endVote).toBeNull();
     expect(module.isOver()).toBeNull(); // rejected -> the game goes on
-    expect(pubOf(module).endVoteCooldownUntil).not.toBeNull();
-    expect(act(module, "player-2", RUMMIKUB_ACTIONS.proposeEnd).ok).toBe(false);
+    expect(vote.state().endVoteCooldownUntil).not.toBeNull();
+    expect(vote.propose("player-2").ok).toBe(false);
   });
 
   // Kicking the proposer drops their own YES, so the vote must keep running on
   // the survivors instead of stalling with a ghost ballot nobody can clear.
   it("a kicked proposer closes the vote (no ghost proposer); a new vote can pass", () => {
-    const { module } = start(4);
+    const { module, vote } = start(4);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    act(module, "player-1", RUMMIKUB_ACTIONS.proposeEnd);
-    module.onPlayerRemoved("player-1"); // proposer leaves for good
-    expect(pubOf(module).endVote).toBeNull();
-    expect(act(module, "player-2", RUMMIKUB_ACTIONS.proposeEnd)).toMatchObject({ ok: true });
+    vote.propose("player-1");
+    vote.remove("player-1"); // proposer leaves for good
+    expect(vote.state().endVote).toBeNull();
+    expect(vote.propose("player-2")).toMatchObject({ ok: true });
     expect(module.isOver()).toBeNull(); // 1 of 3 is not a majority yet
-    act(module, "player-3", RUMMIKUB_ACTIONS.voteEnd, { agree: true });
+    vote.vote("player-3", true);
     const over = module.isOver();
     expect(over).not.toBeNull();
     expect(over!.canceled).toBe(true);
@@ -539,24 +473,6 @@ describe("Rummikub — meld validator sanity through the module", () => {
 });
 
 describe("Rummikub — QA regressions", () => {
-  it("QA#13: the game-level skip is refused until the room's skip grace has passed", () => {
-    const { module } = start(3);
-    act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-    module.onPlayerLeave("player-1"); // current player drops
-    const skip = (skipAllowed?: boolean) =>
-      module.handleAction({
-        playerId: "player-2",
-        action: { type: RUMMIKUB_ACTIONS.skipTurn, clientActionId: "t" },
-        isHost: true,
-        ...(skipAllowed === undefined ? {} : { skipAllowed }),
-      });
-    expect(skip()).toMatchObject({ ok: false });
-    expect(skip(false)).toMatchObject({ ok: false });
-    expect(pubOf(module).currentTurnPlayerId).toBe("player-1");
-    expect(skip(true)).toMatchObject({ ok: true });
-    expect(pubOf(module).currentTurnPlayerId).toBe("player-2");
-  });
-
   it("QA#6: a stalemate with equal hands gives the tied players the same rank", () => {
     const { module } = start(3);
     act(module, "player-1", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);

@@ -132,7 +132,6 @@ beforeAll(async () => {
     ROOM_CODE_LENGTH: "4",
     ROOM_CODE_ALPHABET: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
     SESSION_SECRET: "test-secret-value",
-    COLYSEUS_RECONNECT_WINDOW_SECONDS: "86400",
     EMPTY_ROOM_TTL_SECONDS: "3600",
   });
   console.error = watchLog(realConsoleError);
@@ -230,7 +229,7 @@ describe("#1 a client message can never end the process", () => {
       for (const payload of payloads) {
         bot.room.send(channel, payload);
       }
-      bot.send({ type: "room:updateNickname", nickname: "fuzzed" });
+      bot.send({ type: "room:updateProfile", nickname: "fuzzed" });
       try {
         await control.until(
           () => control.state?.players[bot.playerId]?.nickname.startsWith("fuzzed") === true,
@@ -254,7 +253,7 @@ describe("#1 a client message can never end the process", () => {
     expect(uncaught).toEqual([]);
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
     // …and the room still works for everyone else.
-    control.send({ type: "room:updateNickname", nickname: "still-here" });
+    control.send({ type: "room:updateProfile", nickname: "still-here" });
     await control.until(() => control.state?.players[control.playerId]?.nickname === "still-here", "rename");
     expect(await summaryStatus(code)).toBe(200);
   }, 30_000);
@@ -294,7 +293,7 @@ describe("#1 a client message can never end the process", () => {
 
     expect(await alive()).toBe(true);
     expect(uncaught).toEqual([]);
-    control.send({ type: "room:updateNickname", nickname: "ok" });
+    control.send({ type: "room:updateProfile", nickname: "ok" });
     await control.until(() => control.state?.players[control.playerId]?.nickname === "ok", "rename");
   });
 });
@@ -311,15 +310,14 @@ describe("#2 one live connection per seat (second tab)", () => {
 
     // was: the first socket stayed open, got no event, and was ignored forever
     await first.until(() => first.closed !== null, "first tab closed");
+    // the close code is the whole message (protocol 4: no event before it)
     expect(first.closed).toBe(CLOSE_CODES.takenOver);
-    expect(first.events.some((event) => event.type === "room:takenOver")).toBe(true);
-    expect(first.errorCodes()).toContain("SEAT_TAKEN_OVER");
 
     // the seat never looked disconnected to anyone, and the new tab plays it
     expect(host.events.every((event) =>
       event.type !== "room:state" || event.state.players[first.playerId]?.connectionStatus !== "reconnecting",
     )).toBe(true);
-    second.send({ type: "room:updateNickname", nickname: "alice-tab2" });
+    second.send({ type: "room:updateProfile", nickname: "alice-tab2" });
     await host.until(() => host.state?.players[first.playerId]?.nickname === "alice-tab2", "tab 2 acts");
 
     // closing the second tab frees the seat; the token still gets it back
@@ -356,7 +354,6 @@ describe("R1 reclaim: the owner takes a resumed seat back over the real socket",
     expect(back.joined!.reconnectToken).toBe(ownerToken);
     await thief.until(() => thief.closed !== null, "resumer closed");
     expect(thief.closed).toBe(CLOSE_CODES.takenOver);
-    expect(thief.events.some((event) => event.type === "room:takenOver")).toBe(true);
     await host.until(
       () => host.events.some((event) => event.type === "room:notice" && event.notice.kind === "seat_reclaimed"),
       "room told",
@@ -383,12 +380,71 @@ describe("B1 a refused join does not keep an empty room alive", () => {
     // the close reason names the refusal, so the client can tell a full room from a bad name
     expect(refused?.message).toBe("INVALID_NICKNAME");
     await sleep(100);
-    const [listing] = await matchMaker.query({ name: "party", roomCode: code } as never);
+    const [listing] = await matchMaker.query({ name: "party", roomCode: code });
     const room = matchMaker.getLocalRoomById((listing as { roomId: string }).roomId) as unknown as {
       emptyRoomTimer: unknown;
     };
     // was: cancelled at the top of onJoin and never re-armed → room + 250 ms tick forever
     expect(room.emptyRoomTimer).not.toBeNull();
+  });
+});
+
+describe("N14 a room nobody joined goes in a minute; one people left waits for them", () => {
+  type LocalRoom = { emptyRoomTimer: (NodeJS.Timeout & { _idleTimeout?: number }) | null };
+  const localRoom = async (code: string): Promise<LocalRoom> => {
+    const { matchMaker } = await import("@colyseus/core");
+    const [listing] = await matchMaker.query({ name: "party", roomCode: code });
+    return matchMaker.getLocalRoomById((listing as { roomId: string }).roomId) as unknown as LocalRoom;
+  };
+
+  it("arms the never-joined timer (60 s) at creation, the configured one after people left", async () => {
+    const { NEVER_JOINED_ROOM_TTL_MS } = await import("../src/rooms/PartyRoom");
+    const code = await newRoomCode();
+    const room = await localRoom(code);
+    // was: EMPTY_ROOM_TTL_SECONDS (1 h, with a 250 ms tick) for a room nobody entered
+    expect(room.emptyRoomTimer?._idleTimeout).toBe(NEVER_JOINED_ROOM_TTL_MS);
+    expect(NEVER_JOINED_ROOM_TTL_MS).toBe(60_000);
+
+    const bot = await new Bot().join({ roomCode: code, nickname: "solo" });
+    expect(room.emptyRoomTimer).toBeNull();
+    bot.drop();
+    await bot.until(() => room.emptyRoomTimer !== null, "timer re-armed");
+    expect(room.emptyRoomTimer?._idleTimeout).toBe(3600 * 1000);
+  });
+});
+
+describe("N7 [방 나가기] while the link was down: join { reconnectToken, leave: true }", () => {
+  it("gives the seat up without coming back online; the room hears only player_left", async () => {
+    const code = await newRoomCode();
+    const host = await new Bot().join({ roomCode: code, nickname: "host" });
+    const guest = await new Bot().join({ roomCode: code, nickname: "guest" });
+    const token = guest.joined!.reconnectToken;
+    guest.drop();
+    await host.until(() => host.state?.players[guest.playerId]?.connectionStatus === "reconnecting", "dropped");
+    const noticesBefore = host.events.filter((event) => event.type === "room:notice").length;
+
+    const leaver = new Client(base.replace(/^http/, "ws"));
+    const closed = await new Promise<number>((resolve, reject) => {
+      leaver
+        .join("party", { roomCode: code, reconnectToken: token, leave: true, protocol: ROOM_PROTOCOL_VERSION })
+        .then((room) => room.onLeave((closeCode) => resolve(closeCode)), (error: { code?: number }) => resolve(error.code ?? -1))
+        .catch(reject);
+    });
+    expect(closed).toBe(CLOSE_CODES.left);
+    await host.until(() => host.state !== null && !(guest.playerId in host.state.players), "seat gone");
+    // never "online" again on the way out: reconnecting → gone
+    const states = host.events.flatMap((event) => (event.type === "room:state" ? [event.state] : []));
+    const droppedAt = states.findIndex((state) => state.players[guest.playerId]?.connectionStatus === "reconnecting");
+    expect(states.slice(droppedAt).some((state) => state.players[guest.playerId]?.connectionStatus === "online")).toBe(false);
+    const notices = host.events.filter((event) => event.type === "room:notice").slice(noticesBefore);
+    expect(notices.map((event) => (event.type === "room:notice" ? event.notice.kind : ""))).toEqual(["player_left"]);
+
+    // the token is spent: a second try is refused, not seated
+    const again = new Client(base.replace(/^http/, "ws"));
+    const refusal = await again
+      .join("party", { roomCode: code, reconnectToken: token, leave: true, protocol: ROOM_PROTOCOL_VERSION })
+      .then(() => null, (error: unknown) => error as { code?: number; message?: string });
+    expect(refusal).toMatchObject({ code: CLOSE_CODES.joinRejected, message: "RECONNECT_FAILED" });
   });
 });
 
@@ -399,7 +455,7 @@ describe("B2 B3 joins are limited per client address and body size", () => {
       headers: { "content-type": "application/json", ...headers },
       body,
       ...(typeof body === "string" ? {} : { duplex: "half" }),
-    } as RequestInit);
+    });
 
   it("a scan of room codes is cut off after 30 misses a minute — a forged CF-Connecting-IP buys no new bucket", async () => {
     const ip = freshIp();
@@ -518,7 +574,8 @@ describe("#7 the room-creation limit is per client, behind Cloudflare → proxy 
     }
     const blocked = await createRoom(viaCloudflare("203.0.113.10"));
     expect(blocked.status).toBe(429);
-    expect(((await blocked.json()) as { code: string }).code).toBe("RATE_LIMITED");
+    // one 429 body shape everywhere (RATE_LIMITED_BODY)
+    expect(await blocked.json()).toEqual({ code: 429, error: "RATE_LIMITED" });
     // was: every visitor shared the Docker gateway's bucket → 429 here too
     expect((await createRoom(viaCloudflare("203.0.113.11"))).status).toBe(201);
     expect((await createRoom(viaCloudflare("2001:db8:1::7"))).status).toBe(201);
@@ -555,7 +612,7 @@ describe("perf: catalog off the wire, cache headers, CSP", () => {
   it("refuses a client older than the protocol (CLIENT_OUTDATED, 4010); nobody gets the catalog", async () => {
     const code = await newRoomCode();
     const host = await new Bot().join({ roomCode: code, nickname: "host" });
-    for (const protocol of [undefined, 1, 2]) {
+    for (const protocol of [undefined, 1, 2, 3]) {
       const client = new Client(base.replace(/^http/, "ws"));
       const options = protocol === undefined ? { roomCode: code, nickname: "old" } : { roomCode: code, nickname: "old", protocol };
       const refusal = await client.join("party", options).then(
@@ -569,7 +626,7 @@ describe("perf: catalog off the wire, cache headers, CSP", () => {
     expect(Object.keys(host.state!.players)).toEqual([host.playerId]); // never seated
 
     const current = await new Bot().join({ roomCode: code, nickname: "new" });
-    current.send({ type: "room:updateNickname", nickname: "new2" });
+    current.send({ type: "room:updateProfile", nickname: "new2" });
     await host.until(() => host.state?.players[current.playerId]?.nickname === "new2", "broadcast");
     const states = (bot: Bot): PartyRoomState[] =>
       bot.events.flatMap((event) => (event.type === "room:state" ? [event.state] : []));

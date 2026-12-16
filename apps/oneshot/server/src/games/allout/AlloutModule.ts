@@ -7,6 +7,7 @@ import type {
   PublicPlayerState,
 } from "@oneshot/shared";
 import { ALLOUT_ACTIONS } from "@oneshot/shared";
+import type { EndVoteHooks } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 import { AlloutCore } from "./alloutCore";
 
@@ -15,9 +16,12 @@ export class AlloutModule
   implements GameModule<AlloutOptions, AlloutPublicState, AlloutPrivateState>
 {
   readonly id = "allout" as const;
-  readonly minPlayers = 2;
 
   private core = new AlloutCore();
+
+  get endVote(): EndVoteHooks {
+    return this.core.endVote;
+  }
 
   start(input: { players: PublicPlayerState[]; options: AlloutOptions; randomSeed: string }): void {
     this.core.start({ players: input.players, randomSeed: input.randomSeed });
@@ -36,10 +40,6 @@ export class AlloutModule
         return this.core.pass(playerId);
       case ALLOUT_ACTIONS.nextRound:
         return this.core.nextRound(playerId);
-      case ALLOUT_ACTIONS.proposeEnd:
-        return this.core.proposeEnd(playerId);
-      case ALLOUT_ACTIONS.voteEnd:
-        return this.core.voteEnd(playerId, action.payload);
       case ALLOUT_ACTIONS.timeout:
         return this.core.timeout();
       default:

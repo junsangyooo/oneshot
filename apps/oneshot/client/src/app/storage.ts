@@ -4,6 +4,9 @@ const keys = {
   // a token pushed out of its seat by a resume on another device: kept so the
   // "taken over" page can take the seat back (join option reclaim: true)
   reclaimToken: "oneshot.reclaimToken",
+  // [방 나가기] made while the link was down: this token still has to tell
+  // the room (join { leave: true }) — now and on every boot until it went through
+  pendingLeave: "oneshot.pendingLeave",
 } as const;
 
 export const storage = {
@@ -30,5 +33,14 @@ export const storage = {
   },
   clearReclaimToken(): void {
     localStorage.removeItem(keys.reclaimToken);
+  },
+  getPendingLeave(): string | null {
+    return localStorage.getItem(keys.pendingLeave);
+  },
+  setPendingLeave(token: string): void {
+    localStorage.setItem(keys.pendingLeave, token);
+  },
+  clearPendingLeave(): void {
+    localStorage.removeItem(keys.pendingLeave);
   },
 };

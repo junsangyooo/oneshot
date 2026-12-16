@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { PartyRoomState, TurnSecondsOption } from "@oneshot/shared";
+import type { TurnSecondsOption } from "@oneshot/shared";
 import { TURN_SECONDS_OPTIONS } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
-import { useT } from "../../i18n";
+import { fmt, lookup, useT } from "../../i18n";
+import type { Lang } from "../../i18n";
 import { Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
-import type { FrameStatus } from "../frame";
 import { HandCover as FrameHandCover } from "../frame/cover";
 
 /* Small parts the two hand games (upstage, allout) share: the card back, the
-   hand cover, the one-line stage feed and the client-side toast. Styles live
-   in upstage.css under `.hk-*` (not game-scoped, both screens use them). */
+   hand cover, the one-line stage feed, the turn-time setup row and the rank
+   label. Styles: hand.css (`.hk-*`, not game-scoped — both screens use them). */
+
+/** "2등" / "2nd" — the wording lives in i18n (`rank.nth`); only the English
+ * ordinal suffix is computed here. */
+export const rankLabel = (lang: Lang, n: number): string => {
+  const ord = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return fmt(lookup(lang, "rank.nth") ?? "{n}", { n, ord });
+};
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
@@ -72,12 +78,6 @@ export const StageFeed = ({ feed, icon }: { feed: { id: number; text: string } |
     </div>
   ) : null;
 
-/** Tells the player what the client just did for them (auto pass / auto take),
-    through the app's one toast. */
-export const showToast = (message: string): void => {
-  useRoomStore.setState({ toast: message });
-};
-
 /** Setup row both hand games share: seconds per turn (0 = no limit). */
 export const TurnSecondsRow = ({ value, onChange }: { value: TurnSecondsOption; onChange: (v: TurnSecondsOption) => void }) => {
   const t = useT();
@@ -97,18 +97,6 @@ export const TurnSecondsRow = ({ value, onChange }: { value: TurnSecondsOption; 
     </div>
   );
 };
-
-/** The host's "waiting on someone" controls (nudge, then skip) now live in the
-    frame, driven by the room's `turnWait`. Kept so the hand games' call sites
-    stay as they are: nothing extra to hand over. */
-export const useTurnWait = (
-  _roomState: PartyRoomState,
-  _currentPlayerId: string | null,
-): { skippable: string[]; onSkipSeat: (() => void) | null; status: (base: FrameStatus) => FrameStatus } => ({
-  skippable: [],
-  onSkipSeat: null,
-  status: (base) => base,
-});
 
 /** Fires once per new `lastAuto.seq` (never for the one present at mount). */
 export const useAutoNotice = <T extends { seq: number }>(last: T | null | undefined, onNew: (last: T) => void): void => {

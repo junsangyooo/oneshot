@@ -14,7 +14,6 @@
 //   edges  horizontal (n+1)·n first: e = r * n + c       (dot (r,c) → (r,c+1))
 //          then vertical n·(n+1):   e = H + r * (n+1) + c (dot (r,c) → (r+1,c)), H = (n+1)·n
 //   cells  n², index = r * n + c
-import type { EndVoteView } from "../schema/domain";
 import type { RaceFinish } from "./race";
 import { defaultRaceFinish, isRaceFinish } from "./race";
 
@@ -47,7 +46,6 @@ export type LoopPlayerPublic = {
   progress: number | null;
 };
 
-export type LoopEndVote = EndVoteView;
 
 export type LoopPublicState = {
   phase: LoopPhase;
@@ -61,8 +59,6 @@ export type LoopPublicState = {
   players: LoopPlayerPublic[];
   /** the loop (edge indices) — null while the game is in play */
   solution: number[] | null;
-  endVote: LoopEndVote | null;
-  endVoteCooldownUntil: number | null;
   stopped: boolean;
 };
 
@@ -86,8 +82,6 @@ export const LOOP_MAX_CHANGES = 400;
 
 export const LOOP_ACTIONS = {
   set: "loop:set", // { changes: [{ e, v }] } — my board only
-  proposeEnd: "loop:proposeEnd",
-  voteEnd: "loop:voteEnd",
   giveUp: "loop:giveUp", // stop solving: my board locks, I watch
 } as const;
 

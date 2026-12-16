@@ -1,8 +1,10 @@
 import type { UpstageCard, UpstagePlay } from "@oneshot/shared";
+import { upstageFollowRefusal, upstageNumberFollows } from "@oneshot/shared";
 
 /* Upstage hand as stacks: one stack per number (low = strong first) and one
-   for the stars. A selection is "how many from each stack". Pure helpers —
-   UI gating only, the server re-validates every play. */
+   for the stars. A selection is "how many from each stack". Tap gating on top
+   of the shared legality (@oneshot/shared upstageRules) the server decides
+   with. */
 
 export type StackKey = number | "star";
 export type Stack = { key: StackKey; cards: UpstageCard[] };
@@ -30,7 +32,7 @@ const starCount = (stacks: Stack[]): number => stacks.find((s) => s.key === "sta
 export const stackPlayable = (stack: Stack, stacks: Stack[], follow: UpstagePlay | null): boolean => {
   if (!follow) return true;
   if (stack.key === "star") return false;
-  return stack.key < follow.value && stack.cards.length + starCount(stacks) >= follow.count;
+  return upstageNumberFollows(stack.key, stack.cards.length, starCount(stacks), follow);
 };
 
 export const canFollow = (stacks: Stack[], follow: UpstagePlay | null): boolean =>
@@ -97,10 +99,9 @@ export type PlayLock = "none" | "count" | "notLower" | null;
 export const playLock = (sel: Selection, follow: UpstagePlay | null, starSoloValue: number): PlayLock => {
   const total = selectionTotal(sel);
   if (total === 0) return "none";
-  if (!follow) return null;
-  if (total !== follow.count) return "count";
-  const value = selectedNumber(sel) ?? starSoloValue;
-  return value < follow.value ? null : "notLower";
+  const refusal = upstageFollowRefusal({ value: selectedNumber(sel) ?? starSoloValue, count: total }, follow);
+  if (!refusal) return null;
+  return refusal.key === "upstage.needCount" ? "count" : "notLower";
 };
 
 /** Card ids for the selection, numbers first (the star adopts that number). */

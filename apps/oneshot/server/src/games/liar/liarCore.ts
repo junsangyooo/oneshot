@@ -44,14 +44,10 @@ export class LiarCore {
 
   constructor(
     private readonly buildLiarCard: LiarCardStrategy,
-    private readonly minPlayers: number,
     private readonly endSummary: string,
   ) {}
 
   start(input: { players: PublicPlayerState[]; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`Liar game requires at least ${this.minPlayers} players`);
-    }
     this.players = [...input.players].sort((left, right) => left.seatIndex - right.seatIndex);
     this.randomizer = new Randomizer(input.randomSeed);
     this.phase = "setup";

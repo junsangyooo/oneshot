@@ -1,8 +1,8 @@
 import type { GameCatalogItem } from "../schema/domain";
 import { defaultAlloutOptions } from "./allout";
-import { defaultChessOptions } from "./chess";
+import { defaultChessOptions } from "./chessOptions";
 import { defaultDiceOptions } from "./dice";
-import { defaultGomokuOptions } from "./gomoku";
+import { defaultGomokuOptions } from "./gomokuOptions";
 import { defaultKingGameOptions } from "./kinggame";
 import { defaultRouletteOptions } from "./roulette";
 import { defaultSudokuOptions } from "./sudoku";

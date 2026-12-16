@@ -2,22 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DicePublicState, PublicPlayerState } from "@oneshot/shared";
 import { DICE_ACTIONS } from "@oneshot/shared";
 import { DiceModule } from "../src/games/dice/DiceModule";
-
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `player-${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: `shot-${index + 1}`,
-    themeId: index % 2 === 0 ? "arcade" : "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (module: DiceModule, playerId: string, type: string, payload?: unknown, isHost = false) =>
-  module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
+import { tableVote } from "./helpers/vote";
+import { act, makePlayers } from "./helpers/players";
 
 const startGame = (count: number, seed = "seed") => {
   const module = new DiceModule();
@@ -59,9 +45,8 @@ describe("DiceModule", () => {
     vi.restoreAllMocks();
   });
 
-  it("allows solo play but rejects zero players", () => {
+  it("allows solo play (the seat floor itself is the catalog's, checked by the room)", () => {
     const module = new DiceModule();
-    expect(() => module.start({ players: makePlayers(0), options: {}, randomSeed: "s" })).toThrow();
     expect(() => module.start({ players: makePlayers(1), options: {}, randomSeed: "s" })).not.toThrow();
   });
 
@@ -324,23 +309,25 @@ describe("DiceModule", () => {
 
   it("blocks the end vote before round 2", () => {
     const { module, players, host } = startGame(3);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 3);
-    expect(act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true)).toMatchObject({ ok: false });
+    expect(v.propose(host.id)).toMatchObject({ ok: false });
     rollAll(module, players);
     // roundEnd of round 1 still counts as round 1
-    expect(act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true)).toMatchObject({ ok: false });
+    expect(v.propose(host.id)).toMatchObject({ ok: false });
   });
 
   it("passes the end vote on a connected majority and ends on the results (round 1 is scored)", () => {
     const { module, players, host } = startGame(4);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 3);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
     // any player may open the vote (proposer auto-agrees)
-    expect(act(module, players[1]!.id, DICE_ACTIONS.proposeEnd, undefined, false)).toMatchObject({ ok: true });
-    expect(module.getPublicState().endVote).not.toBeNull();
-    act(module, players[2]!.id, DICE_ACTIONS.voteEnd, { agree: true });
-    act(module, players[3]!.id, DICE_ACTIONS.voteEnd, { agree: true });
+    expect(v.propose(players[1]!.id)).toMatchObject({ ok: true });
+    expect(v.state().endVote).not.toBeNull();
+    v.vote(players[2]!.id, true);
+    v.vote(players[3]!.id, true);
     const result = module.isOver();
     expect(result).not.toBeNull();
     // the vote opens from round 2, so there are always scores to show: the room
@@ -351,13 +338,14 @@ describe("DiceModule", () => {
 
   it("fails the vote when a majority is impossible and play continues", () => {
     const { module, players, host } = startGame(4);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 3);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
-    act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true);
-    act(module, players[1]!.id, DICE_ACTIONS.voteEnd, { agree: false });
-    act(module, players[2]!.id, DICE_ACTIONS.voteEnd, { agree: false });
-    expect(module.getPublicState().endVote).toBeNull();
+    v.propose(host.id);
+    v.vote(players[1]!.id, false);
+    v.vote(players[2]!.id, false);
+    expect(v.state().endVote).toBeNull();
     expect(module.isOver()).toBeNull();
     rollAll(module, players);
     expect(module.getPublicState().phase).toBe("roundEnd");
@@ -365,24 +353,25 @@ describe("DiceModule", () => {
 
   it("a rejected vote starts a cooldown that blocks EVERYONE, then expires", () => {
     const { module, players, host } = startGame(4);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 3);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
-    act(module, players[1]!.id, DICE_ACTIONS.proposeEnd);
-    act(module, players[2]!.id, DICE_ACTIONS.voteEnd, { agree: false });
-    act(module, players[3]!.id, DICE_ACTIONS.voteEnd, { agree: false });
-    act(module, host.id, DICE_ACTIONS.voteEnd, { agree: false });
+    v.propose(players[1]!.id);
+    v.vote(players[2]!.id, false);
+    v.vote(players[3]!.id, false);
+    v.vote(host.id, false);
     // rejected → cooldown live for everyone, host included
-    const pub = module.getPublicState();
+    const pub = v.state();
     expect(pub.endVote).toBeNull();
     expect(pub.endVoteCooldownUntil).not.toBeNull();
-    expect(act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true)).toMatchObject({ ok: false });
-    expect(act(module, players[1]!.id, DICE_ACTIONS.proposeEnd)).toMatchObject({ ok: false });
+    expect(v.propose(host.id)).toMatchObject({ ok: false });
+    expect(v.propose(players[1]!.id)).toMatchObject({ ok: false });
     // 31s later the cooldown has expired
     const later = Date.now() + 31_000;
     vi.spyOn(Date, "now").mockReturnValue(later);
-    expect(module.getPublicState().endVoteCooldownUntil).toBeNull();
-    expect(act(module, players[1]!.id, DICE_ACTIONS.proposeEnd)).toMatchObject({ ok: true });
+    expect(v.state().endVoteCooldownUntil).toBeNull();
+    expect(v.propose(players[1]!.id)).toMatchObject({ ok: true });
   });
 
   it("breaks tied rank sums by the higher cumulative pip total", () => {
@@ -435,55 +424,57 @@ describe("DiceModule", () => {
 
   it("resolves the vote against connected players only (no dropout deadlock)", () => {
     const { module, players, host } = startGame(3);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 3);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
-    act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true);
-    module.onPlayerLeave(players[2]!.id);
+    v.propose(host.id);
+    v.drop(players[2]!.id);
     // base is now 2 connected; host's auto-yes alone is not a majority yet
     expect(module.isOver()).toBeNull();
-    act(module, players[1]!.id, DICE_ACTIONS.voteEnd, { agree: true });
+    v.vote(players[1]!.id, true);
     expect(module.isOver()).not.toBeNull();
     expect(module.isOver()!.canceled).toBe(false);
   });
 
   it("re-resolves an open vote when a yes-voter reconnects (majority is enacted)", () => {
     const { module, players, host } = startGame(5);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 3);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
-    act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true); // A yes (1/5)
-    act(module, players[1]!.id, DICE_ACTIONS.voteEnd, { agree: true }); // A,B yes (2/5)
-    module.onPlayerLeave(players[1]!.id); // B drops: counted yes = A only (base 4)
-    act(module, players[2]!.id, DICE_ACTIONS.voteEnd, { agree: true }); // A,C of 4 — still open
+    v.propose(host.id); // A yes (1/5)
+    v.vote(players[1]!.id, true); // A,B yes (2/5)
+    v.drop(players[1]!.id); // B drops: counted yes = A only (base 4)
+    v.vote(players[2]!.id, true); // A,C of 4 — still open
     expect(module.isOver()).toBeNull();
     // B returns: standing yes votes A,B,C = 3 of 5 connected — a majority that
     // must be enacted by the return hook itself.
-    module.onPlayerReturn(players[1]!.id);
+    v.back(players[1]!.id);
     expect(module.isOver()).not.toBeNull();
     expect(module.isOver()!.canceled).toBe(false);
   });
 
   it("a removed proposer closes the vote (no ghost proposer); a new one can open at once", () => {
     const { module, players, host } = startGame(3);
+    const v = tableVote(module, players.map((p) => p.id));
     configure(module, host, 2);
     rollAll(module, players);
     act(module, host.id, DICE_ACTIONS.nextRound, undefined, true);
-    act(module, host.id, DICE_ACTIONS.proposeEnd, undefined, true);
-    module.onPlayerRemoved(host.id);
-    expect(module.getPublicState().endVote).toBeNull();
+    v.propose(host.id);
+    v.remove(host.id);
+    expect(v.state().endVote).toBeNull();
     expect(module.isOver()).toBeNull();
     // closed, not rejected: no cooldown
-    expect(act(module, players[1]!.id, DICE_ACTIONS.proposeEnd)).toMatchObject({ ok: true });
-    act(module, players[2]!.id, DICE_ACTIONS.voteEnd, { agree: true });
+    expect(v.propose(players[1]!.id)).toMatchObject({ ok: true });
+    v.vote(players[2]!.id, true);
     expect(module.isOver()).not.toBeNull();
   });
 
   it("exposes no private data (public state is the whole truth)", () => {
     const { module, players, host } = startGame(3);
     configure(module, host, 1);
-    expect(module.getStateFor(host.id)).toEqual({});
+    expect("getStateFor" in module).toBe(false); // the room sends no private messages
     rollAll(module, players);
-    expect(module.getStateFor(players[1]!.id)).toEqual({});
   });
 });

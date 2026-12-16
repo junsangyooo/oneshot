@@ -3,6 +3,7 @@ import "dotenv/config";
 import { createOneshotServer } from "./app";
 import { getServerConfig } from "./config/env";
 import { installProcessGuards } from "./core/processGuards";
+import { startLoopPool, stopLoopPool } from "./games/loop/loopPool";
 
 // A handler bug must be logged, not fatal: one bad message would otherwise
 // take every room on this process down with it. (Colyseus' own
@@ -21,6 +22,8 @@ const server = createOneshotServer({
 
 void server.listen().then((port) => {
   console.log(`OneShot server listening on http://${config.SERVER_HOST}:${port}`);
+  // slow loop puzzles are made ahead on a worker thread (unref'd)
+  startLoopPool();
 });
 
 // We own the stop signals (docker stop → SIGTERM): close rooms, then exit.
@@ -35,8 +38,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     console.log(`[process] ${signal} — shutting down`);
     const force = setTimeout(() => process.exit(0), SHUTDOWN_TIMEOUT_MS);
     force.unref();
-    void server
-      .shutdown()
+    void Promise.all([server.shutdown(), stopLoopPool()])
       .catch((error: unknown) => console.error("[process] shutdown failed", error))
       .finally(() => process.exit(0));
   });

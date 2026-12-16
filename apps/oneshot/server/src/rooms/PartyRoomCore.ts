@@ -11,6 +11,7 @@ import type {
   PartyRoomState,
   PublicPlayerState,
   RoomNotice,
+  RoomSummary,
   StartBlock,
   TurnWait,
 } from "@oneshot/shared";
@@ -32,9 +33,10 @@ import {
   hashReconnectSecret,
   verifyReconnectSecret,
 } from "../core/ReconnectToken";
+import { TableEndVote, type VoteAnswer } from "../games/endVote";
 import type { GameModule } from "../games/GameModule";
 import { getGameModule, isGameAvailable } from "../games/registry";
-import type { RoomSummary } from "./RoomRegistry";
+import { rematchOptions } from "../games/rematch";
 
 type SessionRecord = {
   playerId: string;
@@ -84,7 +86,6 @@ export type JoinFailure = {
 export type JoinOutcome = {
   ok: true;
   result: JoinResult;
-  isNew: boolean;
 };
 
 type PartyRoomCoreOptions = {
@@ -118,6 +119,10 @@ const RECENT_ACTION_IDS = 64;
  * Every state change is broadcast to every member, so the cost grows with
  * the square of the room — far above any real party. */
 export const MAX_ROOM_MEMBERS = 40;
+/** A member whose socket has been gone this long when a game starts sits it
+ * out (they keep their seat in the room and can resume; the sit-out ends with
+ * the game like any other). A table must not wait on a phone left in a bag. */
+export const LONG_DISCONNECTED_MS = 60_000;
 
 // Member maps are plain objects keyed by player id, and ids arrive from
 // clients (kick / sitOut / transferHost targets). Only OWN keys count —
@@ -163,6 +168,17 @@ export class PartyRoomCore {
   private watchDirty = false;
   /** Two-seat games: who played the last one (a rematch keeps the table). */
   private lastTableIds: string[] = [];
+  /** The running game's early-end vote (games with GameModule.endVote). */
+  private readonly endVote = new TableEndVote({
+    game: () => (this.roomState.phase === "game" ? this.activeGame : null),
+    // the base: seated AND connected (a dropped seat cannot vote, AGENTS §4-B)
+    voters: () =>
+      this.roomState.phase === "game"
+        ? this.getPlayers().filter((player) => player.connectionStatus === "online").map((player) => player.id)
+        : [],
+    seated: (playerId) => this.isParticipant(playerId),
+    now: () => this.now(),
+  });
 
   constructor(options: PartyRoomCoreOptions) {
     const now = options.now?.() ?? Date.now();
@@ -174,7 +190,9 @@ export class PartyRoomCore {
       phase: "lobby",
       hostPlayerId: "",
       temporaryHostPlayerId: null,
-      selectedGameId: "kinggame",
+      // nothing until the host picks (a default could be a game the room
+      // cannot play — the lobby leads with the picker instead)
+      selectedGameId: null,
       players: {},
       activeGame: null,
       createdAt: now,
@@ -208,7 +226,7 @@ export class PartyRoomCore {
     if (!requested) {
       return { ok: false, code: "INVALID_NICKNAME", message: "닉네임을 입력해주세요." };
     }
-    if (this.allMembers().length >= MAX_ROOM_MEMBERS) {
+    if (this.allMembers().length >= MAX_ROOM_MEMBERS && !this.pruneOneDisconnected()) {
       return { ok: false, code: "ROOM_FULL", message: "방이 가득 찼습니다." };
     }
     // Nicknames are unique in a room ("민수" → "민수2"): the resume offer and
@@ -262,7 +280,6 @@ export class PartyRoomCore {
         playerId,
         reconnectToken,
       },
-      isNew: true,
     };
   }
 
@@ -299,7 +316,6 @@ export class PartyRoomCore {
         playerId: player.id,
         reconnectToken: encodeReconnectToken(this.roomState.roomCode, secret),
       },
-      isNew: false,
     };
   }
 
@@ -364,8 +380,31 @@ export class PartyRoomCore {
         playerId: session.playerId,
         reconnectToken: input.reconnectToken,
       },
-      isNew: false,
     };
+  }
+
+  /** JOIN.leave: a [방 나가기] made while this device's link was down. The
+   * seat is given up for good WITHOUT coming back online first — the room
+   * hears player_left (and a host change if the host left), never a "back
+   * again" in between. Whatever socket the seat still has is closed. */
+  leaveWithToken(reconnectToken: string): { ok: true } | JoinFailure {
+    const envelope = decodeReconnectToken(reconnectToken);
+    const session =
+      envelope && envelope.roomCode === this.roomState.roomCode
+        ? [...this.sessionsByPlayerId.values()].find((candidate) =>
+            verifyReconnectSecret(envelope.secret, this.sessionSecret, candidate.reconnectTokenHash),
+          )
+        : undefined;
+    if (!envelope || !session || !this.member(session.playerId)) {
+      const takenOver =
+        !!envelope &&
+        [...this.supersededTokenHashes].some((hash) => verifyReconnectSecret(envelope.secret, this.sessionSecret, hash));
+      return takenOver
+        ? { ok: false, code: "SEAT_TAKEN_OVER", message: "다른 기기에서 이어하고 있습니다." }
+        : { ok: false, code: "RECONNECT_FAILED", message: "재접속 세션이 만료됐습니다." };
+    }
+    this.leave(session.playerId);
+    return { ok: true };
   }
 
   /** The seat goes back to its original token: the device holding it now is
@@ -395,7 +434,6 @@ export class PartyRoomCore {
         playerId: player.id,
         reconnectToken,
       },
-      isNew: false,
     };
   }
 
@@ -407,6 +445,7 @@ export class PartyRoomCore {
     if (this.isParticipant(player.id)) {
       this.activeGame?.onPlayerReturn(player.id);
       // A return re-resolves quorums (rolls, votes) and may end the game.
+      this.endVote.recount();
       this.afterGameChange();
     }
   }
@@ -427,6 +466,7 @@ export class PartyRoomCore {
     if (this.isParticipant(playerId)) {
       this.activeGame?.onPlayerLeave(playerId);
       // The shrunken connected base may have just passed an open end vote.
+      this.endVote.recount();
       this.afterGameChange();
     }
     this.reconcileHost();
@@ -482,8 +522,11 @@ export class PartyRoomCore {
       case "room:forfeit":
         this.forfeit(playerId, typeof message.clientActionId === "string" ? message.clientActionId : undefined);
         return;
-      case "room:updateNickname":
-        this.updateNickname(playerId, message.nickname);
+      case "room:proposeEnd":
+        this.voteAction(playerId, message.clientActionId, () => this.endVote.propose(playerId));
+        return;
+      case "room:voteEnd":
+        this.voteAction(playerId, message.clientActionId, () => this.endVote.cast(playerId, message.agree === true));
         return;
       case "room:updateProfile":
         this.updateProfile(playerId, message);
@@ -493,6 +536,9 @@ export class PartyRoomCore {
         return;
       case "room:startGame":
         this.startGame(playerId);
+        return;
+      case "room:replay":
+        this.replay(playerId);
         return;
       case "room:returnToLobby":
         this.returnToLobby(playerId);
@@ -517,13 +563,11 @@ export class PartyRoomCore {
    * join screen should offer "이어하기" for it. */
   toSummary(nickname?: string): RoomSummary {
     return {
-      roomId: this.roomState.roomId,
       roomCode: this.roomState.roomCode,
       phase: this.roomState.phase,
       playerCount: this.allMembers().length,
       selectedGameId: this.roomState.selectedGameId,
       activeGameId: this.roomState.activeGame?.gameId ?? null,
-      exists: true,
       hostNickname: this.member(this.effectiveHostPlayerId())?.nickname ?? "",
       spectatorCount: Object.keys(this.spectators).length,
       // A new join right now would watch until the running game is over
@@ -533,10 +577,11 @@ export class PartyRoomCore {
     };
   }
 
-  /** Seated players get their own state. Spectators get nothing private —
-   * except a race game's watch state (every board), which it offers to them. */
+  /** Seated players get their own state (games with secrets only).
+   * Spectators get nothing private — except a race game's watch state (every
+   * board), which it offers to them. */
   getPrivateStateFor(playerId: string): unknown {
-    if (this.isParticipant(playerId)) return this.activeGame?.getStateFor(playerId);
+    if (this.isParticipant(playerId)) return this.activeGame?.getStateFor?.(playerId);
     if (this.roomState.phase === "game" && this.spectators[playerId]) return this.activeGame?.getSpectatorState?.();
     return undefined;
   }
@@ -560,7 +605,7 @@ export class PartyRoomCore {
     // the game ended (or a full broadcast went out) since: nothing to send
     if (!game || this.roomState.phase !== "game") return;
     for (const watcherId of game.getWatchers?.() ?? []) {
-      if (this.isParticipant(watcherId)) {
+      if (this.isParticipant(watcherId) && game.getStateFor) {
         this.callbacks.sendPrivateState(watcherId, game.getStateFor(watcherId));
       }
     }
@@ -575,21 +620,6 @@ export class PartyRoomCore {
 
   hasOnlinePlayers(): boolean {
     return this.allMembers().some((player) => player.connectionStatus === "online");
-  }
-
-  private updateNickname(playerId: string, nicknameInput: string): void {
-    const nickname = this.parseNickname(nicknameInput);
-    if (!nickname) {
-      this.callbacks.sendError(playerId, "INVALID_NICKNAME", "닉네임은 1-16자로 입력해주세요.");
-      return;
-    }
-    const player = this.member(playerId);
-    if (player) {
-      player.nickname = this.uniqueNickname(nickname, playerId);
-      player.lastSeenAt = this.now();
-      this.touch();
-      this.broadcastEverything();
-    }
   }
 
   private updateProfile(
@@ -666,30 +696,110 @@ export class PartyRoomCore {
 
     // Seat everyone who was watching BEFORE anything random happens.
     this.seatSpectators();
+    this.launch(playerId);
+  }
 
-    const selectedGame = this.findCatalogItem(this.roomState.selectedGameId);
-    if (!selectedGame || !isGameAvailable(selectedGame.id)) {
+  /** room:replay — [한 판 더] in one step: the finished game again with the
+   * same options (a two-seat game with picked colours swaps them), straight
+   * from the results screen. Nobody sees the lobby in between. */
+  private replay(playerId: string): void {
+    if (!this.requireHost(playerId)) {
+      return;
+    }
+    const finished = this.roomState.activeGame;
+    if (this.roomState.phase !== "results" || !finished) {
+      // a second [한 판 더] (double tap, or crossing the first on the wire)
+      this.callbacks.sendError(playerId, "STALE_ACTION", "결과 화면에서만 한 판 더 할 수 있습니다.");
+      return;
+    }
+    const game = this.findCatalogItem(finished.gameId);
+    if (!game || !isGameAvailable(game.id)) {
       this.callbacks.sendError(playerId, "GAME_NOT_FOUND", "선택한 게임을 시작할 수 없습니다.");
       return;
     }
-    const block = this.computeStartBlock(selectedGame);
-    if (block?.reason === "NOT_ENOUGH_PLAYERS") {
-      this.callbacks.sendError(playerId, "NOT_ENOUGH_PLAYERS", `${selectedGame.minPlayers}명 이상 필요합니다.`);
+    // Refused here, the room stays on the results screen (its button says why).
+    const block = this.computeStartBlock(game);
+    if (block) {
+      this.refuseStart(playerId, game, block);
       return;
     }
-    if (block?.reason === "TOO_MANY_PLAYERS") {
+    this.roomState.selectedGameId = game.id;
+    this.selectedGameOptions = rematchOptions(game.id, this.selectedGameOptions);
+    this.backToLobby();
+    if (!this.launch(playerId)) {
+      // the module refused to start: everyone is in the lobby now
+      this.touch();
+      this.broadcastEverything();
+    }
+  }
+
+  private refuseStart(playerId: string, game: GameCatalogItem, block: StartBlock): void {
+    if (block.reason === "NOT_ENOUGH_PLAYERS") {
+      this.callbacks.sendError(playerId, "NOT_ENOUGH_PLAYERS", `${game.minPlayers}명 이상 필요합니다.`);
+    } else {
       this.callbacks.sendError(
         playerId,
         "TOO_MANY_PLAYERS",
-        `${selectedGame.maxPlayers}명까지 할 수 있습니다. 쉬는 사람을 정해주세요.`,
+        `${game.maxPlayers}명까지 할 수 있습니다. 쉬는 사람을 정해주세요.`,
       );
-      return;
+    }
+  }
+
+  /** Members gone ≥ LONG_DISCONNECTED_MS sit this game out — unless that
+   * would leave too few to start it (then they are seated, as before). Returns
+   * who was sat out, so a refused start can put them back. */
+  private sitOutLongDisconnected(game: GameCatalogItem): PublicPlayerState[] {
+    const now = this.now();
+    const gone = this.allMembers().filter((player) => !player.sittingOut && this.isLongGone(player, now));
+    for (const player of gone) player.sittingOut = true;
+    if (gone.length > 0 && this.computeStartBlock(game)?.reason === "NOT_ENOUGH_PLAYERS") {
+      for (const player of gone) player.sittingOut = false;
+      return [];
+    }
+    return gone;
+  }
+
+  /** Disconnected long enough to sit the next game out on its own. */
+  private isLongGone(player: PublicPlayerState, now = this.now()): boolean {
+    return player.connectionStatus !== "online" && now - (player.disconnectedAt ?? player.lastSeenAt) >= LONG_DISCONNECTED_MS;
+  }
+
+  /** The 40-member cap is hit: the member gone longest (not seated in a
+   * running game) gives up their seat so a newcomer gets in. False = nobody to
+   * let go. */
+  private pruneOneDisconnected(): boolean {
+    const since = (player: PublicPlayerState): number => player.disconnectedAt ?? player.lastSeenAt;
+    const gone = this.allMembers()
+      .filter((player) => player.connectionStatus !== "online" && !this.isParticipant(player.id))
+      .sort((left, right) => since(left) - since(right))[0];
+    if (!gone) {
+      return false;
+    }
+    this.pendingNotices.push({ kind: "player_left", playerId: gone.id, nickname: gone.nickname });
+    this.removeMember(gone.id, "left");
+    return true;
+  }
+
+  /** Starts the selected game. False = refused (the host was told why). */
+  private launch(playerId: string): boolean {
+    const selectedGame = this.findCatalogItem(this.roomState.selectedGameId);
+    if (!selectedGame || !isGameAvailable(selectedGame.id)) {
+      this.callbacks.sendError(playerId, "GAME_NOT_FOUND", "선택한 게임을 시작할 수 없습니다.");
+      return false;
+    }
+    const satOut = this.sitOutLongDisconnected(selectedGame);
+    const block = this.computeStartBlock(selectedGame);
+    if (block) {
+      for (const player of satOut) player.sittingOut = false;
+      this.refuseStart(playerId, selectedGame, block);
+      return false;
     }
 
     const module = getGameModule(selectedGame.id);
     if (!module) {
+      for (const player of satOut) player.sittingOut = false;
       this.callbacks.sendError(playerId, "GAME_NOT_FOUND", "게임 모듈을 찾지 못했습니다.");
-      return;
+      return false;
     }
 
     const seated = this.tableFor(selectedGame);
@@ -697,8 +807,9 @@ export class PartyRoomCore {
     try {
       module.start({ players: seated, options, randomSeed: createRandomSeed() });
     } catch {
+      for (const player of satOut) player.sittingOut = false;
       this.callbacks.sendError(playerId, "INVALID_ACTION", "게임을 시작할 수 없습니다.");
-      return;
+      return false;
     }
 
     // Whoever sits this one out watches it: `players` is exactly the table.
@@ -725,6 +836,7 @@ export class PartyRoomCore {
     this.forfeits = [];
     this.cancelCause = null;
     this.watchDirty = false;
+    this.endVote.reset();
     if (selectedGame.extraWatch) {
       this.lastTableIds = seated.map((player) => player.id);
     }
@@ -747,6 +859,7 @@ export class PartyRoomCore {
         this.callbacks.sendPrivateState(spectatorId, null);
       }
     }
+    return true;
   }
 
   private handleGameAction(
@@ -792,12 +905,7 @@ export class PartyRoomCore {
       this.recentActionIds.set(playerId, recent);
     }
 
-    const result = this.activeGame.handleAction({
-      playerId,
-      action,
-      isHost,
-      skipAllowed: this.isSkipAllowedNow(),
-    });
+    const result = this.activeGame.handleAction({ playerId, action, isHost });
     if (!result.ok) {
       this.callbacks.sendError(
         playerId,
@@ -813,7 +921,8 @@ export class PartyRoomCore {
     if (result.privateOnly) {
       // Nothing public changed: update only the actor, so the table cannot
       // even tell that someone acted (no broadcast, no actionSeq bump).
-      this.callbacks.sendPrivateState(playerId, this.activeGame.getStateFor(playerId));
+      const secret = this.activeGame.getStateFor?.(playerId);
+      if (secret !== undefined) this.callbacks.sendPrivateState(playerId, secret);
       this.markWatchDirty();
       this.ack(playerId, actionId);
       return;
@@ -902,12 +1011,6 @@ export class PartyRoomCore {
     };
   }
 
-  /** The host-skip grace for the current actor is over (never on timed turns). */
-  private isSkipAllowedNow(): boolean {
-    const wait = this.computeTurnWait();
-    return wait !== null && wait.skipAllowedAt !== null && this.now() >= wait.skipAllowedAt;
-  }
-
   /** Host skip: only untimed turns (turnSeconds 0, king game), and only once
    * the actor has been disconnected 10s or unresponsive 60s. */
   private skipTurn(playerId: string): void {
@@ -972,6 +1075,7 @@ export class PartyRoomCore {
     if (!gameResult) {
       return false;
     }
+    this.endVote.close();
     if (gameResult.canceled) {
       // Stopped early (a vote, or too few seats) before anything was scored —
       // go straight back to the (team-preserving) lobby, no results screen.
@@ -1061,6 +1165,7 @@ export class PartyRoomCore {
     this.waitTurnKey = null;
     this.forfeits = [];
     this.cancelCause = null;
+    this.endVote.reset();
     this.roomState.activeGame = {
       ...active,
       publicState: module.getPublicState(),
@@ -1078,6 +1183,7 @@ export class PartyRoomCore {
   }
 
   private backToLobby(): void {
+    this.endVote.close();
     this.activeGame = null;
     this.roomState.phase = "lobby";
     this.roomState.activeGame = null;
@@ -1196,8 +1302,12 @@ export class PartyRoomCore {
     this.recentActionIds.delete(targetPlayerId);
     if (wasParticipant) {
       // Permanent (vs. a temporary disconnect → onPlayerLeave), so the game
-      // must drop the player from its roster, not just pause them.
+      // must drop the player from its roster, not just pause them. The roster
+      // goes first, the end vote after: a vote this removal passes must end a
+      // game the removed seat is no longer part of (else the result still ranks
+      // a nameless departed seat and can lose its winner).
       this.activeGame?.onPlayerRemoved(targetPlayerId);
+      this.endVote.removePlayer(targetPlayerId);
       if (this.roomState.activeGame?.playerIds) {
         this.roomState.activeGame = {
           ...this.roomState.activeGame,
@@ -1329,6 +1439,7 @@ export class PartyRoomCore {
     this.spectators[playerId] = player;
     this.recentActionIds.delete(playerId);
     this.activeGame.onPlayerRemoved(playerId);
+    this.endVote.removePlayer(playerId); // after the roster, as in removeMember
     this.roomState.activeGame = {
       ...active,
       playerIds: (active.playerIds ?? []).filter((id) => id !== playerId),
@@ -1342,6 +1453,21 @@ export class PartyRoomCore {
     // Their hand / secret is no longer theirs to see.
     const stillPlaying = this.roomState.phase === "game";
     this.callbacks.sendPrivateState(playerId, stillPlaying ? (this.activeGame?.getSpectatorState?.() ?? null) : null);
+    this.ack(playerId, clientActionId);
+  }
+
+  /** room:proposeEnd / room:voteEnd: the room's end vote (TableEndVote). An
+   * accepted ballot is a game change like any action (actionSeq, ack); a
+   * passed vote has ended the game through its finish() hook. */
+  private voteAction(playerId: string, clientActionId: string | undefined, run: () => VoteAnswer): void {
+    const answer = run();
+    if (!answer.ok) {
+      this.callbacks.sendError(playerId, answer.code, answer.message, clientActionId, answer.detail);
+      return;
+    }
+    this.afterGameChange(playerId);
+    this.touch();
+    this.broadcastEverything();
     this.ack(playerId, clientActionId);
   }
 
@@ -1416,7 +1542,11 @@ export class PartyRoomCore {
       return { reason: "NOT_ENOUGH_PLAYERS", ...base };
     }
     if (game.maxPlayers !== null && seated > game.maxPlayers) {
-      return { reason: "TOO_MANY_PLAYERS", ...base };
+      // members gone long enough sit out at start on their own (sitOutLongDisconnected):
+      // they don't count toward "too many", so the lobby doesn't ask for watchers it won't need
+      const present = this.tableFor(game).filter((player) => !this.isLongGone(player)).length;
+      if (present > game.maxPlayers) return { reason: "TOO_MANY_PLAYERS", ...base, seated: present };
+      if (present < game.minPlayers) return { reason: "TOO_MANY_PLAYERS", ...base };
     }
     return null;
   }
@@ -1653,8 +1783,8 @@ export class PartyRoomCore {
     return /^[a-z0-9-]+$/i.test(trimmed) ? trimmed : "pop";
   }
 
-  private findCatalogItem(gameId: GameId): GameCatalogItem | null {
-    return gameCatalog.find((item) => item.id === gameId) ?? null;
+  private findCatalogItem(gameId: GameId | null): GameCatalogItem | null {
+    return gameId === null ? null : (gameCatalog.find((item) => item.id === gameId) ?? null);
   }
 
   private broadcastEverything(): void {
@@ -1664,10 +1794,14 @@ export class PartyRoomCore {
     if (this.activeGame && this.roomState.phase === "game") {
       // every watched board goes out right here: nothing left to coalesce
       this.watchDirty = false;
-      // Private state goes to the table; spectators get only what a race
+      // Private state goes to the table (games with secrets only: dice,
+      // roulette and stopwatch send none); spectators get only what a race
       // game offers them to watch (getSpectatorState), never a private board.
-      for (const playerId of Object.keys(state.players)) {
-        this.callbacks.sendPrivateState(playerId, this.activeGame.getStateFor(playerId));
+      const game = this.activeGame;
+      if (game.getStateFor) {
+        for (const playerId of Object.keys(state.players)) {
+          this.callbacks.sendPrivateState(playerId, game.getStateFor(playerId));
+        }
       }
       this.sendSpectatorStates();
     }
@@ -1691,8 +1825,8 @@ export class PartyRoomCore {
       ...this.roomState,
       players: view(this.getPlayers()),
       // Built once per change (afterGameChange / start / settle), never again
-      // per broadcast or snapshot.
-      activeGame: this.roomState.activeGame,
+      // per broadcast or snapshot — only the vote tally is laid on top.
+      activeGame: this.withEndVote(this.roomState.activeGame),
       spectators,
       // Only two-seat games pick a table; everyone else plays (state stays small).
       tableIds:
@@ -1707,6 +1841,12 @@ export class PartyRoomCore {
           : this.computeStartBlock(this.findCatalogItem(this.roomState.selectedGameId)),
       turnWait: this.computeTurnWait(),
     };
+  }
+
+  /** The running game's end vote rides on activeGame (games that have one). */
+  private withEndVote(active: PartyRoomState["activeGame"]): PartyRoomState["activeGame"] {
+    const vote = active && this.roomState.phase === "game" ? this.endVote.view() : undefined;
+    return vote ? { ...active!, ...vote } : active;
   }
 
   private touch(): void {

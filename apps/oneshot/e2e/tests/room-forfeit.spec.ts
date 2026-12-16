@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, openSeats, pickGame, toast } from "./helpers/room";
+import { closeAll, openGameMenu, openSeats, pickGame, toast } from "./helpers/room";
 
 /* 기권 (room:forfeit) — one entry for every ranked game, drawn by the frame.
    Contract: ⋯ menu item `[data-item="forfeit"]` (wide chess / gomoku: the
@@ -12,13 +12,8 @@ import { closeAll, openSeats, pickGame, toast } from "./helpers/room";
    - "module" games (sudoku / loop give-up, chess / gomoku resign): the game's
      own ending ("{winner} 승 · 기권"). */
 
-const openMenu = async (page: Page) => {
-  await page.getByRole("button", { name: "메뉴", exact: true }).click();
-  await expect(page.getByRole("menu")).toBeVisible();
-};
-
 const forfeitViaMenu = async (page: Page) => {
-  await openMenu(page);
+  await openGameMenu(page);
   await page.locator('[role="menuitem"][data-item="forfeit"]').click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("기권할까요?");
@@ -41,7 +36,7 @@ test("dice: a forfeiter watches the rest and is ranked last as 기권", async ({
   for (const page of pages) await expect(roll(page)).toBeVisible({ timeout: 10_000 });
 
   // setup is over: everyone seated has the item; it asks first
-  await openMenu(quitter);
+  await openGameMenu(quitter);
   await quitter.locator('[role="menuitem"][data-item="forfeit"]').click();
   await quitter.getByRole("dialog").getByRole("button", { name: "계속하기" }).click();
   await expect(quitter.locator(".scr--dice .gf[data-watching='1'], .gf.scr--dice[data-watching='1']")).toHaveCount(0);
@@ -54,7 +49,7 @@ test("dice: a forfeiter watches the rest and is ranked last as 기권", async ({
   await expect(host.locator(".scr--dice .dc-cell")).toHaveCount(2, { timeout: 10_000 });
   await expect(toast(host)).toContainText("민수 기권");
   // a watcher has nothing left to forfeit
-  await openMenu(quitter);
+  await openGameMenu(quitter);
   await expect(quitter.locator('[role="menuitem"][data-item="forfeit"]')).toHaveCount(0);
   await quitter.keyboard.press("Escape");
 

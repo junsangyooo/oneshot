@@ -10,6 +10,8 @@ import { lookup } from "../i18n";
    and the Korean one follows the UI voice: noun ending, minimal wording
    ("더 낮은 숫자만 가능"), never 합쇼체/해요체 sentences. */
 const GAMES_DIR = join(__dirname, "../../../server/src/games");
+// the legality both sides share (alloutRules, upstageRules) refuses with keys too
+const SHARED_GAMES_DIR = join(__dirname, "../../../shared/src/games");
 
 const sourceFiles = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -20,7 +22,10 @@ const sourceFiles = (dir: string): string[] =>
         : [],
   );
 
-const sources = sourceFiles(GAMES_DIR).map((file) => ({ file, text: readFileSync(file, "utf8") }));
+const sources = [
+  ...sourceFiles(GAMES_DIR),
+  ...sourceFiles(SHARED_GAMES_DIR).filter((file) => file.endsWith("Rules.ts")),
+].map((file) => ({ file, text: readFileSync(file, "utf8") }));
 const code = (text: string): string =>
   text
     .split("\n")
@@ -34,6 +39,8 @@ describe("game error reasons (server module → screen)", () => {
   const keys = new Set<string>();
   for (const { text } of sources) {
     for (const match of text.matchAll(/key: "([A-Za-z0-9.-]+)"/g)) keys.add(match[1]!);
+    // refuse("메시지", "reason.key") — the helpers in duelOffers / alloutRules
+    for (const match of text.matchAll(/refuse\(\s*[`"][^`"]*[`"],\s*"([A-Za-z0-9.-]+)"/g)) keys.add(match[1]!);
   }
   for (const reason of ["double-three", "double-four", "overline"]) keys.add(`gomoku.forbidden.${reason}`);
 
@@ -60,8 +67,12 @@ describe("game error reasons (server module → screen)", () => {
   it("no game module answers an action with a sentence-style Korean message", () => {
     const offenders: string[] = [];
     for (const { file, text } of sources) {
-      // messages of refused actions: fail("CODE", "…") and { …, message: "…" }
-      const patterns = [/fail\(\s*"[A-Z_]+",\s*(["`])((?:(?!\1).)*)\1/g, /message:\s*(["`])((?:(?!\1).)*)\1/g];
+      // messages of refused actions: fail("CODE", "…"), refuse("…", key) and { …, message: "…" }
+      const patterns = [
+        /fail\(\s*"[A-Z_]+",\s*(["`])((?:(?!\1).)*)\1/g,
+        /refuse\(\s*(["`])((?:(?!\1).)*)\1/g,
+        /message:\s*(["`])((?:(?!\1).)*)\1/g,
+      ];
       for (const pattern of patterns) {
         for (const match of code(text).matchAll(pattern)) {
           if (/[가-힣]/.test(match[2]!) && SENTENCE_END.test(match[2]!)) {

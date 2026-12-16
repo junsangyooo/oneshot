@@ -1,22 +1,10 @@
-import type { GameId, RoomPhase } from "@oneshot/shared";
+import type { RoomSummary } from "@oneshot/shared";
 import { clientConfig } from "../config/env";
 
 /* GET /api/rooms/:code/summary — a cheap "does this room exist, what is it
-   doing" lookup used before joining (home code field, invite page preview). */
-export type RoomSummary = {
-  roomCode: string;
-  phase: RoomPhase;
-  playerCount: number;
-  selectedGameId: GameId;
-  activeGameId: GameId | null;
-  /** who runs the room right now (acting host included) */
-  hostNickname?: string;
-  spectatorCount?: number;
-  /** a new join right now would watch until the running game ends */
-  joinsAsSpectator?: boolean;
-  /** with ?nickname=: that name is a disconnected seat this visitor may resume */
-  resumeCandidate?: boolean;
-};
+   doing" lookup used before joining (home code field, invite page preview).
+   The shape is the server's (shared RoomSummary). */
+export type { RoomSummary };
 
 /** the summary, `null` when the room does not exist, `undefined` when the lookup itself failed */
 export const fetchRoomSummary = async (

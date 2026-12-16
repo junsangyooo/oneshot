@@ -1,4 +1,4 @@
-import type { EndVoteView, TurnSecondsOption } from "../schema/domain";
+import type { TurnSecondsOption } from "../schema/domain";
 
 // ALL OUT (올아웃) — 색 기반 UNO 변형 셰딩 게임. shared wire types.
 //
@@ -62,7 +62,6 @@ export type AlloutTop = {
   color: AlloutColor; // 매칭 기준 색(색무관 카드면 지정색)
 };
 
-export type AlloutEndVote = EndVoteView;
 
 // Beats before the server acts for a player with no decision left. Kept longer
 // than the old client-side timers (1.6s / 1.3s) so a screen that still sends
@@ -94,8 +93,6 @@ export type AlloutPublicState = {
   attackFromId: string | null; // 직전에 공격을 얹은 사람(Reflect 대상 계산용)
   drawnPendingPlayerId: string | null; // draw 후 그 카드로 낼지/패스할지 대기 중인 플레이어
   lastRoundRanking: string[] | null;
-  endVote: AlloutEndVote | null;
-  endVoteCooldownUntil: number | null; // epoch ms; re-propose blocked until then (null = none)
   // Animation triggers (public-safe): who most recently played/drew, so the client
   // can fly cards seat↔pile. `seq` bumps on each event to detect "new". lastPlay's
   // cardIds already live on the public discard pile; lastDraw exposes only the count.
@@ -134,7 +131,6 @@ export type AlloutPlayPayload = {
   exchangeTargetId?: string; // exchange를 낼 때 필수
 };
 
-export type AlloutVoteEndPayload = { agree: boolean };
 
 export const ALLOUT_ACTIONS = {
   configure: "allout:configure", // host: setup -> play(라운드 1)
@@ -142,8 +138,6 @@ export const ALLOUT_ACTIONS = {
   draw: "allout:draw", // 공격 중=더미 받기 / 평상시=1장 뽑기
   pass: "allout:pass", // draw 후 안 내고 턴 종료
   nextRound: "allout:nextRound", // host: roundEnd -> 다음 라운드
-  proposeEnd: "allout:proposeEnd",
-  voteEnd: "allout:voteEnd",
   timeout: "allout:timeout", // any client: deadline passed (server re-checks its clock)
 } as const;
 

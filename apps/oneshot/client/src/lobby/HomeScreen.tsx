@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { GameCatalogItem } from "@oneshot/shared";
+import { NICKNAME_MAX } from "@oneshot/shared";
 import { clientConfig } from "../config/env";
 import { useRoomStore } from "../app/useRoomStore";
 import { useIdentity } from "../app/identity";
@@ -12,6 +13,7 @@ import { Button, CodeField, GameCard, IconButton, TextField, TopBar } from "../u
 import { SettingsModal } from "../ui/SettingsSheet";
 import { useLatest } from "../ui/useLatest";
 import { GameDetailSheet } from "../room/GameDetailSheet";
+import { selectGameMessage } from "../games/registry";
 import { parseRoomCode } from "./roomCode";
 import { gameMetaLine, isAdultGame, listedGames, titleOf } from "../room/gameInfo";
 
@@ -82,10 +84,9 @@ export const HomeScreen = () => {
     setPending("create");
     await createRoom(name, profile);
     setPending(null);
+    // a new room has no game selected: this one is its first pick (with the options this tab remembers)
     const store = useRoomStore.getState();
-    if (gameId && store.roomState && store.roomState.selectedGameId !== gameId) {
-      store.send({ type: "room:selectGame", gameId });
-    }
+    if (gameId && store.joinResult) store.send(selectGameMessage(gameId));
   };
 
   const doJoin = async (typed?: string) => {
@@ -146,7 +147,7 @@ export const HomeScreen = () => {
               <TextField
                 label={t("home.nickname")}
                 value={nickname}
-                maxLength={12}
+                maxLength={NICKNAME_MAX}
                 error={nickError}
                 inputRef={nickRef}
                 onChange={(value) => {

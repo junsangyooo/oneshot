@@ -1,4 +1,4 @@
-import { isActingHost } from "../../room/members";
+import { isActingHost, playerName, rowFace } from "../../room/members";
 import { useEffect, useRef, useState } from "react";
 import type { DiceMode, DicePlayerPublic, DicePublicState, DiceRoll } from "@oneshot/shared";
 import {
@@ -11,23 +11,24 @@ import {
   diceValue,
 } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
-import { Avatar, Button, Chip, Icon, Segmented, Stepper } from "../../ui/kit";
+import { Avatar, Button, Chip, Icon, NickText, Segmented, Stepper } from "../../ui/kit";
 import {
   ActionDock,
   FitBox,
   GameFrame,
   RoundResult,
   SetupRow,
-  SetupStage,
+  SetupFrame,
   markEnds,
+  seatsFromRoom,
   useFrame,
   useRevealHold,
 } from "../frame";
-import type { FrameStatus, ResultRowData, SizeBand } from "../frame";
+import type { FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
 import { isIntIn, isOneOf, useSetupMemory } from "../frame/useSetupMemory";
 import { useActionLock, useSendGameAction } from "../frame/useGameAction";
 import { useEndVote } from "../frame/useEndVote";
-import type { GameScreenProps } from "../registry";
+import type { GameScreenProps } from "../manifest";
 
 const REDUCED_MOTION =
   typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
@@ -188,7 +189,7 @@ const DiceCell = ({
     <div className="dc-cell__head">
       <Avatar avatarKey={avatarKey} size="sm" />
       {isMe ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-      <span className="dc-cell__name">{name}</span>
+      <NickText className="dc-cell__name" name={name} />
       {host || tempHost ? (
         <span className="dc-cell__host" title={t(tempHost && !host ? "role.temp" : "role.host")}>
           <Icon name="flag" />
@@ -281,20 +282,16 @@ const gridShape = (band: SizeBand, count: number): { size: CellSize; cols: numbe
   return { size: "mini", cols: band === "wide" ? 8 : 5, meOnTop: false };
 };
 
+/* `seats`: the room's facts about each player (name, face, host flag,
+   '임시', 끊김) as the frame's seats carry them — one source for both. */
 const DiceGrid = ({
   pub,
   currentPlayerId,
-  players,
-  nameOf,
-  hostId,
-  tempHostId,
+  seats,
 }: {
   pub: DicePublicState;
   currentPlayerId: string | null;
-  players: GameScreenProps["roomState"]["players"];
-  nameOf: (id: string) => string;
-  hostId: string | null;
-  tempHostId: string | null;
+  seats: FrameSeat[];
 }) => {
   const { band, openSeatMenu } = useFrame();
   const count = pub.players.length;
@@ -305,7 +302,10 @@ const DiceGrid = ({
   );
   const mine = shape.meOnTop ? ordered.find((p) => p.playerId === currentPlayerId) : undefined;
   const rest = mine ? ordered.filter((p) => p !== mine) : ordered;
-  const cell = (p: DicePlayerPublic, size: CellSize) => (
+  const seatOf = new Map(seats.map((seat) => [seat.id, seat]));
+  const cell = (p: DicePlayerPublic, size: CellSize) => {
+    const seat = seatOf.get(p.playerId);
+    return (
     <DiceCell
       key={p.playerId}
       roll={p.roll}
@@ -313,14 +313,16 @@ const DiceGrid = ({
       value={p.roll ? valueOf(pub, p.roll) : null}
       size={size}
       isMe={p.playerId === currentPlayerId}
-      name={nameOf(p.playerId)}
-      avatarKey={players[p.playerId]?.avatarKey}
-      offline={players[p.playerId]?.connectionStatus !== "online"}
-      host={hostId === p.playerId}
-      tempHost={tempHostId === p.playerId}
+      name={seat?.nickname ?? "—"}
+      avatarKey={seat?.avatarKey}
+      offline={seat?.offline ?? false}
+      host={seat?.host}
+      tempHost={seat?.tempHost}
+      // the whole cell is this game's stage seat: the host's seat menu, like StageSeat
       onPress={openSeatMenu && p.playerId !== currentPlayerId ? () => openSeatMenu(p.playerId) : undefined}
     />
-  );
+    );
+  };
   return (
     <FitBox fitKey={`${band}-${count}-${shape.size}`} className={`dc-fit${count === 1 ? " dc-fit--solo" : ""}`}>
       <div className="dc-board" data-size={shape.size} data-count={count}>
@@ -392,14 +394,10 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const nextReady = useRevealHold(showResult ? (resultAt?.at ?? 0) : 0);
 
   const vote = useEndVote({
-    vote: pub?.endVote,
-    cooldownUntil: pub?.endVoteCooldownUntil,
-    seated: !!me,
+    roomState,
+    currentPlayerId,
     open: pub?.phase === "rolling" || pub?.phase === "roundEnd",
     lockedReason: pub && pub.roundNumber < 2 ? t("dice.vote.lockedRound") : null,
-    proposeType: DICE_ACTIONS.proposeEnd,
-    voteType: DICE_ACTIONS.voteEnd,
-    currentPlayerId,
   });
 
   const frame = { gameId: "dice" as const, roomState, currentPlayerId, className: "scr--dice" };
@@ -408,57 +406,37 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     return <GameFrame {...frame} status={{ title: t("frame.loading") }} players={{ display: "stage" }} loading />;
   }
 
-  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+  const nameOf = (id: string): string => playerName(roomState, id);
 
   /* ---------- setup ---------- */
   if (pub.phase === "setup") {
     return (
-      <GameFrame
+      <SetupFrame
         {...frame}
-        subtitle={t("frame.setup.sub")}
-        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
-        dock={
-          isHost ? (
-            <ActionDock>
-              <Button
-                kind="primary"
-                size="lg"
-                className="dc-start"
-                loading={rollPending}
-                onClick={() => run(DICE_ACTIONS.configure, { totalRounds: rounds, mode }, { gated: true })}
-              >
-                {t("frame.setup.start")}
-              </Button>
-            </ActionDock>
-          ) : null
-        }
+        isHost={isHost}
+        summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        start={{ type: DICE_ACTIONS.configure, payload: () => ({ totalRounds: rounds, mode }), className: "dc-start" }}
       >
-        <SetupStage
-          gameId="dice"
-          isHost={isHost}
-          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
-        >
-          <SetupRow label={t("dice.setup.mode")}>
-            <Segmented<DiceMode>
-              label={t("dice.setup.mode")}
-              options={DICE_MODES.map((m) => ({ value: m, label: `${t(`dice.mode.${m}`)} ${m === "product" ? "×" : "+"}` }))}
-              value={mode}
-              onChange={setMode}
-            />
-          </SetupRow>
-          <SetupRow label={t("dice.setup.rounds")} hint={`${DICE_ROUNDS_MIN}~${DICE_ROUNDS_MAX}`}>
-            <Stepper
-              label={t("dice.setup.rounds")}
-              value={rounds}
-              min={DICE_ROUNDS_MIN}
-              max={DICE_ROUNDS_MAX}
-              onChange={setRounds}
-              decreaseLabel={t("stepper.decrease")}
-              increaseLabel={t("stepper.increase")}
-            />
-          </SetupRow>
-        </SetupStage>
-      </GameFrame>
+        <SetupRow label={t("dice.setup.mode")}>
+          <Segmented<DiceMode>
+            label={t("dice.setup.mode")}
+            options={DICE_MODES.map((m) => ({ value: m, label: `${t(`dice.mode.${m}`)} ${m === "product" ? "×" : "+"}` }))}
+            value={mode}
+            onChange={setMode}
+          />
+        </SetupRow>
+        <SetupRow label={t("dice.setup.rounds")} hint={`${DICE_ROUNDS_MIN}~${DICE_ROUNDS_MAX}`}>
+          <Stepper
+            label={t("dice.setup.rounds")}
+            value={rounds}
+            min={DICE_ROUNDS_MIN}
+            max={DICE_ROUNDS_MAX}
+            onChange={setRounds}
+            decreaseLabel={t("stepper.decrease")}
+            increaseLabel={t("stepper.increase")}
+          />
+        </SetupRow>
+      </SetupFrame>
     );
   }
 
@@ -532,14 +510,7 @@ export const DiceGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
       {showResult ? (
         <DiceRoundResult pub={pub} currentPlayerId={currentPlayerId} roomState={roomState} nameOf={nameOf} />
       ) : inRound ? (
-        <DiceGrid
-          pub={pub}
-          currentPlayerId={currentPlayerId}
-          players={roomState.players}
-          nameOf={nameOf}
-          hostId={roomState.hostPlayerId ?? null}
-          tempHostId={roomState.temporaryHostPlayerId ?? null}
-        />
+        <DiceGrid pub={pub} currentPlayerId={currentPlayerId} seats={seatsFromRoom(roomState, currentPlayerId)} />
       ) : null}
     </GameFrame>
   );
@@ -567,14 +538,10 @@ const DiceRoundResult = ({
     pub.players.map((p, seat) => ({ player: p, rank: p.roundRank ?? pub.players.length, seat })),
   ).sort((a, b) => a.rank - b.rank || a.seat - b.seat);
   const rows: ResultRowData[] = ranked.map(({ player: p, rank, first, last }) => ({
-    id: p.playerId,
+    ...rowFace(roomState, p.playerId, currentPlayerId),
     rank,
-    nickname: nameOf(p.playerId),
-    avatarKey: roomState.players[p.playerId]?.avatarKey,
-    me: p.playerId === currentPlayerId,
     first,
     last,
-    offline: roomState.players[p.playerId]?.connectionStatus !== "online",
     tag: p.roll?.auto ? t("dice.cell.autoTag") : null,
     value: p.roll ? (roomy ? `${p.roll.d1}${op}${p.roll.d2} = ${valueOf(pub, p.roll)}` : valueOf(pub, p.roll)) : "–",
     sub: pub.totalRounds > 1 ? fmt(t("dice.roundEnd.total"), { n: p.cumulativeScore }) : null,

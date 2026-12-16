@@ -2,32 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { KingGameMode, PublicPlayerState } from "@oneshot/shared";
 import { KING_ACTIONS } from "@oneshot/shared";
 import { KingGameModule } from "../src/games/kinggame/KingGameModule";
-
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `player-${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: `shot-${index + 1}`,
-    themeId: "arcade",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online",
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (
-  module: KingGameModule,
-  playerId: string,
-  type: string,
-  payload: unknown,
-  isHost = false,
-) =>
-  module.handleAction({
-    playerId,
-    action: { type, payload, clientActionId: "test" },
-    isHost,
-  });
+import { act, makePlayers } from "./helpers/players";
 
 const startGame = (count: number, seed = "seed") => {
   const module = new KingGameModule();

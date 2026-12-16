@@ -17,7 +17,7 @@ export type StateKind =
   | "reconnecting"
   | "roomNotFound"
   | "roomFull"
-  | "roomExpired"
+  | "roomGone"
   | "roomClosed"
   | "gameRunning"
   | "reconnectFailed"
@@ -54,7 +54,8 @@ const PRESETS: Record<StateKind, Preset> = {
   // usually a link to a room that has closed since: offer the next thing to do
   roomNotFound: { code: "ROOM_NOT_FOUND", tone: "error", icon: "error", titleKey: "state.roomNotFound.title", msgKey: "state.roomNotFound.msg", actions: [{ labelKey: "home.create", primary: true, act: "retry" }, HOME_SECONDARY] },
   roomFull: { code: "ROOM_FULL", tone: "warning", icon: "users", titleKey: "state.roomFull.title", msgKey: "state.roomFull.msg", actions: [HOME] },
-  roomExpired: { code: "ROOM_EXPIRED", tone: "error", icon: "clock", titleKey: "state.roomExpired.title", msgKey: "state.roomExpired.msg", actions: [HOME] },
+  // the room ended while this seat was getting back in (a server restart, closed meanwhile)
+  roomGone: { code: "ROOM_GONE", tone: "info", icon: "replay", titleKey: "state.roomGone.title", msgKey: "state.roomGone.msg", actions: [{ labelKey: "state.roomGone.create", primary: true, act: "retry" }, HOME_SECONDARY] },
   roomClosed: { code: "ROOM_CLOSED", tone: "error", icon: "lock", titleKey: "state.roomClosed.title", msgKey: "state.roomClosed.msg", actions: [HOME] },
   gameRunning: { code: "GAME_ALREADY_RUNNING", tone: "info", icon: "info", titleKey: "state.gameRunning.title", msgKey: "state.gameRunning.msg", actions: [HOME] },
   reconnectFailed: { code: "RECONNECT_FAILED", tone: "error", icon: "offline", titleKey: "state.reconnectFailed.title", msgKey: "state.reconnectFailed.msg", actions: [RETRY, HOME_SECONDARY] },
@@ -75,7 +76,8 @@ export const kindForCode = (code: string | undefined): StateKind => {
   switch (code) {
     case "ROOM_NOT_FOUND": return "roomNotFound";
     case "ROOM_FULL": return "roomFull";
-    case "ROOM_EXPIRED": return "roomExpired";
+    // synthetic: the seat loop found the room gone (after a server restart)
+    case "ROOM_GONE": return "roomGone";
     case "ROOM_CLOSED": return "roomClosed";
     case "GAME_ALREADY_RUNNING": return "gameRunning";
     case "RECONNECT_FAILED": return "reconnectFailed";

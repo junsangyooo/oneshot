@@ -1,17 +1,11 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { createRoom } from "./helpers/room";
 
 /* Clipboard invariant: a copy button copies EXACTLY what its label says —
    "코드 복사" the bare code, "링크 복사" the invite URL — wherever it appears
    (lobby, invite sheet). The share button exists only with navigator.share. */
 
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await page.getByLabel("닉네임", { exact: true }).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  return (await page.locator(".room-code").first().innerText()).trim();
-};
 const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
 
 test("code button copies the code, link button copies the invite URL", async ({ browser }) => {

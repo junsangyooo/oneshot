@@ -12,19 +12,23 @@ import type {
   UpstagePlayerPublic,
   UpstagePrivateState,
   UpstagePublicState,
+  UpstageTaxPair,
 } from "@oneshot/shared";
 import {
   DEFAULT_TURN_SECONDS,
   TURN_SECONDS_OPTIONS,
   UPSTAGE_AUTO_PASS_MS,
   UPSTAGE_DEAL_WINDOW_MS,
+  upstageCanFollow,
   upstageCardStrength,
+  upstageFollowRefusal,
   upstageMaxRank,
+  upstageParseSet,
   UPSTAGE_HANDS_MAX,
   UPSTAGE_HANDS_MIN,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
-import { EndVote, type EndVoteOutcome } from "../endVote";
+import { type EndVoteHooks, voteRefusal } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -46,7 +50,6 @@ const sortHand = (cards: UpstageCard[], maxRank: number): UpstageCard[] =>
 export class UpstageCore {
   private players: PublicPlayerState[] = [];
   private randomizer = new Randomizer("upstage");
-  private minPlayers = 3;
 
   private phase: UpstagePhase = "setup";
   private penalty = false;
@@ -90,19 +93,13 @@ export class UpstageCore {
   // corrupt the mapping (orphaning a receiver's debt and hanging the hand).
   private taxPairsSnapshot: Array<{ giver: string; receiver: string; count: number }> = [];
 
-  // Temporarily disconnected (reconnectable) players. They stay seated but cannot
-  // vote, so the early-end vote is resolved against the CONNECTED base only.
+  // Temporarily disconnected (reconnectable) players (a pending tax receiver
+  // who dropped is the one the host may skip first).
   private disconnected = new Set<string>();
-
-  // early end
-  private readonly endVote = new EndVote(() => this.connectedIds());
 
   private result: GameResult | null = null;
 
   start(input: { players: PublicPlayerState[]; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`Upstage requires at least ${this.minPlayers} players`);
-    }
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
     this.randomizer = new Randomizer(input.randomSeed);
     this.maxRank = upstageMaxRank(this.players.length);
@@ -127,7 +124,6 @@ export class UpstageCore {
     this.taxReturnCount.clear();
     this.taxPairsSnapshot = [];
     this.disconnected.clear();
-    this.endVote.reset();
     this.lastHandRanking = null;
     this.result = null;
   }
@@ -237,19 +233,11 @@ export class UpstageCore {
       if (!card) return fail("INVALID_ACTION", "없는 카드");
       chosen.push(card);
     }
-    const parsed = this.parseSet(chosen);
+    const parsed = upstageParseSet(chosen, this.maxRank);
     if (!parsed.ok) return fail("INVALID_ACTION", parsed.message, { key: parsed.key });
-
-    if (this.currentPlay) {
-      if (parsed.count !== this.currentPlay.count) {
-        return fail("INVALID_ACTION", `${this.currentPlay.count}장 필수`, {
-          key: "upstage.needCount",
-          params: { count: this.currentPlay.count },
-        });
-      }
-      if (parsed.value >= this.currentPlay.value) {
-        return fail("INVALID_ACTION", "더 낮은 숫자만 가능", { key: "upstage.needLower" });
-      }
+    const refusal = upstageFollowRefusal(parsed, this.currentPlay);
+    if (refusal) {
+      return fail("INVALID_ACTION", refusal.message, { key: refusal.key, ...(refusal.params ? { params: refusal.params } : {}) });
     }
 
     this.commitPlay(playerId, chosen, parsed.value);
@@ -337,12 +325,17 @@ export class UpstageCore {
     this.finish("인원이 부족해 게임을 마쳤어요.", !this.hasScores());
   }
 
-  /** The one player the hand is waiting on (play turn, or a tax receiver). */
+  /** The one player the hand is waiting on (play turn, or a tax receiver).
+   * Tax: a disconnected receiver first (an untimed table can still skip
+   * them), else the first one still owing in pairing order — so an untimed
+   * table with several idle receivers can still nudge or skip them one by one. */
   getCurrentActorId(): string | null {
     if (this.phase === "play") return this.currentTurnId;
     if (this.phase === "tax") {
       const pending = [...this.taxReturnCount.keys()];
-      return pending.find((id) => this.disconnected.has(id)) ?? pending[0] ?? null;
+      const dropped = pending.find((id) => this.disconnected.has(id));
+      if (dropped) return dropped;
+      return pending[0] ?? null;
     }
     return null;
   }
@@ -378,37 +371,22 @@ export class UpstageCore {
     return ok();
   }
 
-  // ---- anyone: early-end vote (rejected votes start a cooldown) ----
-  proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
-    const refusal = this.endVote.proposeRefusal();
-    if (refusal) return refusal;
-    this.applyVote(this.endVote.propose(playerId));
-    return ok();
-  }
-
-  voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
-    const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.applyVote(this.endVote.vote(playerId, agree));
-    return ok();
-  }
+  // ---- the room's early-end vote: any time past setup ----
+  // A passed vote ends the game: on the results screen when something was
+  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
+  readonly endVote: EndVoteHooks = {
+    canPropose: () => (this.phase === "setup" || this.phase === "ended" ? voteRefusal("지금은 발의 불가") : null),
+    finish: () => this.finish("투표로 게임을 종료했어요.", !this.hasScores()),
+  };
 
   // ---- lifecycle hooks ----
-  // Temporary disconnect (reconnectable). Hands persist; only the early-end vote
-  // base changes, so re-resolve any open vote against the now-smaller connected set.
+  // Temporary disconnect (reconnectable). Hands persist.
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
-    // Their standing ballot counts again — it may carry an open vote.
-    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
@@ -449,7 +427,6 @@ export class UpstageCore {
     }
     const turnBefore = this.currentTurnId;
     const playBefore = this.currentPlay;
-    this.applyVote(this.endVote.removePlayer(playerId));
 
     if (this.phase === "play") {
       if (this.leadId === playerId) {
@@ -497,9 +474,8 @@ export class UpstageCore {
       // Deprecated and always null: who holds both stars is private.
       declarePlayerId: null,
       pendingTaxReceivers: [...this.taxReturnCount.keys()],
+      taxPairs: this.publicTaxPairs(),
       lastHandRanking: this.lastHandRanking,
-      endVote: this.endVote.view(),
-      endVoteCooldownUntil: this.endVote.cooldownView(),
       turnSeconds: this.turnSeconds,
       turnDeadline: this.phase === "declare" ? this.declareDeadline : this.turnDeadline,
       declareDeadline: this.phase === "declare" ? this.declareDeadline : null,
@@ -547,19 +523,9 @@ export class UpstageCore {
   // Can this hand beat the standing play at all? (same count, strictly lower
   // number; stars fill in. A stars-only set is the weakest and beats nothing.)
   private canBeat(playerId: string): boolean {
-    const play = this.currentPlay;
-    if (!play) return true;
-    const hand = this.hands.get(playerId) ?? [];
-    const stars = hand.filter((c) => c.value === "star").length;
-    const counts = new Map<number, number>();
-    for (const c of hand) {
-      if (c.value !== "star") counts.set(c.value, (counts.get(c.value) ?? 0) + 1);
-    }
-    for (const [value, count] of counts) {
-      if (value < play.value && count + stars >= play.count) return true;
-    }
-    return false;
+    return upstageCanFollow(this.hands.get(playerId) ?? [], this.currentPlay);
   }
+
 
   // D-upstage-timeout: follow = pass, lead = every copy of the weakest number.
   private autoMove(reason: "timeout" | "noMove"): void {
@@ -711,6 +677,15 @@ export class UpstageCore {
     return null;
   }
 
+  /** This hand's exchange (tax), or the next hand's (penalty handEnd). */
+  private publicTaxPairs(): UpstageTaxPair[] {
+    if (this.phase === "tax") return this.taxPairsSnapshot.map((pair) => ({ ...pair }));
+    if (this.phase === "handEnd" && this.penalty && this.handNumber < this.totalHands && this.order.length >= 2) {
+      return this.taxPairs();
+    }
+    return [];
+  }
+
   // Exchange pairs by player count: 3-5 = 1 pair, 6+ = 2 pairs.
   private taxPairs(): Array<{ giver: string; receiver: string; count: number }> {
     const n = this.order.length;
@@ -836,34 +811,6 @@ export class UpstageCore {
     return idx + 1;
   }
 
-  private parseSet(cards: UpstageCard[]): { ok: true; value: number; count: number } | { ok: false; message: string; key: string } {
-    const numbers = cards.filter((c) => c.value !== "star").map((c) => c.value as number);
-    const stars = cards.length - numbers.length;
-    if (numbers.length === 0) {
-      // all stars: counts as a set of (maxRank + 1)
-      return { ok: true, value: this.maxRank + 1, count: cards.length };
-    }
-    const value = numbers[0]!;
-    if (!numbers.every((v) => v === value)) {
-      return { ok: false, message: "같은 숫자만 함께 가능", key: "cards.sameNumber" };
-    }
-    // stars adopt the number; effective value stays `value`, count is total
-    void stars;
-    return { ok: true, value, count: cards.length };
-  }
-
-  private connectedIds(): string[] {
-    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
-  }
-
-  // A passed vote ends the game: on the results screen when something was
-  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
-  private applyVote(outcome: EndVoteOutcome): void {
-    if (outcome === "passed" && !this.result) {
-      this.finish("투표로 게임을 종료했어요.", !this.hasScores());
-    }
-  }
-
   private hasScores(): boolean {
     return [...this.cumulative.values()].some((value) => value !== 0);
   }
@@ -882,7 +829,6 @@ export class UpstageCore {
     const winners = ranking.filter((r) => r.scoreDelta === best).map((r) => r.playerId);
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
-    this.endVote.close();
     this.turnDeadline = null;
     this.declareDeadline = null;
     this.autoPassAt = null;

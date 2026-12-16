@@ -4,7 +4,7 @@ import { useRoomStore } from "../app/useRoomStore";
 import { useIdentity } from "../app/identity";
 import { fetchRoomSummary } from "../app/roomSummary";
 import type { RoomSummary } from "../app/roomSummary";
-import { gameCatalog } from "@oneshot/shared";
+import { NICKNAME_MAX, gameCatalog } from "@oneshot/shared";
 import { AVATARS } from "../design/avatars";
 import { fmt, gameTitle, useLangStore, useT } from "../i18n";
 import { useTheme } from "../theme";
@@ -165,7 +165,7 @@ export const JoinScreen = ({ roomCode }: { roomCode: string }) => {
           <TextField
             label={t("home.nickname")}
             value={nickname}
-            maxLength={12}
+            maxLength={NICKNAME_MAX}
             error={nickError}
             inputRef={nickRef}
             autoFocus

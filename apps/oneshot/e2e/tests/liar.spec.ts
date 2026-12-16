@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
 
 /* 라이어 · 바보 라이어 on the game frame — locks in the secret-word deal and the
    one-shot secret card: exactly one seat gets the 라이어 card, citizens share one
@@ -10,62 +11,11 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    Requires the dev servers to be running (E2E_BASE_URL picks the client).
    Runs on desktop-chrome only to stay inside the 30-rooms/min budget. */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-const gameContext = async (browser: Browser) => {
-  const ctx = await browser.newContext();
-  await ctx.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-  return ctx;
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
 // Seat three players, pick the game (exact title — "바보 라이어" is a separate
 // game), and configure the 과일 category with the single liar a 3-player room allows.
 const startLiar = async (browser: Browser, title = "라이어") => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < 3; i += 1) {
-    const ctx = await gameContext(browser);
-    contexts.push(ctx);
-    pages.push(await ctx.newPage());
-  }
+  const { contexts, pages, code } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1, guest2] = pages as [Page, Page, Page];
-  const code = await createRoom(host, "호스트");
-  await joinRoom(guest1, code, "지영");
-  await joinRoom(guest2, code, "민수");
 
   await pickGame(host, title);
   await host.locator(".lobby-start").click();
@@ -92,7 +42,7 @@ const startLiar = async (browser: Browser, title = "라이어") => {
   for (const page of pages) {
     await expect(page.locator(".li-stage")).toBeVisible({ timeout: 10_000 });
   }
-  return { contexts, pages, host };
+  return { contexts, pages, host, code };
 };
 
 /* everything a neighbour could see of a seat, minus the player row (which marks "me") */
@@ -164,7 +114,7 @@ test.describe("라이어", () => {
     await expect(liarPage.locator(".sc-card.is-covered")).toHaveCount(1);
     await expect(liarPage.locator(".sc-card__value")).toHaveCount(0);
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("the card covers itself after 5 s, when the page comes back, and after a refresh", async ({ browser }, testInfo) => {
@@ -195,7 +145,7 @@ test.describe("라이어", () => {
     await expect(page.locator(".sc-card.is-covered")).toHaveCount(1);
     expect(await openCard(page)).toBe(word);
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("the host-only end flows every seat to the results screen", async ({ browser }, testInfo) => {
@@ -205,13 +155,12 @@ test.describe("라이어", () => {
     // guests have no end-game control — the round is the host's to close
     for (const page of pages) {
       if (page === host) continue;
-      await page.getByRole("button", { name: "메뉴" }).click();
-      await expect(page.getByRole("menu")).toBeVisible();
+      await openGameMenu(page);
       await expect(page.locator('[role="menuitem"][data-item="endGame"]')).toHaveCount(0);
       await page.keyboard.press("Escape");
     }
 
-    await host.getByRole("button", { name: "메뉴" }).click();
+    await openGameMenu(host);
     await host.locator('[role="menuitem"][data-item="endGame"]').click();
     // ...behind a confirm, so a stray tap can't nuke the round for everyone
     const dialog = host.getByRole("dialog");
@@ -230,8 +179,35 @@ test.describe("라이어", () => {
     await expect(host.locator(".gf-choice.is-on")).toHaveText(/과일/);
     await expect(host.locator(".li-start")).toBeEnabled();
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
+});
+
+test("라이어: a late joiner watches the round without a card, a word or a role", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs the suite");
+  const { contexts, pages, code } = await startLiar(browser);
+  // every seat looks at its card first (an open card is the likeliest leak)
+  const words: string[] = [];
+  for (const page of pages) words.push(await openCard(page));
+  const citizenWord = words.find((word) => words.filter((w) => w === word).length > 1)!;
+  expect(citizenWord, "two citizens share a word").toBeTruthy();
+
+  const { context, page: watcher, problems } = await joinAsSpectator(browser, code);
+  contexts.push(context);
+  await expectWatching(watcher, problems);
+  // the public frame: category and liar count, same as every seat
+  await expect(watcher.locator(".li-stage__cat")).toHaveText("과일");
+  await expect(watcher.locator(".li-stage__count")).toHaveText("라이어 1명");
+  // SECRET ISOLATION: no card at all, and neither word anywhere on the page
+  await expect(watcher.locator(".sc-card")).toHaveCount(0);
+  for (const word of new Set(words)) {
+    if (word === "라이어") continue; // also the game title
+    await expect(watcher.getByText(word, { exact: true })).toHaveCount(0);
+    expect(await watcher.locator("body").innerText()).not.toContain(word);
+  }
+  expect(problems).toEqual([]);
+
+  await closeAll(contexts);
 });
 
 test.describe("바보 라이어", () => {
@@ -261,6 +237,6 @@ test.describe("바보 라이어", () => {
       await expect(pages[i]!.getByText(words[i] === decoy ? answer : decoy, { exact: true })).toHaveCount(0);
     }
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 });

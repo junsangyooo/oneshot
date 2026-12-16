@@ -1,14 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  AlloutPublicState,
-  ErrorCode,
-  KingGamePublicState,
-  PartyRoomState,
-  RoomNotice,
-  UpstagePublicState,
-} from "@oneshot/shared";
+import type { AlloutPublicState, KingGamePublicState, UpstagePublicState } from "@oneshot/shared";
 import { SKIP_DISCONNECTED_GRACE_MS, SKIP_UNRESPONSIVE_GRACE_MS } from "@oneshot/shared";
-import { HOST_NOTICE_GRACE_MS, PartyRoomCore } from "../src/rooms/PartyRoomCore";
+import { HOST_NOTICE_GRACE_MS } from "../src/rooms/PartyRoomCore";
+import { createRoomHarness, joinRoom, lastErrorCode, type RoomHarness, sendAction } from "./helpers/room";
 
 // Room-level features: leave / host transfer / sit-out + maxPlayers /
 // spectators / setup→lobby / resume (seat takeover) / notices / summary /
@@ -17,69 +11,8 @@ import { HOST_NOTICE_GRACE_MS, PartyRoomCore } from "../src/rooms/PartyRoomCore"
 // The clock is vitest's fake system time, shared by the room (`now`) and the
 // game modules (Date.now), so grace periods and turn deadlines line up.
 
-type Harness = {
-  core: PartyRoomCore;
-  errors: Array<{ playerId: string; code: ErrorCode; clientActionId?: string }>;
-  notices: RoomNotice[];
-  privateTo: string[];
-  nudges: Array<{ playerId: string; fromPlayerId: string }>;
-  dropped: Array<{ playerId: string; reason: string }>;
-  kicked: string[];
-  closed: { count: number };
-  states: PartyRoomState[];
-};
-
-const createHarness = (): Harness => {
-  const core = new PartyRoomCore({
-    roomId: "room-features",
-    roomCode: "ABCDE",
-    sessionSecret: "test-secret-value",
-    now: () => Date.now(),
-  });
-  const h: Harness = {
-    core,
-    errors: [],
-    notices: [],
-    privateTo: [],
-    nudges: [],
-    dropped: [],
-    kicked: [],
-    closed: { count: 0 },
-    states: [],
-  };
-  core.setCallbacks({
-    broadcastRoomState: (state) => h.states.push(state),
-    sendPrivateState: (playerId) => h.privateTo.push(playerId),
-    sendError: (playerId, code, _message, clientActionId) => h.errors.push({ playerId, code, clientActionId }),
-    kickPlayer: (playerId) => h.kicked.push(playerId),
-    closeRoom: () => {
-      h.closed.count += 1;
-    },
-    broadcastNotice: (notice) => h.notices.push(notice),
-    sendNudge: (playerId, fromPlayerId) => h.nudges.push({ playerId, fromPlayerId }),
-    dropConnection: (playerId, reason) => h.dropped.push({ playerId, reason }),
-  });
-  return h;
-};
-
-const join = (h: Harness, nickname: string) => {
-  // distinct joinedAt per member → a well-defined join order
-  vi.advanceTimersByTime(10);
-  const outcome = h.core.join({ nickname });
-  if (!outcome.ok) throw new Error(`join failed: ${outcome.code}`);
-  return outcome.result;
-};
-
-let actionCounter = 0;
-const action = (h: Harness, playerId: string, type: string, payload?: unknown, extra?: { basedOnSeq?: number; id?: string }) => {
-  actionCounter += 1;
-  h.core.handleMessage(playerId, {
-    type: "game:action",
-    action: { type, payload, clientActionId: extra?.id ?? `a${actionCounter}`, basedOnSeq: extra?.basedOnSeq },
-  });
-};
-
-const lastCode = (h: Harness): ErrorCode | undefined => h.errors[h.errors.length - 1]?.code;
+/** who got a private state, in order */
+const privateTo = (h: RoomHarness): string[] => h.privates.map((p) => p.playerId);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -92,9 +25,9 @@ afterEach(() => {
 
 describe("room:leave", () => {
   it("removes the seat for good and tells the room", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
 
     h.core.handleMessage(guest.playerId, { type: "room:leave" });
 
@@ -110,10 +43,10 @@ describe("room:leave", () => {
   });
 
   it("a leaving host hands the room to the next member in join order", () => {
-    const h = createHarness();
-    const a = join(h, "a");
-    const b = join(h, "b");
-    const c = join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const a = joinRoom(h, "a");
+    const b = joinRoom(h, "b");
+    const c = joinRoom(h, "c");
 
     h.core.handleMessage(a.playerId, { type: "room:leave" });
 
@@ -136,20 +69,20 @@ describe("room:leave", () => {
   });
 
   it("closes the room when the last member leaves", () => {
-    const h = createHarness();
-    const host = join(h, "host");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
     h.core.handleMessage(host.playerId, { type: "room:leave" });
     expect(h.closed.count).toBe(1);
   });
 
   it("leaving mid-game drops the player from the game roster (no ghost)", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const b = join(h, "b");
-    const c = join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const b = joinRoom(h, "b");
+    const c = joinRoom(h, "c");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
+    sendAction(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
 
     h.core.handleMessage(c.playerId, { type: "room:leave" });
 
@@ -163,17 +96,17 @@ describe("room:leave", () => {
 
 describe("room:transferHost", () => {
   it("lets only the host hand the room over, to a connected member, outside a game", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
-    const third = join(h, "third");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
+    const third = joinRoom(h, "third");
 
     h.core.handleMessage(guest.playerId, { type: "room:transferHost", playerId: third.playerId });
-    expect(lastCode(h)).toBe("HOST_ONLY");
+    expect(lastErrorCode(h)).toBe("HOST_ONLY");
 
     h.core.markReconnecting(third.playerId);
     h.core.handleMessage(host.playerId, { type: "room:transferHost", playerId: third.playerId });
-    expect(lastCode(h)).toBe("INVALID_ACTION"); // not to a dropped member
+    expect(lastErrorCode(h)).toBe("INVALID_ACTION"); // not to a dropped member
 
     h.core.handleMessage(host.playerId, { type: "room:transferHost", playerId: guest.playerId });
     const state = h.core.toState();
@@ -192,18 +125,18 @@ describe("room:transferHost", () => {
     h.core.handleMessage(guest.playerId, { type: "room:selectGame", gameId: "kinggame" });
     h.core.handleMessage(guest.playerId, { type: "room:startGame" });
     h.core.handleMessage(guest.playerId, { type: "room:transferHost", playerId: host.playerId });
-    expect(lastCode(h)).toBe("INVALID_ACTION");
+    expect(lastErrorCode(h)).toBe("INVALID_ACTION");
     expect(h.core.toState().hostPlayerId).toBe(guest.playerId);
   });
 });
 
 describe("temporary host notice", () => {
-  const hostChanges = (h: Harness) => h.notices.filter((n) => n.kind === "host_changed");
+  const hostChanges = (h: RoomHarness) => h.notices.filter((n) => n.kind === "host_changed");
 
   it("announces the stand-in once the grace has passed, and the return when they are back", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
 
     h.core.markReconnecting(host.playerId);
     // the stand-in runs the room at once; the room is told after the grace
@@ -237,9 +170,9 @@ describe("temporary host notice", () => {
   });
 
   it("a host refresh (back within the grace) tells the room nothing", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
 
     h.core.markReconnecting(host.playerId);
     expect(h.core.toState().temporaryHostPlayerId).toBe(guest.playerId);
@@ -253,19 +186,19 @@ describe("temporary host notice", () => {
 });
 
 describe("sit out lasts one game", () => {
-  const playDice = (h: Harness, ids: string[], hostId: string) => {
+  const playDice = (h: RoomHarness, ids: string[], hostId: string) => {
     h.core.handleMessage(hostId, { type: "room:startGame" });
-    action(h, hostId, "dice:configure", { totalRounds: 1 });
-    for (const id of ids) action(h, id, "dice:roll");
-    if (h.core.toState().phase === "game") action(h, hostId, "dice:nextRound");
+    sendAction(h, hostId, "dice:configure", { totalRounds: 1 });
+    for (const id of ids) sendAction(h, id, "dice:roll");
+    if (h.core.toState().phase === "game") sendAction(h, hostId, "dice:nextRound");
     expect(h.core.toState().phase).toBe("results");
   };
 
   it("the sitter is seated again when the game ends, and plays the rematch", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const b = join(h, "b");
-    const sitter = join(h, "sitter");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const b = joinRoom(h, "b");
+    const sitter = joinRoom(h, "sitter");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "dice" });
     h.core.handleMessage(sitter.playerId, { type: "room:sitOut", sitOut: true });
     playDice(h, [host.playerId, b.playerId], host.playerId);
@@ -280,9 +213,9 @@ describe("sit out lasts one game", () => {
   });
 
   it("stays while a capped game is over its cap (someone has to watch for it to start)", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const others = Array.from({ length: 16 }, (_, i) => join(h, `p${i}`));
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const others = Array.from({ length: 16 }, (_, i) => joinRoom(h, `p${i}`));
     const sitter = others[15]!;
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" }); // max 16 (tile is hidden: coming_soon)
     h.core.handleMessage(sitter.playerId, { type: "room:sitOut", sitOut: true });
@@ -300,9 +233,9 @@ describe("sit out lasts one game", () => {
 
 describe("maxPlayers + sit out", () => {
   it("blocks start while more are seated than the game allows, until someone sits out", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const others = Array.from({ length: 16 }, (_, i) => join(h, `p${i}`));
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const others = Array.from({ length: 16 }, (_, i) => joinRoom(h, `p${i}`));
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" }); // max 16 (tile is hidden: coming_soon)
 
     expect(h.core.toState().startBlock).toEqual({
@@ -312,7 +245,7 @@ describe("maxPlayers + sit out", () => {
       maxPlayers: 16,
     });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    expect(lastCode(h)).toBe("TOO_MANY_PLAYERS");
+    expect(lastErrorCode(h)).toBe("TOO_MANY_PLAYERS");
     expect(h.core.toState().phase).toBe("lobby");
 
     const sitter = others[15]!;
@@ -335,20 +268,20 @@ describe("maxPlayers + sit out", () => {
   });
 
   it("reports NOT_ENOUGH_PLAYERS when too many sit out; only the host may sit others out", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const b = join(h, "b");
-    const c = join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const b = joinRoom(h, "b");
+    const c = joinRoom(h, "c");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "upstage" }); // min 3
     expect(h.core.toState().startBlock).toBeNull();
 
     h.core.handleMessage(b.playerId, { type: "room:sitOut", sitOut: true, playerId: c.playerId });
-    expect(lastCode(h)).toBe("HOST_ONLY");
+    expect(lastErrorCode(h)).toBe("HOST_ONLY");
 
     h.core.handleMessage(host.playerId, { type: "room:sitOut", sitOut: true, playerId: c.playerId });
     expect(h.core.toState().startBlock).toMatchObject({ reason: "NOT_ENOUGH_PLAYERS", seated: 2, minPlayers: 3 });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    expect(lastCode(h)).toBe("NOT_ENOUGH_PLAYERS");
+    expect(lastErrorCode(h)).toBe("NOT_ENOUGH_PLAYERS");
 
     h.core.handleMessage(c.playerId, { type: "room:sitOut", sitOut: false });
     expect(h.core.toState().startBlock).toBeNull();
@@ -356,20 +289,20 @@ describe("maxPlayers + sit out", () => {
 });
 
 describe("spectators (late joiners)", () => {
-  const startAllout = (h: Harness) => {
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+  const startAllout = (h: RoomHarness) => {
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
+    sendAction(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
     return { host, guest };
   };
 
   it("a join during a game watches: public state only, no game actions", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host, guest } = startAllout(h);
 
-    const late = join(h, "late");
+    const late = joinRoom(h, "late");
     let state = h.core.toState();
     expect(state.players[late.playerId]).toBeUndefined();
     expect(state.spectators?.[late.playerId]?.nickname).toBe("late");
@@ -379,28 +312,27 @@ describe("spectators (late joiners)", () => {
     // never any private state — not in the snapshot, not in broadcasts
     expect(h.core.getPrivateStateFor(late.playerId)).toBeUndefined();
     expect(h.core.getPrivateStateFor(host.playerId)).toBeDefined();
-    h.privateTo.length = 0;
-    action(h, host.playerId, "allout:proposeEnd");
-    expect(h.privateTo).not.toContain(late.playerId);
-    expect(h.privateTo).toContain(guest.playerId);
+    h.privates.length = 0;
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
+    expect(privateTo(h)).not.toContain(late.playerId);
+    expect(privateTo(h)).toContain(guest.playerId);
 
     // a spectator cannot act (here: cannot vote the game away)
-    action(h, late.playerId, "allout:voteEnd", { agree: true });
-    expect(lastCode(h)).toBe("STALE_ACTION"); // refused silently (F4)
+    h.core.handleMessage(late.playerId, { type: "room:voteEnd", agree: true });
+    expect(lastErrorCode(h)).toBe("STALE_ACTION"); // refused silently (F4)
     state = h.core.toState();
     expect(state.phase).toBe("game");
-    const pub = state.activeGame?.publicState as AlloutPublicState;
-    expect(pub.endVote?.connectedCount).toBe(2); // the watcher is not in the base
+    expect(state.activeGame?.endVote?.connectedCount).toBe(2); // the watcher is not in the base
   });
 
   it("seats the watcher when the game is over — before the next game's first random step", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host, guest } = startAllout(h);
-    const late = join(h, "late");
+    const late = joinRoom(h, "late");
 
     // end vote passes → straight back to the lobby
-    action(h, host.playerId, "allout:proposeEnd");
-    action(h, guest.playerId, "allout:voteEnd", { agree: true });
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
+    h.core.handleMessage(guest.playerId, { type: "room:voteEnd", agree: true });
     let state = h.core.toState();
     expect(state.phase).toBe("lobby");
     expect(state.players[late.playerId]?.nickname).toBe("late");
@@ -416,31 +348,31 @@ describe("spectators (late joiners)", () => {
   });
 
   it("room summary says a join now would watch", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     startAllout(h);
     expect(h.core.toSummary()).toMatchObject({ phase: "game", joinsAsSpectator: true, playerCount: 2 });
-    join(h, "late");
+    joinRoom(h, "late");
     expect(h.core.toSummary()).toMatchObject({ playerCount: 3, spectatorCount: 1 });
   });
 });
 
 describe("a join during the setup step is seated (UX QA ux: late by seconds, not a whole game)", () => {
-  const startSetup = (h: Harness, gameId: "upstage" | "allout", names: string[]) => {
-    const ids = names.map((name) => join(h, name));
+  const startSetup = (h: RoomHarness, gameId: "upstage" | "allout", names: string[]) => {
+    const ids = names.map((name) => joinRoom(h, name));
     h.core.handleMessage(ids[0]!.playerId, { type: "room:selectGame", gameId });
     h.core.handleMessage(ids[0]!.playerId, { type: "room:startGame" });
     return ids;
   };
 
   it("nothing dealt yet: the newcomer gets a seat, private state and a place in the deal", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const [host, , third] = startSetup(h, "upstage", ["host", "b", "c"]);
     expect((h.core.toState().activeGame?.publicState as UpstagePublicState).phase).toBe("setup");
     expect(h.core.toSummary()).toMatchObject({ phase: "game", joinsAsSpectator: false });
 
     // a dropped seat at the table does not stop the restart (it is re-marked as gone)
     h.core.markReconnecting(third!.playerId);
-    const late = join(h, "late");
+    const late = joinRoom(h, "late");
     let state = h.core.toState();
     expect(state.players[late.playerId]?.nickname).toBe("late");
     expect(state.spectators?.[late.playerId]).toBeUndefined();
@@ -452,26 +384,26 @@ describe("a join during the setup step is seated (UX QA ux: late by seconds, not
     expect(h.core.getPrivateStateFor(late.playerId)).toBeDefined();
 
     // the host's configure (sent from the setup screen) deals four hands
-    action(h, host!.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 0 });
+    sendAction(h, host!.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 0 });
     state = h.core.toState();
-    expect(lastCode(h)).toBeUndefined();
+    expect(lastErrorCode(h)).toBeUndefined();
     expect((state.activeGame?.publicState as UpstagePublicState).phase).not.toBe("setup");
     expect((state.activeGame?.publicState as UpstagePublicState).players).toHaveLength(4);
 
     // dealt: from here a join watches again
     expect(h.core.toSummary()).toMatchObject({ joinsAsSpectator: true });
-    const later = join(h, "later");
+    const later = joinRoom(h, "later");
     state = h.core.toState();
     expect(state.players[later.playerId]).toBeUndefined();
     expect(state.spectators?.[later.playerId]?.nickname).toBe("later");
   });
 
   it("a capped game that is full keeps the newcomer watching", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     // allout seats 16 (tile, the old example, is hidden: coming_soon)
     startSetup(h, "allout", Array.from({ length: 16 }, (_, i) => `p${i + 1}`));
     expect(h.core.toSummary()).toMatchObject({ joinsAsSpectator: true });
-    const late = join(h, "late");
+    const late = joinRoom(h, "late");
     const state = h.core.toState();
     expect(state.spectators?.[late.playerId]?.nickname).toBe("late");
     expect(state.activeGame?.playerIds).toHaveLength(16);
@@ -480,14 +412,14 @@ describe("a join during the setup step is seated (UX QA ux: late by seconds, not
 
 describe("room:returnToLobby from setup", () => {
   it("lets the host back out of a game that is still in setup, but not once it is dealt", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
 
     h.core.handleMessage(guest.playerId, { type: "room:returnToLobby" });
-    expect(lastCode(h)).toBe("HOST_ONLY");
+    expect(lastErrorCode(h)).toBe("HOST_ONLY");
 
     h.core.handleMessage(host.playerId, { type: "room:returnToLobby" });
     let state = h.core.toState();
@@ -496,21 +428,21 @@ describe("room:returnToLobby from setup", () => {
     expect(Object.keys(state.players)).toHaveLength(2);
 
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
+    sendAction(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
     h.core.handleMessage(host.playerId, { type: "room:returnToLobby" });
-    expect(lastCode(h)).toBe("INVALID_ACTION");
+    expect(lastErrorCode(h)).toBe("INVALID_ACTION");
     state = h.core.toState();
     expect(state.phase).toBe("game");
   });
 
   it("the host can start the next game straight from the results screen", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "kinggame" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "kinggame:configure", { mode: "free" });
-    action(h, host.playerId, "kinggame:endGame");
+    sendAction(h, host.playerId, "kinggame:configure", { mode: "free" });
+    sendAction(h, host.playerId, "kinggame:endGame");
     expect(h.core.toState().phase).toBe("results");
 
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
@@ -523,9 +455,9 @@ describe("room:returnToLobby from setup", () => {
 
 describe("resume (seat takeover)", () => {
   it("offers a disconnected seat by nickname, voids the old token, tells the room", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const minsu = join(h, "민수");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const minsu = joinRoom(h, "민수");
 
     // connected seats are never offered
     expect(h.core.toSummary("민수").resumeCandidate).toBe(false);
@@ -543,7 +475,6 @@ describe("resume (seat takeover)", () => {
     // same seat, new token
     expect(resumed.result.playerId).toBe(minsu.playerId);
     expect(resumed.result.reconnectToken).not.toBe(minsu.reconnectToken);
-    expect(resumed.isNew).toBe(false);
     expect(h.core.toState().players[minsu.playerId]?.connectionStatus).toBe("online");
     expect(Object.keys(h.core.toState().players)).toHaveLength(2);
 
@@ -562,16 +493,16 @@ describe("resume (seat takeover)", () => {
   });
 
   it("resuming mid-game puts the player back at the table with their private state", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
+    sendAction(h, host.playerId, "allout:configure", { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15 });
     h.core.markReconnecting(guest.playerId);
 
     const resumed = h.core.join({ nickname: "guest", resume: true });
-    expect(resumed).toMatchObject({ ok: true, isNew: false });
+    expect(resumed).toMatchObject({ ok: true });
     const state = h.core.toState();
     expect(state.players[guest.playerId]?.connectionStatus).toBe("online");
     expect(state.spectatorCount).toBe(0); // back in the seat, not watching
@@ -579,10 +510,10 @@ describe("resume (seat takeover)", () => {
   });
 
   it("a plain join with a taken nickname gets a distinct name instead", () => {
-    const h = createHarness();
-    join(h, "민수");
-    const second = join(h, "민수");
-    const third = join(h, "민수");
+    const h = createRoomHarness("ABCDE");
+    joinRoom(h, "민수");
+    const second = joinRoom(h, "민수");
+    const third = joinRoom(h, "민수");
     const players = h.core.toState().players;
     expect(players[second.playerId]?.nickname).toBe("민수2");
     expect(players[third.playerId]?.nickname).toBe("민수3");
@@ -591,9 +522,9 @@ describe("resume (seat takeover)", () => {
 
 describe("room summary", () => {
   it("carries host nickname, member count and phase", () => {
-    const h = createHarness();
-    const host = join(h, "방장");
-    join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "방장");
+    joinRoom(h, "guest");
     expect(h.core.toSummary()).toMatchObject({
       roomCode: "ABCDE",
       phase: "lobby",
@@ -610,37 +541,37 @@ describe("room summary", () => {
 });
 
 describe("STALE_ACTION", () => {
-  const startDice = (h: Harness) => {
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+  const startDice = (h: RoomHarness) => {
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "dice" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "dice:configure", { totalRounds: 2 });
+    sendAction(h, host.playerId, "dice:configure", { totalRounds: 2 });
     return { host, guest };
   };
 
   it("swallows a duplicate clientActionId", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host } = startDice(h);
-    action(h, host.playerId, "dice:roll", undefined, { id: "dup-1" });
+    sendAction(h, host.playerId, "dice:roll", undefined, { id: "dup-1" });
     expect(h.errors).toHaveLength(0);
-    action(h, host.playerId, "dice:roll", undefined, { id: "dup-1" });
+    sendAction(h, host.playerId, "dice:roll", undefined, { id: "dup-1" });
     expect(h.errors[0]).toMatchObject({ playerId: host.playerId, code: "STALE_ACTION", clientActionId: "dup-1" });
   });
 
   it("turns a failed action aimed at an older game state into STALE_ACTION", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host, guest } = startDice(h);
     const seqBefore = h.core.toState().activeGame?.actionSeq ?? 0;
-    action(h, host.playerId, "dice:roll");
+    sendAction(h, host.playerId, "dice:roll");
     expect(h.core.toState().activeGame?.actionSeq).toBeGreaterThan(seqBefore);
 
     // host rolls again, still looking at the old state → late, not "wrong"
-    action(h, host.playerId, "dice:roll", undefined, { basedOnSeq: seqBefore, id: "late-1" });
+    sendAction(h, host.playerId, "dice:roll", undefined, { basedOnSeq: seqBefore, id: "late-1" });
     expect(h.errors[h.errors.length - 1]).toMatchObject({ code: "STALE_ACTION", clientActionId: "late-1" });
 
     // the same failure from an up-to-date view keeps its real code
-    action(h, guest.playerId, "dice:voteEnd", { agree: true }, {
+    sendAction(h, host.playerId, "dice:roll", undefined, {
       basedOnSeq: h.core.toState().activeGame?.actionSeq,
       id: "wrong-1",
     });
@@ -648,28 +579,28 @@ describe("STALE_ACTION", () => {
   });
 
   it("answers a tap that arrives after the game already ended", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host, guest } = startDice(h);
-    action(h, host.playerId, "dice:roll");
-    action(h, guest.playerId, "dice:roll");
-    action(h, host.playerId, "dice:nextRound");
-    action(h, host.playerId, "dice:proposeEnd");
-    action(h, guest.playerId, "dice:voteEnd", { agree: true });
+    sendAction(h, host.playerId, "dice:roll");
+    sendAction(h, guest.playerId, "dice:roll");
+    sendAction(h, host.playerId, "dice:nextRound");
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
+    h.core.handleMessage(guest.playerId, { type: "room:voteEnd", agree: true });
     expect(h.core.toState().phase).toBe("results");
 
-    action(h, guest.playerId, "dice:roll");
-    expect(lastCode(h)).toBe("STALE_ACTION");
+    sendAction(h, guest.playerId, "dice:roll");
+    expect(lastErrorCode(h)).toBe("STALE_ACTION");
   });
 });
 
 describe("server tick (turn timer)", () => {
   it("acts for the player whose time ran out, and their crossing tap is STALE_ACTION", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", {
+    sendAction(h, host.playerId, "allout:configure", {
       totalRounds: 1,
       bankruptcyOn: false,
       bankruptcyLimit: 15,
@@ -700,25 +631,25 @@ describe("server tick (turn timer)", () => {
     expect(pub.turnDeadline).toBe(Date.now() + 15_000); // next player's clock
 
     // the timed-out player's own tap crosses the auto-move on the wire
-    action(h, first, "allout:draw");
+    sendAction(h, first, "allout:draw");
     expect(h.errors[h.errors.length - 1]).toMatchObject({ playerId: first, code: "STALE_ACTION" });
 
     // …but much later it is an ordinary "not your turn"
     vi.advanceTimersByTime(5_000);
-    action(h, first, "allout:draw");
-    expect(lastCode(h)).toBe("NOT_YOUR_TURN");
+    sendAction(h, first, "allout:draw");
+    expect(lastErrorCode(h)).toBe("NOT_YOUR_TURN");
     void guest;
   });
 
   it("a disconnected current player no longer freezes the game", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    join(h, "b");
-    join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    joinRoom(h, "b");
+    joinRoom(h, "c");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "upstage" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 15 });
-    action(h, host.playerId, "upstage:startHand");
+    sendAction(h, host.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 15 });
+    sendAction(h, host.playerId, "upstage:startHand");
 
     let pub = h.core.toState().activeGame?.publicState as UpstagePublicState;
     const first = pub.currentTurnPlayerId!;
@@ -733,20 +664,20 @@ describe("server tick (turn timer)", () => {
 });
 
 describe("host skip + nudge (untimed turns)", () => {
-  const startUntimedUpstage = (h: Harness) => {
-    const host = join(h, "host");
-    const b = join(h, "b");
-    const c = join(h, "c");
+  const startUntimedUpstage = (h: RoomHarness) => {
+    const host = joinRoom(h, "host");
+    const b = joinRoom(h, "b");
+    const c = joinRoom(h, "c");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "upstage" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 0 });
-    action(h, host.playerId, "upstage:startHand");
+    sendAction(h, host.playerId, "upstage:configure", { penalty: false, totalHands: 1, turnSeconds: 0 });
+    sendAction(h, host.playerId, "upstage:startHand");
     const pub = h.core.toState().activeGame?.publicState as UpstagePublicState;
     return { host, b, c, first: pub.currentTurnPlayerId! };
   };
 
   it("skips a disconnected actor only after 10s, and keeps their hand", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host, b, first } = startUntimedUpstage(h);
     const hostId = first === host.playerId ? b.playerId : host.playerId; // whoever ends up running the room
 
@@ -765,11 +696,11 @@ describe("host skip + nudge (untimed turns)", () => {
 
     const nonHost = Object.keys(h.core.toState().players).find((id) => id !== effectiveHost && id !== first)!;
     h.core.handleMessage(nonHost, { type: "room:skipTurn" });
-    expect(lastCode(h)).toBe("HOST_ONLY");
+    expect(lastErrorCode(h)).toBe("HOST_ONLY");
 
     vi.advanceTimersByTime(SKIP_DISCONNECTED_GRACE_MS - 1000);
     h.core.handleMessage(effectiveHost, { type: "room:skipTurn" });
-    expect(lastCode(h)).toBe("INVALID_ACTION"); // too early
+    expect(lastErrorCode(h)).toBe("INVALID_ACTION"); // too early
 
     const handBefore = (h.core.toState().activeGame?.publicState as UpstagePublicState).players.find(
       (p) => p.playerId === first,
@@ -786,7 +717,7 @@ describe("host skip + nudge (untimed turns)", () => {
   });
 
   it("an unresponsive (connected) actor can be nudged, then skipped, after 60s", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const { host, b, first } = startUntimedUpstage(h);
     const effectiveHost = host.playerId;
     // make sure the host is not the one being waited on
@@ -794,7 +725,7 @@ describe("host skip + nudge (untimed turns)", () => {
     if (!actor) {
       // host leads first: let them play so the wait moves to someone else
       const hostPrivate = h.core.getPrivateStateFor(host.playerId) as { hand: Array<{ id: string }> };
-      action(h, host.playerId, "upstage:play", { cards: [hostPrivate.hand[hostPrivate.hand.length - 1]!.id] });
+      sendAction(h, host.playerId, "upstage:play", { cards: [hostPrivate.hand[hostPrivate.hand.length - 1]!.id] });
     }
     const wait = h.core.toState().turnWait!;
     expect(wait.actorId).not.toBe(effectiveHost);
@@ -802,21 +733,21 @@ describe("host skip + nudge (untimed turns)", () => {
     expect(wait.nudgeAllowedAt).toBe(wait.since + SKIP_UNRESPONSIVE_GRACE_MS);
 
     h.core.handleMessage(effectiveHost, { type: "room:nudge" });
-    expect(lastCode(h)).toBe("INVALID_ACTION"); // not yet
+    expect(lastErrorCode(h)).toBe("INVALID_ACTION"); // not yet
     expect(h.nudges).toHaveLength(0);
 
     vi.advanceTimersByTime(SKIP_UNRESPONSIVE_GRACE_MS);
     h.core.handleMessage(b.playerId === effectiveHost ? host.playerId : b.playerId === wait.actorId ? wait.actorId : b.playerId, {
       type: "room:nudge",
     });
-    expect(lastCode(h)).toBe("HOST_ONLY"); // only the host buzzes
+    expect(lastErrorCode(h)).toBe("HOST_ONLY"); // only the host buzzes
 
     h.core.handleMessage(effectiveHost, { type: "room:nudge" });
     expect(h.nudges).toEqual([{ playerId: wait.actorId, fromPlayerId: effectiveHost }]);
     // no buzz spam
     h.core.handleMessage(effectiveHost, { type: "room:nudge" });
     expect(h.nudges).toHaveLength(1);
-    expect(lastCode(h)).toBe("STALE_ACTION");
+    expect(lastErrorCode(h)).toBe("STALE_ACTION");
 
     h.core.handleMessage(effectiveHost, { type: "room:skipTurn" });
     const pub = h.core.toState().activeGame?.publicState as UpstagePublicState;
@@ -824,12 +755,12 @@ describe("host skip + nudge (untimed turns)", () => {
   });
 
   it("an actor who keeps acting is not 'unresponsive'", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", {
+    sendAction(h, host.playerId, "allout:configure", {
       totalRounds: 1,
       bankruptcyOn: false,
       bankruptcyLimit: 15,
@@ -838,20 +769,20 @@ describe("host skip + nudge (untimed turns)", () => {
     const first = (h.core.toState().activeGame?.publicState as AlloutPublicState).currentTurnPlayerId!;
     const since0 = h.core.toState().turnWait!.since;
     vi.advanceTimersByTime(50_000);
-    action(h, first, "allout:draw"); // still their turn if the card is playable, else it moved on
+    sendAction(h, first, "allout:draw"); // still their turn if the card is playable, else it moved on
     const wait = h.core.toState().turnWait!;
     expect(wait.since).toBeGreaterThan(since0);
     expect(wait.skipAllowedAt).toBe(wait.since + SKIP_UNRESPONSIVE_GRACE_MS);
   });
 
   it("king game: the host can move on from a king who dropped", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    join(h, "b");
-    join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    joinRoom(h, "b");
+    joinRoom(h, "c");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "kinggame" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "kinggame:configure", { mode: "mild" });
+    sendAction(h, host.playerId, "kinggame:configure", { mode: "mild" });
 
     let pub = h.core.toState().activeGame?.publicState as KingGamePublicState;
     const king = pub.kingPlayerId!;
@@ -870,15 +801,15 @@ describe("host skip + nudge (untimed turns)", () => {
 });
 
 describe("avatars are unique per room while it fits the set", () => {
-  const joinAs = (h: Harness, nickname: string, avatarKey?: string): string => {
+  const joinAs = (h: RoomHarness, nickname: string, avatarKey?: string): string => {
     const outcome = h.core.join({ nickname, avatarKey });
     if (!outcome.ok) throw new Error(outcome.code);
     return outcome.result.playerId;
   };
-  const avatars = (h: Harness): string[] => Object.values(h.core.toState().players).map((p) => p.avatarKey);
+  const avatars = (h: RoomHarness): string[] => Object.values(h.core.toState().players).map((p) => p.avatarKey);
 
   it("hands a free character to someone asking for a taken one (10 members, 10 characters)", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     for (let i = 0; i < 10; i += 1) joinAs(h, `p${i}`, "03");
     const keys = avatars(h);
     expect(new Set(keys).size).toBe(10);
@@ -886,7 +817,7 @@ describe("avatars are unique per room while it fits the set", () => {
   });
 
   it("maps unknown / missing keys onto the set and only repeats from the 11th member", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     for (let i = 0; i < 10; i += 1) joinAs(h, `p${i}`, i % 2 ? undefined : "legacy-key");
     expect(new Set(avatars(h)).size).toBe(10);
     joinAs(h, "eleventh", "05");
@@ -896,7 +827,7 @@ describe("avatars are unique per room while it fits the set", () => {
   });
 
   it("refuses a profile change onto a character someone else holds", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const a = joinAs(h, "a", "01");
     const b = joinAs(h, "b", "02");
     h.core.handleMessage(b, { type: "room:updateProfile", avatarKey: "01" });
@@ -910,31 +841,31 @@ describe("avatars are unique per room while it fits the set", () => {
 
 describe("end vote endings are never silent (UX QA partyA F12 / partyB)", () => {
   it("a game stopped before anything was scored returns to the lobby WITH a notice", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "allout" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "allout:configure", { totalRounds: 2, bankruptcyOn: false, bankruptcyLimit: 15 });
+    sendAction(h, host.playerId, "allout:configure", { totalRounds: 2, bankruptcyOn: false, bankruptcyLimit: 15 });
     expect(h.core.toState().phase).toBe("game");
-    action(h, host.playerId, "allout:proposeEnd");
-    action(h, guest.playerId, "allout:voteEnd", { agree: true });
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
+    h.core.handleMessage(guest.playerId, { type: "room:voteEnd", agree: true });
     expect(h.core.toState().phase).toBe("lobby");
     expect(h.notices).toContainEqual({ kind: "game_canceled", reason: "vote" });
   });
 
   it("a game that already has scores ends on the results screen instead", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "dice" });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
-    action(h, host.playerId, "dice:configure", { totalRounds: 3 });
-    action(h, host.playerId, "dice:roll");
-    action(h, guest.playerId, "dice:roll");
-    action(h, host.playerId, "dice:nextRound");
-    action(h, host.playerId, "dice:proposeEnd");
-    action(h, guest.playerId, "dice:voteEnd", { agree: true });
+    sendAction(h, host.playerId, "dice:configure", { totalRounds: 3 });
+    sendAction(h, host.playerId, "dice:roll");
+    sendAction(h, guest.playerId, "dice:roll");
+    sendAction(h, host.playerId, "dice:nextRound");
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
+    h.core.handleMessage(guest.playerId, { type: "room:voteEnd", agree: true });
     const state = h.core.toState();
     expect(state.phase).toBe("results");
     expect(state.activeGame?.result?.ranking).toHaveLength(2);
@@ -944,11 +875,11 @@ describe("end vote endings are never silent (UX QA partyA F12 / partyB)", () => 
 
 describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
   it("never blocks on too many: host + first joiner play, the others watch without sitting out", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const a = join(h, "a");
-    const b = join(h, "b");
-    const c = join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const a = joinRoom(h, "a");
+    const b = joinRoom(h, "b");
+    const c = joinRoom(h, "c");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "gomoku" });
 
     expect(h.core.toState().startBlock).toBeNull();
@@ -964,10 +895,10 @@ describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
   });
 
   it("the host stays first even after handing over the room; sit-outs still choose the pair", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const a = join(h, "a");
-    const b = join(h, "b");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const a = joinRoom(h, "a");
+    const b = joinRoom(h, "b");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "chess" });
 
     // host picks a vs b by sitting out
@@ -978,10 +909,10 @@ describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
   });
 
   it("the new host takes a seat ahead of seat order", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const a = join(h, "a");
-    const b = join(h, "b");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const a = joinRoom(h, "a");
+    const b = joinRoom(h, "b");
     h.core.handleMessage(host.playerId, { type: "room:transferHost", playerId: b.playerId });
     h.core.handleMessage(b.playerId, { type: "room:selectGame", gameId: "chess" });
     h.core.handleMessage(b.playerId, { type: "room:startGame" });
@@ -990,10 +921,10 @@ describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
   });
 
   it("still says not enough when fewer than two are willing", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const a = join(h, "a");
-    const b = join(h, "b");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    const a = joinRoom(h, "a");
+    const b = joinRoom(h, "b");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "chess" });
     h.core.handleMessage(host.playerId, { type: "room:sitOut", playerId: a.playerId, sitOut: true });
     h.core.handleMessage(host.playerId, { type: "room:sitOut", playerId: b.playerId, sitOut: true });
@@ -1001,9 +932,9 @@ describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
   });
 
   it("a game with a real cap (not two-seat) still blocks on too many", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    for (let i = 0; i < 8; i += 1) join(h, `p${i}`);
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    for (let i = 0; i < 8; i += 1) joinRoom(h, `p${i}`);
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "sudoku" }); // max 8
     expect(h.core.toState().startBlock).toMatchObject({ reason: "TOO_MANY_PLAYERS", seated: 9 });
   });
@@ -1011,9 +942,9 @@ describe("two-seat games: the rest watch (UX QA gomoku F1)", () => {
 
 describe("selected game options are room state (UX QA sudoku F1 / chess F4)", () => {
   it("every member sees what the host chose", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, {
       type: "room:selectGame",
       gameId: "chess",
@@ -1028,9 +959,9 @@ describe("selected game options are room state (UX QA sudoku F1 / chess F4)", ()
   });
 
   it("a selectGame that crosses the host's own start is stale, not an error, and changes nothing", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    join(h, "guest");
+    const h = createRoomHarness("ABCDE");
+    const host = joinRoom(h, "host");
+    joinRoom(h, "guest");
     h.core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "sudoku", options: { difficulty: "easy" } });
     h.core.handleMessage(host.playerId, { type: "room:startGame" });
     h.errors.length = 0;
@@ -1044,30 +975,30 @@ describe("selected game options are room state (UX QA sudoku F1 / chess F4)", ()
 
 describe("race games: watching boards", () => {
   it("a private stroke reaches the actor, the players who are done and the spectators — never another solver", () => {
-    const h = createHarness();
-    const a = join(h, "a");
-    const b = join(h, "b");
-    const c = join(h, "c");
+    const h = createRoomHarness("ABCDE");
+    const a = joinRoom(h, "a");
+    const b = joinRoom(h, "b");
+    const c = joinRoom(h, "c");
     h.core.handleMessage(a.playerId, { type: "room:selectGame", gameId: "loop", options: { size: 5, difficulty: "normal", finish: "all" } });
     h.core.handleMessage(a.playerId, { type: "room:startGame" });
     expect(h.core.toState().phase).toBe("game");
-    const late = join(h, "late"); // joins mid-game → spectator
+    const late = joinRoom(h, "late"); // joins mid-game → spectator
     expect(Object.keys(h.core.toState().spectators ?? {})).toContain(late.playerId);
     // the spectator is offered the boards to watch; a seated solver gets only their own
     expect(h.core.getPrivateStateFor(late.playerId)).toMatchObject({ watch: { boards: expect.any(Object) } });
     expect(h.core.getPrivateStateFor(b.playerId)).toMatchObject({ watch: null });
 
     // a gives up → a watches
-    action(h, a.playerId, "loop:giveUp");
+    sendAction(h, a.playerId, "loop:giveUp");
     expect(h.core.getPrivateStateFor(a.playerId)).toMatchObject({ watch: { boards: expect.any(Object) } });
 
-    h.privateTo.length = 0;
-    action(h, b.playerId, "loop:set", { changes: [{ e: 0, v: 1 }] });
+    h.privates.length = 0;
+    sendAction(h, b.playerId, "loop:set", { changes: [{ e: 0, v: 1 }] });
     expect(h.errors).toEqual([]);
     // the actor at once; the watchers on the next room tick (coalesced, W3)
-    expect(h.privateTo).toEqual([b.playerId]);
+    expect(privateTo(h)).toEqual([b.playerId]);
     h.core.tick();
-    expect(new Set(h.privateTo)).toEqual(new Set([b.playerId, a.playerId, late.playerId]));
-    expect(h.privateTo).not.toContain(c.playerId);
+    expect(new Set(privateTo(h))).toEqual(new Set([b.playerId, a.playerId, late.playerId]));
+    expect(privateTo(h)).not.toContain(c.playerId);
   });
 });

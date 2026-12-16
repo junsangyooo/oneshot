@@ -29,3 +29,36 @@ export const successorOf = (roomState: PartyRoomState, playerId: string | null):
   if (others.length === 0) return null;
   return (index >= 0 ? ordered.slice(index + 1)[0] : undefined) ?? others[0] ?? null;
 };
+
+/** A name and a face for anyone a game names: a seat, a watcher (forfeited
+    or sitting out), someone who left after the game (`activeGame.departed`),
+    else a forfeit record. `offline` = the seat's link is down right now. */
+export type PlayerFace = { nickname: string; avatarKey: string | null; offline: boolean };
+
+export const faceOf = (roomState: PartyRoomState, playerId: string): PlayerFace | null => {
+  const live = memberOf(roomState, playerId);
+  if (live) return { nickname: live.nickname, avatarKey: live.avatarKey ?? null, offline: live.connectionStatus !== "online" };
+  const gone =
+    roomState.activeGame?.departed?.[playerId] ?? roomState.activeGame?.forfeits?.find((f) => f.id === playerId);
+  return gone ? { nickname: gone.nickname, avatarKey: gone.avatarKey ?? null, offline: false } : null;
+};
+
+/** the player's nickname, "—" when the room has nobody by that id */
+export const playerName = (roomState: PartyRoomState, playerId: string): string =>
+  faceOf(roomState, playerId)?.nickname ?? "—";
+
+/** the face part of a result row (frame ResultRowData / ResultsScreen) */
+export const rowFace = (
+  roomState: PartyRoomState,
+  playerId: string,
+  currentPlayerId: string | null,
+): { id: string; nickname: string; avatarKey: string | null; me: boolean; offline: boolean } => {
+  const face = faceOf(roomState, playerId);
+  return {
+    id: playerId,
+    nickname: face?.nickname ?? "—",
+    avatarKey: face?.avatarKey ?? null,
+    me: playerId === currentPlayerId,
+    offline: face?.offline ?? false,
+  };
+};

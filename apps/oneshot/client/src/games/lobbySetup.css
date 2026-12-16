@@ -1,0 +1,27 @@
+/* =========================================================
+   The lobby card of a game with options before it starts
+   (games/lobbySetup.tsx) and the host's options sheet.
+   ========================================================= */
+.ls-card {
+  display: grid; gap: var(--space-inline); padding: var(--space-control) var(--space-block);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised);
+  word-break: keep-all;
+}
+.ls-card__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); }
+.ls-card__title { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-size: var(--type-body-size); font-weight: var(--type-body-strong-style); }
+.ls-card__title .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.ls-card__edit { min-height: var(--size-touch); }
+.ls-card__chips { display: flex; flex-wrap: wrap; gap: var(--space-tight); }
+
+.ls-sheet__body { display: grid; gap: var(--space-block); }
+.ls-group { display: grid; gap: var(--space-inline); min-width: 0; }
+.ls-group__label { margin: 0; font-family: var(--type-body-family); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); }
+.ls-group .ui-seg { display: flex; }
+.ls-group .ui-seg__opt { flex: 1 1 0; min-width: 0; padding-inline: var(--space-tight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls-hint { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
+.ls-line {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-control); min-height: var(--size-control-lg);
+  font-weight: var(--type-body-strong-style); font-size: var(--type-label-size);
+}
+.ls-line small { display: block; color: var(--text-muted); font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
+.ls-line.is-off .ui-stepper { opacity: 0.45; pointer-events: none; }

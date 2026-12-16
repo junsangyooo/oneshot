@@ -4,7 +4,6 @@ import type {
   GameResult,
   PublicPlayerState,
   RouletteOptions,
-  RoulettePrivateState,
   RoulettePublicState,
   RouletteSlot,
 } from "@oneshot/shared";
@@ -18,7 +17,7 @@ const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, c
 // Roulette(룰렛) — pure-luck single-round picker. Everyone gets an equal
 // 360°/N slice in seat order; the winner is decided the instant start() runs
 // from the injected seed, never the client. Nothing is secret, so
-// getStateFor() is empty (same convention as dice).
+// there is no getStateFor() (same convention as dice).
 //
 // There is no player input, ever. Every client fires a single
 // ROULETTE_ACTIONS.reveal action once its own local spin animation finishes,
@@ -27,9 +26,8 @@ const fail = (code: ErrorCode, message: string): ActionResult => ({ ok: false, c
 // ROULETTE_SPIN_MS has actually elapsed since start(), regardless of when
 // that action arrives — a spoofed/early reveal from one client cannot
 // truncate the spin (and the suspense) for the rest of the room.
-export class RouletteModule implements GameModule<RouletteOptions, RoulettePublicState, RoulettePrivateState> {
+export class RouletteModule implements GameModule<RouletteOptions, RoulettePublicState, never> {
   readonly id = "roulette" as const;
-  readonly minPlayers = 1; // solo spins are a valid way to play, mirrors dice
 
   private players: PublicPlayerState[] = [];
   private slots: RouletteSlot[] = [];
@@ -38,9 +36,6 @@ export class RouletteModule implements GameModule<RouletteOptions, RoulettePubli
   private result: GameResult | null = null;
 
   start(input: { players: PublicPlayerState[]; options: RouletteOptions; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`Roulette requires at least ${this.minPlayers} player`);
-    }
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
     const randomizer = new Randomizer(input.randomSeed);
     const slice = 360 / this.players.length;
@@ -100,19 +95,15 @@ export class RouletteModule implements GameModule<RouletteOptions, RoulettePubli
     };
   }
 
-  getStateFor(_playerId: string): RoulettePrivateState {
-    return {};
-  }
 
   // ============================ internals ============================
 
   private reveal(): ActionResult {
-    // Idempotent no-op once already resolved — harmless when several
-    // clients' local timers all fire within a few ms of each other.
-    if (this.result) return ok();
-    // Too early: ignored rather than an error, since a legitimate client
-    // should simply never call this before its own animation finishes.
-    if (Date.now() - this.spinStartedAt < ROULETTE_SPIN_MS) return ok();
+    // Already resolved (several clients' timers fire within a few ms of each
+    // other) or too early (a client clock ahead of the server's): nothing
+    // changes, so STALE_ACTION — no broadcast, no actionSeq bump.
+    if (this.result) return fail("STALE_ACTION", "이미 멈춘 룰렛");
+    if (Date.now() - this.spinStartedAt < ROULETTE_SPIN_MS) return fail("STALE_ACTION", "아직 도는 중");
     this.resolve();
     return ok();
   }

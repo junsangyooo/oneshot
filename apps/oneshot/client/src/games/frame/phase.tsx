@@ -2,10 +2,12 @@ import type { CSSProperties, ReactNode } from "react";
 import type { GameId } from "@oneshot/shared";
 import { gameTitle, lookup, useLangStore, useT } from "../../i18n";
 import { gameHowto } from "../../room/gameInfo";
-import { Avatar, Chip, Icon, IconButton, NickText } from "../../ui/kit";
+import { Chip, Icon, IconButton } from "../../ui/kit";
 import type { IconName } from "../../ui/kit";
 import { useRoomStore } from "../../app/useRoomStore";
 import { useFrame } from "./GameFrame";
+import { ResultRow } from "./resultRow";
+import type { ResultRowData } from "./resultRow";
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
@@ -168,81 +170,6 @@ export const SetupStage = ({
     <RulesPreview gameId={gameId} compact={isHost && (band === "phone" || band === "landscape")} />
   </div>
   );
-};
-
-/* ---------- results ---------- */
-
-export type ResultRowData = {
-  id: string;
-  /** `null` = unranked (co-op results): the rank cell stays empty */
-  rank: number | null;
-  nickname: string;
-  avatarKey?: string | null;
-  me?: boolean;
-  /** top rank: trophy + accent fill */
-  first?: boolean;
-  /** the single bottom rank: warning fill + "꼴찌" */
-  last?: boolean;
-  offline?: boolean;
-  /** left the game by forfeiting (기권): listed below everyone who stayed,
-   * with "—" in the rank cell instead of a number */
-  forfeited?: boolean;
-  /** short tag after the name ("자동") */
-  tag?: string | null;
-  /** main value at the end of the row ("11", "5+6 = 11") */
-  value?: ReactNode;
-  /** small second value ("누적 3") */
-  sub?: string | null;
-};
-
-/** One ranking row. Same markup for a round result and the final results. */
-export const ResultRow = ({ row, as: Tag = "li" }: { row: ResultRowData; as?: "li" | "div" }) => {
-  const t = useT();
-  return (
-    <Tag
-      className={cx(
-        "result-row",
-        row.first && "is-first",
-        row.last && "is-last",
-        row.me && "is-me",
-        row.offline && "is-off",
-        row.forfeited && "is-forfeit",
-      )}
-      data-player={row.id}
-      data-forfeit={row.forfeited ? "1" : undefined}
-    >
-      {/* a forfeiter has no place (they are listed last, "기권"): a dash, not a number */}
-      <span className="result-row__rank">
-        {row.forfeited ? "—" : row.first ? <Icon name="trophy" /> : (row.rank ?? "")}
-      </span>
-      <Avatar avatarKey={row.avatarKey} size="sm" />
-      <span className="result-row__name">
-        {row.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-        <NickText className="result-row__nick" name={row.nickname} />
-        {row.tag ? <span className="result-row__tag">{row.tag}</span> : null}
-        {row.last ? <Chip kind="last">{t("results.last")}</Chip> : null}
-      </span>
-      {row.value !== undefined && row.value !== null ? (
-        <span className="result-row__score">
-          {row.value}
-          {row.sub ? <small className="result-row__sub">{row.sub}</small> : null}
-        </span>
-      ) : null}
-    </Tag>
-  );
-};
-
-/** Marks first / single-last on rows that carry only a rank. */
-export const markEnds = <T extends { rank: number }>(rows: T[]): Array<T & { first: boolean; last: boolean }> => {
-  const sorted = [...rows].sort((a, b) => a.rank - b.rank);
-  const top = sorted[0]?.rank;
-  const bottom = sorted.length > 2 ? sorted[sorted.length - 1]!.rank : null;
-  const singleBottom = bottom !== null && sorted.filter((row) => row.rank === bottom).length === 1 ? bottom : null;
-  return sorted.map((row) => ({
-    ...row,
-    first: row.rank === top,
-    last: singleBottom !== null && row.rank === singleBottom && row.rank !== top,
-  }));
 };
 
 /** Round result: the ranking fills the stage and shrinks to fit (rows get

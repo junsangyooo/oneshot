@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
 
 /* 업스테이지 (Upstage) on the game frame — locks in the trick-taking core: the
    hand is stacks by number (tap adds one, long-press / Backspace clears), low
@@ -9,68 +10,20 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    Requires the dev servers (client :5173 + server :2567) to be running.
    Runs on desktop-chrome only to stay inside the 30-rooms/min budget. */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-const gameContext = async (browser: Browser) => {
-  const ctx = await browser.newContext();
-  await ctx.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-  return ctx;
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
 // Seat three players and drive 업스테이지 through setup + the draw reveal.
-const startUpstage = async (browser: Browser, { penalty }: { penalty: boolean }) => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < 3; i += 1) {
-    const ctx = await gameContext(browser);
-    contexts.push(ctx);
-    pages.push(await ctx.newPage());
-  }
-  const [host, guest1, guest2] = pages as [Page, Page, Page];
-  const code = await createRoom(host, "호스트");
-  await joinRoom(guest1, code, "지영");
-  await joinRoom(guest2, code, "민수");
+const startUpstage = async (
+  browser: Browser,
+  { penalty, names = ["호스트", "지영", "민수"] }: { penalty: boolean; names?: string[] },
+) => {
+  const { contexts, pages, code } = await openSeats(browser, names);
+  const [host, ...guests] = pages as [Page, ...Page[]];
 
   await pickGame(host, "업스테이지");
   await host.locator(".lobby-start").click();
 
   // setup step of the frame: the host gets option rows, guests the status line
   await expect(host.locator(".scr--upstage .gf-setup--host")).toBeVisible({ timeout: 10_000 });
-  for (const guest of [guest1, guest2]) {
+  for (const guest of guests) {
     await expect(guest.locator(".scr--upstage .gf-status__title")).toHaveText("방장이 설정 중", { timeout: 10_000 });
     await expect(guest.locator(".gf-dock")).toHaveCount(0); // nothing to press for a guest
   }
@@ -81,14 +34,14 @@ const startUpstage = async (browser: Browser, { penalty }: { penalty: boolean })
   }
   await host.locator(".up-start").click();
 
-  // hand-1 draw: every seat sees all three flipped cards, then anyone starts
+  // hand-1 draw: every seat sees every flipped card, then anyone starts
   for (const page of pages) {
-    await expect(page.locator(".up-draw__cell")).toHaveCount(3, { timeout: 10_000 });
-    await expect(page.locator(".up-draw__cell .up-card")).toHaveCount(3);
+    await expect(page.locator(".up-draw__cell")).toHaveCount(names.length, { timeout: 10_000 });
+    await expect(page.locator(".up-draw__cell .up-card")).toHaveCount(names.length);
     await expect(page.locator(".gf-seat.is-turn")).toHaveCount(0); // nobody's turn yet
   }
   await host.getByRole("button", { name: "이 순서로 시작" }).click();
-  return { contexts, pages };
+  return { contexts, pages, code };
 };
 
 // The turn order comes from the random draw, so tests discover whose turn it is:
@@ -116,7 +69,7 @@ const handCounts = (pages: Page[]) => Promise.all(pages.map(handCount));
 const weakestStack = (page: Page) => page.locator(".up-hand button.up-stack:not(.up-stack--star)").last();
 
 const openEndVote = async (page: Page) => {
-  await page.locator('.gf-top [aria-haspopup="menu"]').click();
+  await openGameMenu(page);
   await page.locator('[role="menuitem"][data-item="endVote"]').click();
 };
 
@@ -214,7 +167,7 @@ test.describe("업스테이지", () => {
     }
     await expect(leader.locator(".up-play")).toBeVisible({ timeout: 10_000 });
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("the dealing window looks the same for everyone, then the tax exchange settles into play", async ({ browser }, testInfo) => {
@@ -270,7 +223,7 @@ test.describe("업스테이지", () => {
     const counts = await handCounts(pages);
     expect(counts.reduce((a, b) => a + b, 0), "80 cards survive the tax exchange").toBe(80);
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("a rejected end vote closes everywhere and locks re-proposals with a countdown", async ({ browser }, testInfo) => {
@@ -294,7 +247,7 @@ test.describe("업스테이지", () => {
     for (const page of pages) {
       await expect(page.locator(".gf-vote")).toHaveCount(0, { timeout: 10_000 });
       // the menu item is locked with a countdown on EVERY seat
-      await page.locator('.gf-top [aria-haspopup="menu"]').click();
+      await openGameMenu(page);
       const item = page.locator('[role="menuitem"][data-item="endVote"]');
       await expect(item).toBeDisabled();
       await expect(item).toContainText(/\d+초 뒤 다시/);
@@ -303,7 +256,7 @@ test.describe("업스테이지", () => {
       await expect(page.locator(".up-pile")).toBeVisible();
     }
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("the end vote is a non-blocking chip: play continues and a majority ends to lobby", async ({ browser }, testInfo) => {
@@ -339,7 +292,7 @@ test.describe("업스테이지", () => {
       await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
     }
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   // Regression: a watcher has no private state, and `mine?.hand ?? []` made a
@@ -347,27 +300,16 @@ test.describe("업스테이지", () => {
   // exceeded" and a frozen tab for every spectator of this game.
   test("a late joiner can watch the table (no render loop without a private hand)", async ({ browser }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs the suite");
-    const { contexts, pages } = await startUpstage(browser, { penalty: false });
+    const { contexts, pages, code } = await startUpstage(browser, { penalty: false });
     const [host] = pages as [Page, Page, Page];
     await expect(host.locator(".up-pile")).toBeVisible({ timeout: 10_000 });
-    const code = new URL(host.url()).pathname.split("/").pop()!;
 
-    const lateContext = await gameContext(browser);
-    const late = await lateContext.newPage();
-    const problems: string[] = [];
-    late.on("pageerror", (error) => problems.push(error.message));
-    late.on("console", (message) => {
-      if (message.type() === "error") problems.push(message.text());
-    });
-    await late.goto(`/r/${code}`);
-    await nicknameInput(late).fill("구경꾼");
-    await nicknameInput(late).press("Enter");
-
-    await expect(late.locator('.scr--upstage.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
-    await expect(late.locator(".gf-spectating")).toBeVisible();
+    const { context: lateContext, page: late, problems } = await joinAsSpectator(browser, code);
+    contexts.push(lateContext);
+    await expect(late.locator(".scr--upstage")).toBeVisible();
     await expect(late.locator(".up-pile")).toBeVisible();
-    await expect(late.locator(".gf-dock")).toHaveCount(0); // nothing to press
-    await expect(late.locator(".up-hand .up-stack")).toHaveCount(0); // and no hand to see
+    await expect(late.locator(".up-hand .up-stack")).toHaveCount(0); // no hand to see
+    await expectWatching(late, problems); // nothing to press, no "나", no console error
 
     // the table moves on and the watcher's screen follows it — a looping
     // render would have thrown by now and stopped updating
@@ -375,9 +317,65 @@ test.describe("업스테이지", () => {
     await weakestStack(leader).click();
     await leader.locator(".up-play").click();
     await expect(late.locator(".up-pile__cards .up-card")).toHaveCount(1, { timeout: 10_000 });
-    expect(problems.filter((text) => /Maximum update depth|Too many re-renders/.test(text))).toEqual([]);
+    expect(problems).toEqual([]);
 
-    await lateContext.close();
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
+  });
+
+  // G3-1 regression: the tax pairs are the server's snapshot (pub.taxPairs).
+  // With 6 seats there are two receivers (top seat owes 2, second owes 1);
+  // when the 2-card receiver leaves mid-tax, the one left still owes 1. The
+  // client used to recompute pairs from the shrunken order, ask for 2, and
+  // keep [돌려주기] locked forever while the server waited for 1.
+  test("6 seats: the top receiver forfeits during tax, the other still returns the server's count", async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs the suite");
+    test.setTimeout(90_000);
+    const { contexts, pages } = await startUpstage(browser, {
+      penalty: true,
+      names: ["호스트", "지영", "민수", "서연", "하준", "도윤"],
+    });
+
+    // the dealing window (a star-pair holder may get the declare choice)
+    for (const page of pages) await expect(page.locator(".up-dealsheet")).toBeVisible({ timeout: 10_000 });
+    for (const page of pages) {
+      const skip = page.getByRole("button", { name: "그냥 진행" });
+      if (await skip.isVisible().catch(() => false)) await skip.click();
+    }
+
+    // tax: two receivers owe cards, every seat sees the two "해야 함" marks
+    const owes = () => Promise.all(pages.map((page) => page.locator(".up-return").isVisible().catch(() => false)));
+    await expect.poll(async () => (await owes()).filter(Boolean).length, { timeout: 15_000 }).toBe(2);
+    const receivers = (await owes()).flatMap((owing, i) => (owing ? [pages[i]!] : []));
+    for (const page of pages) await expect(page.locator(".gf-seat.is-must")).toHaveCount(2);
+    const titles = await Promise.all(receivers.map((page) => page.locator(".gf-status__title").innerText()));
+    const top = receivers[titles.findIndex((title) => title.includes("(0/2)"))]!;
+    const second = receivers[titles.findIndex((title) => title.includes("(0/1)"))]!;
+    expect(top && second, "one receiver owes 2, the other 1").toBeTruthy();
+
+    // the top receiver forfeits mid-tax (⋯ → 기권 → confirm)
+    await openGameMenu(top);
+    await top.locator('[role="menuitem"][data-item="forfeit"]').click();
+    await top.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
+    await expect(top.locator('.gf[data-watching="1"]')).toBeVisible({ timeout: 10_000 });
+
+    // the one left still owes exactly 1: one stack unlocks [돌려주기]
+    await expect(second.locator(".gf-seat.is-must")).toHaveCount(1, { timeout: 10_000 });
+    await expect(second.locator(".gf-status__title")).toContainText("(0/1)");
+    const returnBtn = second.locator(".up-return");
+    await expect(returnBtn).toBeDisabled();
+    await second.locator(".up-hand button.up-stack").first().click();
+    await expect(second.locator(".gf-status__title")).toContainText("(1/1)");
+    await expect(returnBtn).toBeEnabled();
+    await returnBtn.click();
+
+    // the exchange settles and the hand starts for the five who play
+    const seated = pages.filter((page) => page !== top);
+    for (const page of seated) {
+      await expect(page.locator(".up-pile")).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator(".gf-seat.is-turn")).toHaveCount(1);
+    }
+    await expect(top.locator(".up-pile")).toBeVisible();
+
+    await closeAll(contexts);
   });
 });

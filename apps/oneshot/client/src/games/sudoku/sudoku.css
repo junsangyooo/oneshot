@@ -131,19 +131,6 @@
 .gf[data-band="landscape"].scr--sudoku .su-key { min-height: var(--size-touch); }
 .gf[data-band="landscape"].scr--sudoku .su-key, .gf[data-band="landscape"].scr--sudoku .su-tools .ui-btn { box-shadow: none; }
 
-/* ---------- lobby: the host's options card + sheet ---------- */
-.su-lobby { display: grid; gap: var(--space-inline); padding: var(--space-control) var(--space-block); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised); word-break: keep-all; }
-.su-lobby__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); }
-.su-lobby__title { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-size: var(--type-body-size); font-weight: var(--type-body-strong-style); }
-.su-lobby__title .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
-.su-lobby__edit { min-height: var(--size-touch); }
-.su-lobby__chips { display: flex; flex-wrap: wrap; gap: var(--space-tight); }
-.su-setup__block { display: grid; gap: var(--space-tight); }
-.su-setup__block .ui-seg { display: flex; }
-.su-setup__block .ui-seg__opt { flex: 1 1 0; min-width: 0; padding: 0 var(--space-tight); }
-.su-setup__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-control); min-height: var(--size-control-lg); border-top: var(--border-width) solid var(--border-default); padding-top: var(--space-inline); }
-.su-setup__label { font-weight: var(--type-body-strong-style); }
-
 /* watching someone else's board (WatchView): nothing to press */
 .scr--sudoku .su-board--watch .su-cell { cursor: default; }
 

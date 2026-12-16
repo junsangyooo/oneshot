@@ -1,13 +1,13 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 import { SUDOKU_PEERS, sudokuCandidateMask, sudokuNoteDigits } from "../../shared/src/games/sudoku";
-import { pickGame } from "./helpers/room";
+import { closeAll, openGameMenu, openSeats, pickGame } from "./helpers/room";
 
 /* Sudoku(스도쿠) journeys (ko locale, default pop theme).
    Requires the dev servers (client :5173 + server :2567) to be running.
 
    Contract (client/src/games/sudoku):
-   - lobby: host-only options card `.su-lobby` (chips) + sheet `.su-setup`
+   - lobby: host-only options card `.ls-card` (chips) + sheet `.ls-sheet`
    - game: `.scr--sudoku` inside the game frame. Board `.su-board`, 81 cells
      `.su-cell[data-cell=0..80]` (`data-value` once filled; `is-given`
      `is-placed` `is-sel` `is-wrong`), my notes `.su-note[data-n]`,
@@ -21,47 +21,14 @@ import { pickGame } from "./helpers/room";
    test solves the puzzle itself from the printed clues (a proper sudoku has
    exactly one solution) and uses that to pick right and wrong digits. */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
-// Games auto-fullscreen on touch devices; a fullscreen window can't be resized.
-const gameContext = async (browser: Browser): Promise<BrowserContext> => {
-  const context = await browser.newContext();
-  await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-  return context;
-};
-
 const NAMES = ["호스트", "지영", "민수"];
 
-const openSeats = async (browser: Browser, count: number) => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const context = await gameContext(browser);
-    contexts.push(context);
-    pages.push(await context.newPage());
-  }
-  const code = await createRoom(pages[0]!, NAMES[0]!);
-  for (let i = 1; i < count; i += 1) await joinRoom(pages[i]!, code, NAMES[i]!);
+/** `count` seats with sudoku picked */
+const seatSudoku = async (browser: Browser, count: number) => {
+  const { contexts, pages, code } = await openSeats(browser, NAMES.slice(0, count));
   await pickGame(pages[0]!, "스도쿠");
   // the host's options card is the proof the options were sent with the selection
-  await expect(pages[0]!.locator(".su-lobby")).toBeVisible();
+  await expect(pages[0]!.locator(".ls-card[data-game=sudoku]")).toBeVisible();
   return { contexts, pages, code };
 };
 
@@ -71,10 +38,6 @@ const startSudoku = async (pages: Page[]) => {
     await expect(page.locator(".scr--sudoku .su-board")).toBeVisible({ timeout: 10_000 });
     await expect(page.locator(".scr--sudoku .su-cell")).toHaveCount(81);
   }
-};
-
-const closeAll = async (contexts: BrowserContext[]) => {
-  for (const context of contexts) await context.close();
 };
 
 /* ---------- board reading + solving ---------- */
@@ -132,7 +95,7 @@ test.describe("sudoku", () => {
   test("own boards: my digit stays mine, others see only progress; notes auto-clear; a wrong attempt costs only me", async ({
     browser,
   }) => {
-    const { contexts, pages } = await openSeats(browser, 2);
+    const { contexts, pages } = await seatSudoku(browser, 2);
     const [host, guest] = pages as [Page, Page];
     await startSudoku(pages);
 
@@ -215,7 +178,7 @@ test.describe("sudoku", () => {
   });
 
   test("keyboard path: arrows, digits, Shift+digit and N for notes, Backspace, digit-first, H", async ({ browser }) => {
-    const { contexts, pages } = await openSeats(browser, 1);
+    const { contexts, pages } = await seatSudoku(browser, 1);
     const page = pages[0]!;
     await startSudoku(pages);
     const clues = await readBoard(page);
@@ -333,21 +296,21 @@ test.describe("sudoku", () => {
     browser,
   }) => {
     test.setTimeout(120_000);
-    const { contexts, pages } = await openSeats(browser, 2);
+    const { contexts, pages } = await seatSudoku(browser, 2);
     const [host, guest] = pages as [Page, Page];
 
     // the guest reads the options card but cannot change it
-    await expect(guest.locator(".su-lobby")).toBeVisible();
-    await expect(guest.locator(".su-lobby__edit")).toHaveCount(0);
-    await host.locator(".su-lobby__edit").click();
-    const sheet = host.locator(".su-setup");
+    await expect(guest.locator(".ls-card[data-game=sudoku]")).toBeVisible();
+    await expect(guest.locator(".ls-card__edit")).toHaveCount(0);
+    await host.locator(".ls-card__edit").click();
+    const sheet = host.locator(".ls-sheet");
     await sheet.getByRole("radio", { name: "쉬움" }).click();
     await sheet.getByRole("radio", { name: "5", exact: true }).click();
     await sheet.getByRole("button", { name: "줄이기" }).click();
     await sheet.locator(".ui-sheet__foot .ui-btn").click();
     await expect(host.locator(".su-lobby__difficulty")).toHaveText("쉬움");
     await expect(guest.locator(".su-lobby__difficulty")).toHaveText("쉬움");
-    await expect(guest.locator(".su-lobby__chips")).toContainText(/실수.*5/);
+    await expect(guest.locator(".ls-card__chips")).toContainText(/실수.*5/);
 
     await startSudoku(pages);
     for (const page of pages) {
@@ -421,7 +384,7 @@ test.describe("sudoku", () => {
   test("no accidental mistakes: double tap, one-shot armed digit; stop vote ranks by cells filled", async ({
     browser,
   }) => {
-    const { contexts, pages } = await openSeats(browser, 2);
+    const { contexts, pages } = await seatSudoku(browser, 2);
     const [host, guest] = pages as [Page, Page];
     await startSudoku(pages);
     const clues = await readBoard(host);
@@ -460,7 +423,7 @@ test.describe("sudoku", () => {
     await expect(statusTitle(host)).toHaveText("실수 0/3");
 
     // ---- a puzzle nobody wants to finish: anyone calls the vote, the board stays usable ----
-    await host.getByRole("button", { name: "메뉴", exact: true }).click();
+    await openGameMenu(host);
     await host.locator('[role="menuitem"][data-item="endVote"]').click();
     await expect(guest.locator(".gf-vote")).toBeVisible();
     const d = empties[3]!;
@@ -485,7 +448,7 @@ test.describe("sudoku", () => {
   });
 
   test("the board is a square that fits every size without scrolling, and the pad stays reachable", async ({ browser }) => {
-    const { contexts, pages } = await openSeats(browser, 1);
+    const { contexts, pages } = await seatSudoku(browser, 1);
     const page = pages[0]!;
     await startSudoku(pages);
 

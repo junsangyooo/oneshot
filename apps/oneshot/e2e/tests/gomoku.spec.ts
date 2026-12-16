@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
-import { pickGame } from "./helpers/room";
+import type { Page } from "@playwright/test";
+import { closeAll, duelRequest, openSeats, pickGame } from "./helpers/room";
 
 /* Gomoku(오목) journeys (ko locale, default pop theme).
    Requires the dev servers to be running (client + server).
 
    Contract (client/src/games/gomoku):
-   - lobby: host card `.du-lobby` (`.du-lobby__edit` opens the options sheet `.du-setup`;
+   - lobby: host card `.ls-card` (`.ls-card__edit` opens the options sheet `.ls-sheet`;
      with 3+ in the room `.du-member` buttons say who plays / watches)
    - stage: `.du-stage[data-turn][data-moves][data-rule]`, bars `.du-bar[data-color]`
    - board: `.go-board` (`is-live` when I may place), points `.go-pt[data-x][data-y]`
@@ -19,42 +19,11 @@ import { pickGame } from "./helpers/room";
    Gomoku has no hidden information, so there is no secret-isolation journey;
    the watcher journey checks the one asymmetry (a watcher cannot place). */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  return (await page.locator(".room-code").first().innerText()).trim();
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
-const openSeats = async (browser: Browser, names: string[]) => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < names.length; i += 1) {
-    const context = await browser.newContext();
-    await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-    contexts.push(context);
-    pages.push(await context.newPage());
-  }
-  const code = await createRoom(pages[0]!, names[0]!);
-  for (let i = 1; i < names.length; i += 1) await joinRoom(pages[i]!, code, names[i]!);
-  return { contexts, pages, code };
-};
-
 /* options sheet: pick one segment by its label */
 const setOption = async (host: Page, label: string): Promise<void> => {
-  await host.locator(".du-lobby__edit").click();
-  await host.locator(".du-setup").getByRole("radio", { name: label, exact: true }).click();
-  await host.locator(".du-setup").getByRole("button", { name: "닫기" }).last().click();
+  await host.locator(".ls-card__edit").click();
+  await host.locator(".ls-sheet").getByRole("radio", { name: label, exact: true }).click();
+  await host.locator(".ls-sheet").getByRole("button", { name: "닫기" }).last().click();
 };
 
 type Sides = { black: Page; white: Page };
@@ -95,18 +64,6 @@ const play = async (sides: Sides, points: Array<[number, number]>, first = 0): P
     await moves(sides.black, n + 1);
     await moves(sides.white, n + 1);
   }
-};
-
-/* 기권 is the frame's forfeit item (room:forfeit), in the ⋯ menu or the wide panel */
-const request = async (page: Page, kind: "takeback" | "draw" | "resign"): Promise<void> => {
-  const id = kind === "resign" ? "forfeit" : kind;
-  const panel = page.locator(`.du-actions [data-item="${id}"]`);
-  if ((await panel.count()) > 0) {
-    await panel.click();
-    return;
-  }
-  await page.getByRole("button", { name: "메뉴", exact: true }).click();
-  await page.locator(`[role="menuitem"][data-item="${id}"]`).click();
 };
 
 test("five in a row: tap, preview, confirm — a full game reaches the result", async ({ browser }) => {
@@ -171,7 +128,7 @@ test("five in a row: tap, preview, confirm — a full game reaches the result", 
   await expect(white.locator(".du-result__detail")).toHaveText("5목 · 9수 · 렌주");
   await expect(white.locator('.du-card[data-outcome="win"] .du-card__nick')).toHaveText(blackName);
 
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("renju: black's forbidden point is marked, says why, and cannot be confirmed", async ({ browser }) => {
@@ -200,7 +157,7 @@ test("renju: black's forbidden point is marked, says why, and cannot be confirme
   await moves(white, 9);
   await expect(white.locator(".go-pt.is-banned")).toHaveCount(0);
 
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("three in the room: one watches and cannot place; takeback and draw are chips", async ({ browser }) => {
@@ -234,7 +191,7 @@ test("three in the room: one watches and cannot place; takeback and draw are chi
   await expect(watcher.locator(".du-stage")).toHaveAttribute("data-moves", "2");
 
   // black asks to take its move back: white answers on a chip, the board stays usable
-  await request(black, "takeback");
+  await duelRequest(black, "takeback");
   await expect(black.locator('.du-offer[data-offer="takeback"] .du-offer__cancel')).toBeVisible();
   const chip = white.locator('.du-offer[data-offer="takeback"]');
   await expect(chip).toBeVisible();
@@ -246,13 +203,13 @@ test("three in the room: one watches and cannot place; takeback and draw are chi
   await expect(black.locator(".go-board.is-live")).toBeVisible();
 
   // a declined draw leaves the game running; an accepted one ends it
-  await request(white, "draw");
+  await duelRequest(white, "draw");
   await black.locator('.du-offer[data-offer="draw"] .du-offer__no').click();
   await expect(black.locator(".du-offer")).toHaveCount(0);
   await expect(white.locator(".du-offer")).toHaveCount(0);
   // the one who asked is told it was declined (the chip does not just vanish)
   await expect(white.locator(".ui-toast")).toHaveText("무승부 · 거절됨");
-  await request(black, "draw");
+  await duelRequest(black, "draw");
   await white.locator('.du-offer[data-offer="draw"] .du-offer__yes').click();
   for (const page of pages) {
     await expect(statusTitle(page)).toHaveText("무승부 · 합의", { timeout: 10_000 });
@@ -260,7 +217,7 @@ test("three in the room: one watches and cannot place; takeback and draw are chi
   await watcher.locator(".du-toresult").click();
   await expect(watcher.locator('.du-card[data-outcome="draw"]')).toHaveCount(2);
 
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("move timer: the clock shows, and running out loses the game", async ({ browser }) => {
@@ -278,21 +235,21 @@ test("move timer: the clock shows, and running out loses the game", async ({ bro
     await expect(statusTitle(page)).toHaveText(`${whiteName} 승 · 시간 초과`, { timeout: 25_000 });
   }
 
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("resign asks first", async ({ browser }) => {
   const { contexts, pages } = await openSeats(browser, ["호스트", "지영"]);
   await pickGame(pages[0]!, "오목");
   const sides = await startGomoku(pages);
-  await request(sides.white, "resign");
+  await duelRequest(sides.white, "resign");
   const dialog = sides.white.getByRole("dialog");
   await expect(dialog).toContainText("기권할까요?");
   await dialog.getByRole("button", { name: "취소" }).click();
   await expect(sides.white.locator(".du-toresult")).toHaveCount(0);
-  await request(sides.white, "resign");
+  await duelRequest(sides.white, "resign");
   await sides.white.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
   const blackName = (await sides.black.locator(".du-bar.is-me .du-bar__name").innerText()).trim();
   await expect(statusTitle(sides.black)).toHaveText(`${blackName} 승 · 기권`, { timeout: 10_000 });
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });

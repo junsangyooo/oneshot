@@ -40,8 +40,6 @@ export type RoulettePublicState = {
   spinStartedAt: number; // epoch ms; clients time their local spin from this
 };
 
-// No secrets in this game.
-export type RoulettePrivateState = Record<string, never>;
 
 export const ROULETTE_ACTIONS = {
   // Sent by any client once its local spin animation finishes. Idempotent —

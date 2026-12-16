@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { GameCatalogItem, GameId, PartyRoomState, PublicPlayerState } from "@oneshot/shared";
 import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
-import { GAME_LOBBY_SETUP, GameLobbySetup } from "../games/registry";
+import { GameLobbySetup, hasLobbySetup, selectGameMessage } from "../games/registry";
 import { fmt, useLangStore, useT } from "../i18n";
 import { Button, Chip, ConfirmDialog, GameThumb, Icon, IconButton, PlayerSeat, Sheet, TopBar } from "../ui/kit";
 import { allMembers, memberOf } from "./members";
@@ -100,7 +100,9 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
       ? Math.max(0, players.length - selectedGame.maxPlayers)
       : 0;
   const lockReason = (() => {
-    if (!selectedGame || !block) return null;
+    // a new room starts with no game: the pick comes first
+    if (!selectedGame) return t("lobby.lock.noGame");
+    if (!block) return null;
     const game = titleOf(lang, selectedGame);
     if (block === "min") {
       return fmt(t("lobby.lock.min"), {
@@ -177,8 +179,8 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
 
   const openDetail = (game: GameCatalogItem) => setDetail(game);
   const pick = (game: GameCatalogItem) => {
-    setSetupAsk(!wide && GAME_LOBBY_SETUP[game.id] ? game.id : null);
-    send({ type: "room:selectGame", gameId: game.id });
+    setSetupAsk(!wide && hasLobbySetup(game.id) ? game.id : null);
+    send(selectGameMessage(game.id));
     setDetail(null);
     setPickerOpen(false);
   };
@@ -292,7 +294,39 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
                 ) : null}
               </div>
             </section>
-          ) : null}
+          ) : (
+            // nothing picked yet (a new room): the host's first move is the picker
+            <section className="selected-game is-empty">
+              <span className="selected-game__thumb selected-game__thumb--empty" aria-hidden="true">
+                <Icon name="cards" />
+              </span>
+              <div className="selected-game__text">
+                <span className="selected-game__label">{t("lobby.selected")}</span>
+                <span className="selected-game__name">{t("lobby.noGame")}</span>
+                {wide ? lockNode : null}
+              </div>
+              {isHost && !wide ? (
+                <div className="selected-game__actions">
+                  <Button kind="primary" icon="cards" className="selected-game__change" onClick={() => setPickerOpen(true)}>
+                    {t("lobby.pickGame")}
+                  </Button>
+                </div>
+              ) : wide ? (
+                <div className="selected-game__actions">
+                  <div className="selected-game__start">
+                    {isHost ? (
+                      startButton
+                    ) : (
+                      <span className="lobby-guest-note">
+                        <Icon name="spinner" className="ui-spin" />
+                        <span>{t("lobby.hostPicks")}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          )}
           {selectedGame ? (
             <GameLobbySetup
               gameId={selectedGame.id}
@@ -327,7 +361,7 @@ export const RoomScreen = ({ roomState, currentPlayerId }: RoomScreenProps) => {
             ) : sitOutButton ? null : (
               <p className="lobby-guest-note">
                 <Icon name="spinner" className="ui-spin" />
-                <span>{t("lobby.hostStarts")}</span>
+                <span>{t(selectedGame ? "lobby.hostStarts" : "lobby.hostPicks")}</span>
               </p>
             )}
           </div>

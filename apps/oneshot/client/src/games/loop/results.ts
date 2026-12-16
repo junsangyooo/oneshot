@@ -1,11 +1,12 @@
 import type { LoopPublicState, PartyRoomState } from "@oneshot/shared";
 import { fmt, lookup } from "../../i18n";
 import type { Lang } from "../../i18n";
-import { formatElapsed } from "../sudoku/options";
+import { formatElapsed } from "../frame/race";
+import type { GameResultView } from "../manifest";
 
 /* Final-results copy for the loop race: completers show their time; when the
    end vote stopped it, the rest show how close they got. */
-export const loopResultView = (roomState: PartyRoomState, lang: Lang) => {
+export const loopResultView = (roomState: PartyRoomState, lang: Lang): GameResultView | null => {
   const pub = roomState.activeGame?.publicState as LoopPublicState | undefined;
   if (!pub || !Array.isArray(pub.players)) return null;
   const tr = (key: string) => lookup(lang, key) ?? "";
@@ -20,13 +21,13 @@ export const loopResultView = (roomState: PartyRoomState, lang: Lang) => {
     summary: facts.join(" · "),
     // nobody finished and the top is tied: the race has no winner
     headline: roomState.activeGame?.result && roomState.activeGame.result.winnerPlayerIds.length === 0 ? tr("race.result.noWinner") : undefined,
-    valueOf: (playerId: string) => {
+    valueOf: (playerId) => {
       const p = byId.get(playerId);
       if (!p) return undefined;
       if (p.status === "done" && p.finishedAt) return formatElapsed(p.finishedAt - pub.startedAt);
       return p.progress !== null ? `${p.progress}%` : undefined;
     },
-    subOf: (playerId: string) => {
+    subOf: (playerId) => {
       const status = byId.get(playerId)?.status;
       if (status === "done") return undefined;
       return status === "gaveUp" ? tr("race.seat.gaveUp") : tr("loop.result.unfinished");

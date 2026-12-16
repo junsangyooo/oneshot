@@ -1,17 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import {
-  LOBBY_WIDE_PX,
-  closeAll,
-  createRoom,
-  joinRoom,
-  lobbySetupSheet,
-  nicknameInput,
-  openRoomMenu,
-  openSeats,
-  pickGame,
-  toast,
-} from "./helpers/room";
+import { closeAll, createRoom, expectWatching, gameContext, joinRoom, LOBBY_WIDE_PX, lobbySetupSheet, nicknameInput, openRoomMenu, openSeats, pickGame, toast } from "./helpers/room";
 
 /* Watching journeys: "sit this one out" + the start lock (startBlock), and a
    late joiner who watches the running game and is dealt in from the next one.
@@ -77,8 +66,14 @@ test("a late joiner watches the running game and is dealt in from the next one",
   await expect(roll(host)).toBeVisible({ timeout: 10_000 });
 
   // the invite page says the game is running and offers to watch (not "참여")
-  const lateContext = await browser.newContext();
+  const lateContext = await gameContext(browser);
+  contexts.push(lateContext);
   const late = await lateContext.newPage();
+  const problems: string[] = [];
+  late.on("pageerror", (error) => problems.push(error.message));
+  late.on("console", (message) => {
+    if (message.type() === "error") problems.push(message.text());
+  });
   await late.goto(`/r/${code}`);
   await expect(late.locator(".join-preview__room")).toHaveText("지은님의 방");
   await expect(late.locator(".join-preview__phase")).toContainText("주사위");
@@ -106,7 +101,7 @@ test("a late joiner watches the running game and is dealt in from the next one",
   await expect(late.locator(".scr--dice .dc-cell")).toHaveCount(2);
   await expect(late.locator(".scr--dice .dc-cell.is-me")).toHaveCount(0);
   await expect(roll(late)).toHaveCount(0);
-  await expect(late.locator(".gf-dock")).toHaveCount(0);
+  await expectWatching(late, problems); // no dock, no "나", no private zone, no console error
   // the table is not disturbed: still two cells for the players
   await expect(host.locator(".scr--dice .dc-cell")).toHaveCount(2);
 
@@ -133,7 +128,6 @@ test("a late joiner watches the running game and is dealt in from the next one",
     await expect(page.locator('.gf[data-watching="1"]')).toHaveCount(0);
   }
 
-  await lateContext.close();
   await closeAll(contexts);
 });
 

@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameId, PartyRoomState } from "@oneshot/shared";
 import { gameCatalog, GOMOKU_SIZE } from "@oneshot/shared";
+import { getGameModule } from "../src/games/registry";
 import { createRoomHarness, joinRoom } from "./helpers/room";
 import type { RoomHarness } from "./helpers/room";
 
@@ -16,7 +17,8 @@ import type { RoomHarness } from "./helpers/room";
 // - fewer seats than the game's minimum ends the game at once;
 // - the game is never stuck: the bots (plus the host's skip button and the
 //   server clock) carry it to the end.
-// Then: an open end vote re-resolves when a non-voter drops, and the payload
+// Then: the catalog forfeit policy and the vote match the module hooks, an
+// open end vote re-resolves when a non-voter drops, and the payload
 // budget (msgpack room state ≤ 4 KB, private ≤ 1 KB at max seats; one
 // broadcast per state-changing action, none for STALE_ACTION).
 
@@ -41,6 +43,8 @@ afterEach(() => {
 
 type Pub = Record<string, any>;
 type Ctx = { pub: Pub; priv: any; playerId: string; isHost: boolean; step: number; seated: string[] };
+/** A game action, or one of the room's end-vote messages ("room:proposeEnd",
+ * "room:voteEnd" with payload { agree }). */
 type Move = { type: string; payload?: unknown };
 type Spec = {
   id: GameId;
@@ -50,7 +54,11 @@ type Spec = {
   moves: (ctx: Ctx) => Move[];
   /** Public-state paths (dot paths, `*` = any key/index) that may keep a removed id. */
   history?: RegExp[];
-  vote?: { propose: string; vote: string };
+  /** The game has the room's early-end vote (its module exposes endVote hooks). */
+  vote?: true;
+  /** Its only accepted action ends the game (roulette's reveal; an early or
+   * repeated one is STALE), so no in-game broadcast per action is measured. */
+  endingActionOnly?: true;
 };
 
 const cardsOf = (priv: any): Array<{ id: string }> => (Array.isArray(priv?.hand) ? priv.hand : []);
@@ -62,7 +70,7 @@ const SPECS: Spec[] = [
     configure: () => ({ type: "dice:configure", payload: { totalRounds: 2 } }),
     moves: () => [{ type: "dice:roll" }, { type: "dice:nextRound" }],
     history: [/^lastRound/, /^history/],
-    vote: { propose: "dice:proposeEnd", vote: "dice:voteEnd" },
+    vote: true,
   },
   {
     id: "allout",
@@ -74,7 +82,7 @@ const SPECS: Spec[] = [
     moves: ({ priv, seated, playerId, step }) => {
       const other = seated.find((id) => id !== playerId);
       // the bots only ever play single cards: a long round is closed by the vote
-      const stop = step > 300 ? [{ type: "allout:proposeEnd" }, { type: "allout:voteEnd", payload: { agree: true } }] : [];
+      const stop = step > 300 ? [{ type: "room:proposeEnd" }, { type: "room:voteEnd", payload: { agree: true } }] : [];
       return [
         ...stop,
         ...cardsOf(priv).map((card) => ({
@@ -86,7 +94,7 @@ const SPECS: Spec[] = [
         { type: "allout:nextRound" },
       ];
     },
-    vote: { propose: "allout:proposeEnd", vote: "allout:voteEnd" },
+    vote: true,
   },
   {
     id: "upstage",
@@ -104,7 +112,7 @@ const SPECS: Spec[] = [
       ];
     },
     history: [/^lastHand/, /^handHistory/],
-    vote: { propose: "upstage:proposeEnd", vote: "upstage:voteEnd" },
+    vote: true,
   },
   {
     id: "kinggame",
@@ -131,6 +139,7 @@ const SPECS: Spec[] = [
     id: "roulette",
     seats: 4,
     moves: () => [{ type: "roulette:reveal" }],
+    endingActionOnly: true,
     // the wheel already spinning keeps its slices (the documented exception, AGENTS §4-F)
     history: [/^slots\.\d+\.playerId$/, /^winnerId$/],
   },
@@ -139,7 +148,7 @@ const SPECS: Spec[] = [
     seats: 4,
     configure: () => ({ type: "stopwatch:configure", payload: { mode: "target", targetS: 5, clock: "show" } }),
     moves: () => [{ type: "stopwatch:stop" }, { type: "stopwatch:start" }],
-    vote: { propose: "stopwatch:proposeEnd", vote: "stopwatch:voteEnd" },
+    vote: true,
   },
   {
     id: "sudoku",
@@ -149,9 +158,9 @@ const SPECS: Spec[] = [
       { type: "sudoku:hint", payload: {} },
       ...(step > 6 ? [{ type: "sudoku:giveUp" }] : []),
       // the way out when the last solver is gone for good: the connected vote
-      ...(step > 10 ? [{ type: "sudoku:proposeEnd" }, { type: "sudoku:voteEnd", payload: { agree: true } }] : []),
+      ...(step > 10 ? [{ type: "room:proposeEnd" }, { type: "room:voteEnd", payload: { agree: true } }] : []),
     ],
-    vote: { propose: "sudoku:proposeEnd", vote: "sudoku:voteEnd" },
+    vote: true,
   },
   {
     id: "loop",
@@ -160,9 +169,9 @@ const SPECS: Spec[] = [
     moves: ({ step }) => [
       { type: "loop:set", payload: { changes: [{ e: step % 30, v: 1 }] } },
       ...(step > 6 ? [{ type: "loop:giveUp" }] : []),
-      ...(step > 10 ? [{ type: "loop:proposeEnd" }, { type: "loop:voteEnd", payload: { agree: true } }] : []),
+      ...(step > 10 ? [{ type: "room:proposeEnd" }, { type: "room:voteEnd", payload: { agree: true } }] : []),
     ],
-    vote: { propose: "loop:proposeEnd", vote: "loop:voteEnd" },
+    vote: true,
   },
   {
     id: "chess",
@@ -218,10 +227,14 @@ const send = (t: Table, playerId: string, move: Move): boolean => {
   const statesBefore = t.h.states.length;
   const seqBefore = state(t).activeGame?.actionSeq ?? 0;
   const wasGame = state(t).phase === "game";
-  t.h.core.handleMessage(playerId, {
-    type: "game:action",
-    action: { type: move.type, payload: move.payload, clientActionId: `c${(t.step += 1)}` },
-  });
+  const clientActionId = `c${(t.step += 1)}`;
+  if (move.type === "room:proposeEnd") t.h.core.handleMessage(playerId, { type: "room:proposeEnd", clientActionId });
+  else if (move.type === "room:voteEnd") {
+    const agree = (move.payload as { agree?: boolean } | undefined)?.agree === true;
+    t.h.core.handleMessage(playerId, { type: "room:voteEnd", agree, clientActionId });
+  } else {
+    t.h.core.handleMessage(playerId, { type: "game:action", action: { type: move.type, payload: move.payload, clientActionId } });
+  }
   const accepted = t.h.errors.length === before;
   const sent = t.h.states.length - statesBefore;
   if (!accepted) t.perRefused.push(sent);
@@ -368,6 +381,15 @@ describe("S8 conformance: every playable game", () => {
     expect(SPECS.map((spec) => spec.id).sort()).toEqual([...playable].sort());
   });
 
+  // The catalog and the modules agree: forfeit "module" ⇔ a forfeit() hook,
+  // a spec with a vote ⇔ endVote hooks (and the room refuses it elsewhere).
+  it.each(SPECS.map((spec) => [spec.id, spec] as const))("%s: catalog forfeit policy and vote match the module's hooks", (id, spec) => {
+    const module = getGameModule(id)!;
+    const policy = gameCatalog.find((game) => game.id === id)!.forfeit;
+    expect(typeof module.forfeit === "function", `${id}: forfeit "${policy}"`).toBe(policy === "module");
+    expect(module.endVote !== undefined, `${id}: end vote`).toBe(spec.vote === true);
+  });
+
   for (const spec of SPECS.filter((s) => playable.includes(s.id))) {
     describe(spec.id, () => {
       it("bots play a whole game", () => {
@@ -414,13 +436,14 @@ describe("S8 conformance: every playable game", () => {
           let opened = false;
           playOut(t, `${spec.id} vote`, (table) => {
             if (opened) return true;
-            if (!send(table, a, { type: spec.vote!.propose })) return false;
+            if (!send(table, a, { type: "room:proposeEnd" })) return false;
             opened = true;
-            expect(send(table, b, { type: spec.vote!.vote, payload: { agree: true } })).toBe(true);
+            expect(state(table).activeGame?.endVote, `${spec.id}: the room shows the vote`).toMatchObject({ proposedBy: a });
+            expect(send(table, b, { type: "room:voteEnd", payload: { agree: true } })).toBe(true);
             expect(state(table).phase).toBe("game"); // 2 of 4: not yet
             table.h.core.markReconnecting(d);
             table.h.core.markReconnecting(c); // 2 of 2 connected
-            expect(pubOf(table).endVote ?? null, `${spec.id}: the vote resolved`).toBeNull();
+            expect(state(table).activeGame?.endVote ?? null, `${spec.id}: the vote resolved`).toBeNull();
             return true;
           });
           expect(opened, `${spec.id}: a vote could be opened`).toBe(true);
@@ -490,8 +513,11 @@ describe("S8 payload budget", () => {
         expect(peak.secret, `${spec.id} ×${seats} private bytes`).toBeLessThanOrEqual(SECRET_BUDGET);
         expect(peak.watch, `${spec.id} ×${seats} watch bytes`).toBeLessThanOrEqual(WATCH_BUDGET(seats));
         // one state-changing action → exactly one room:state; a refused (or STALE) one → none
-        expect(peak.perAccepted.length, `${spec.id}: accepted actions seen`).toBeGreaterThan(0);
-        expect(new Set(peak.perAccepted), `${spec.id}: room:state per accepted action`).toEqual(new Set([1]));
+        if (spec.endingActionOnly) expect(peak.perAccepted, `${spec.id}: no in-game accepted action`).toEqual([]);
+        else {
+          expect(peak.perAccepted.length, `${spec.id}: accepted actions seen`).toBeGreaterThan(0);
+          expect(new Set(peak.perAccepted), `${spec.id}: room:state per accepted action`).toEqual(new Set([1]));
+        }
         expect(peak.perRefused.filter((count) => count !== 0), `${spec.id}: room:state per refused action`).toEqual([]);
       }
     });

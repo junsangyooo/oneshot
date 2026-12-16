@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from "react";
-import { LANGS, LANG_LABEL, useLangStore, useT } from "../i18n";
+import { NICKNAME_MAX, NICKNAME_MIN } from "@oneshot/shared";
+import { LANGS, LANG_LABEL, fmt, useLangStore, useT } from "../i18n";
 import type { Lang } from "../i18n";
 import { THEMES, THEME_LABEL_KEY, useTheme } from "../theme";
 import type { ThemeId } from "../theme";
@@ -76,8 +77,8 @@ const SettingsBody = ({
   /* true when the typed nickname was valid (and saved if it changed) */
   const commitNickname = (): boolean => {
     const next = nickname.trim();
-    if (next.length < 1 || next.length > 12) {
-      setNickError(t("settings.err.nickname"));
+    if (next.length < NICKNAME_MIN || next.length > NICKNAME_MAX) {
+      setNickError(fmt(t("settings.err.nickname"), { min: NICKNAME_MIN, max: NICKNAME_MAX }));
       return false;
     }
     setNickError(null);
@@ -119,7 +120,7 @@ const SettingsBody = ({
       <TextField
         label={t("settings.nickname")}
         value={nickname}
-        maxLength={12}
+        maxLength={NICKNAME_MAX}
         error={nickError}
         onChange={(value) => {
           setNickname(value);

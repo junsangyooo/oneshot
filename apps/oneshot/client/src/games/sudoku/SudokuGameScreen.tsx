@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { rowFace } from "../../room/members";
 import type { SudokuBoardState, SudokuPlayerPublic, SudokuPrivateState, SudokuPublicState, SudokuWatchBoard } from "@oneshot/shared";
 import {
   SUDOKU_ACTIONS,
@@ -14,10 +15,9 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip, Segmented } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
-import { GameFrame, WatchView, seatsFromRoom, useActionLock, useEndVote, useFrame, useSendGameAction } from "../frame";
+import { ElapsedChip, GameFrame, WatchView, formatElapsed, seatsFromRoom, useActionLock, useEndVote, useFrame, useSendGameAction } from "../frame";
 import type { FrameStatus, WatchEntry } from "../frame";
-import type { GameScreenProps } from "../registry";
-import { formatElapsed } from "./options";
+import type { GameScreenProps } from "../manifest";
 import { expireOverlay, newlyFilled, settleOverlay, shownNotes, stripPlaced } from "./noteSync";
 import type { NoteOverlay } from "./noteSync";
 
@@ -45,20 +45,6 @@ const without = <T,>(record: Record<number, T>, index: number): Record<number, T
   const next = { ...record };
   delete next[index];
   return next;
-};
-
-/* Elapsed-time chip (counts up from the server's start time). */
-const Elapsed = ({ from }: { from: number }) => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <Chip kind="timer" icon="clock" className="su-timer">
-      {formatElapsed(now - from)}
-    </Chip>
-  );
 };
 
 /* The 3×3 pencil-mark grid of one empty cell. `out` digits are on their way
@@ -135,8 +121,9 @@ const SudokuBoard = ({
   const cellEls = useRef<Array<HTMLButtonElement | null>>([]);
   const flashKey = useRef(0);
   const selfRemoved = useRef<Record<number, number>>({});
-  // when each unconfirmed note edit was made (each one ages on its own)
+  // when each unconfirmed note edit / digit was made (each one ages on its own)
   const editedAt = useRef<Record<number, number>>({});
+  const placedAt = useRef<Record<number, number>>({});
   useEffect(
     () => () => {
       for (const id of Object.values(timers.current)) window.clearTimeout(id);
@@ -189,7 +176,7 @@ const SudokuBoard = ({
   }, [serverNotes, cells]);
 
   // events below fire once per sequence number and read the rest as of then
-  const live = useLatest({ lastResult, board, showWrong, cells, shown, sel, overlay });
+  const live = useLatest({ lastResult, board, showWrong, cells, shown, sel, overlay, pending });
 
   // a rejected action changes no state: drop every optimistic layer
   const seenReject = useRef(rejectSeq);
@@ -277,10 +264,21 @@ const SudokuBoard = ({
       showWrong(index, value);
       return;
     }
+    // nothing went out (link lost): nothing to wait for
+    if (act(SUDOKU_ACTIONS.place, { row: sudokuRow(index), col: sudokuCol(index), value }) === null) return;
     setPending((prev) => ({ ...prev, [index]: value }));
-    window.clearTimeout(timers.current.pending);
-    timers.current.pending = window.setTimeout(() => setPending({}), PENDING_MAX_MS);
-    act(SUDOKU_ACTIONS.place, { row: sudokuRow(index), col: sudokuCol(index), value });
+    placedAt.current[index] = Date.now();
+    if (timers.current.pending === undefined) timers.current.pending = window.setTimeout(expirePending, PENDING_MAX_MS);
+  };
+
+  /* A digit the server never answered gives its cell back — each on its own
+     clock: one shared timer re-armed by every placement kept a lost digit
+     (and its locked cell) for as long as the player kept placing. */
+  const expirePending = () => {
+    timers.current.pending = undefined;
+    setPending((prev) => expireOverlay(prev, placedAt.current, Date.now(), PENDING_MAX_MS));
+    if (Object.keys(live.current.pending).length > 0)
+      timers.current.pending = window.setTimeout(expirePending, OVERLAY_TICK_MS);
   };
 
   /* An edit the server never answered must not stay forever — but each one
@@ -679,19 +677,14 @@ const sudokuStandings = (
       rank = done.length + rest.indexOf(p) + 1;
       previous = p.filled;
     }
-    const member = roomState.players[p.playerId];
     const cells = `${pub.givenCount + p.filled}/81`;
     return {
-      id: p.playerId,
+      ...rowFace(roomState, p.playerId, currentPlayerId),
       rank,
-      nickname: member?.nickname ?? "",
-      avatarKey: member?.avatarKey ?? null,
-      me: p.playerId === currentPlayerId,
       first: p.status === "done" && p.place === 1,
-      offline: member?.connectionStatus === "offline",
       value: p.status === "done" && p.finishedAt ? formatElapsed(p.finishedAt - pub.startedAt) : cells,
       sub: p.status === "done" ? null : statusLabel(p),
-      short: p.status === "done" ? fmt(t("sudoku.seat.done"), { n: p.place ?? 0 }) : String(pub.givenCount + p.filled),
+      short: p.status === "done" ? fmt(t("race.seat.done"), { n: p.place ?? 0 }) : String(pub.givenCount + p.filled),
     };
   });
 };
@@ -713,17 +706,12 @@ const givensBoard = (pub: SudokuPublicState): SudokuBoardState => ({
 export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
   const t = useT();
   const pub = roomState.activeGame?.publicState as SudokuPublicState | undefined;
-  const players = Array.isArray(pub?.players) ? pub.players : [];
   /* someone taking too long: anyone at the table (finished players too) may
      call a vote to stop (connected players only count, like every other end vote) */
   const vote = useEndVote({
-    vote: pub?.phase === "play" ? pub.endVote : null,
-    cooldownUntil: pub?.endVoteCooldownUntil ?? null,
-    seated: players.some((p) => p.playerId === currentPlayerId),
-    open: pub?.phase === "play",
-    proposeType: SUDOKU_ACTIONS.proposeEnd,
-    voteType: SUDOKU_ACTIONS.voteEnd,
+    roomState,
     currentPlayerId,
+    open: pub?.phase === "play",
   });
   const frame = { gameId: "sudoku" as const, roomState, currentPlayerId, className: "scr--sudoku" };
 
@@ -756,13 +744,13 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
     ownBoard && board.status === "gaveUp"
       ? {
           title: t("race.status.gaveUp"),
-          detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
+          detail: solving > 0 ? fmt(t("race.status.waiting"), { n: solving }) : undefined,
           progress: `${81 - board.emptyCount}/81`,
         }
       : ownBoard && board.status === "done"
       ? {
-          title: fmt(t("sudoku.status.done"), { n: me?.place ?? 0 }),
-          detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
+          title: fmt(t("race.status.done"), { n: me?.place ?? 0 }),
+          detail: solving > 0 ? fmt(t("race.status.waiting"), { n: solving }) : undefined,
           end: board.finishedAt ? (
             <Chip kind="timer" icon="clock" className="su-timer">
               {formatElapsed(board.finishedAt - pub.startedAt)}
@@ -772,7 +760,7 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
       : ownBoard && board.status === "out"
         ? {
             title: t("sudoku.status.out"),
-            detail: solving > 0 ? fmt(t("sudoku.status.waiting"), { n: solving }) : undefined,
+            detail: solving > 0 ? fmt(t("race.status.waiting"), { n: solving }) : undefined,
             progress: `${81 - board.emptyCount}/81`,
           }
         : ownBoard
@@ -781,17 +769,17 @@ export const SudokuGameScreen = ({ roomState, privateState, currentPlayerId }: G
                 ? fmt(t("sudoku.status.mistakes"), { n: board.mistakes, N: pub.mistakeLimit })
                 : fmt(t("sudoku.status.mistakesFree"), { n: board.mistakes }),
               progress: `${81 - board.emptyCount}/81`,
-              end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
+              end: pub.showTimer ? <ElapsedChip from={pub.startedAt} className="su-timer" /> : null,
             }
           : {
-              title: fmt(t("sudoku.status.waiting"), { n: solving }),
-              end: pub.showTimer ? <Elapsed from={pub.startedAt} /> : null,
+              title: fmt(t("race.status.waiting"), { n: solving }),
+              end: pub.showTimer ? <ElapsedChip from={pub.startedAt} className="su-timer" /> : null,
             };
 
   const seatCount = (id: string): string => {
     const p = tally.get(id);
     if (!p) return "";
-    if (p.status === "done") return fmt(t("sudoku.seat.done"), { n: p.place ?? 0 });
+    if (p.status === "done") return fmt(t("race.seat.done"), { n: p.place ?? 0 });
     if (p.status === "out") return t("sudoku.seat.out");
     if (p.status === "gaveUp") return t("race.seat.gaveUp");
     return `${pub.givenCount + p.filled}/81`;

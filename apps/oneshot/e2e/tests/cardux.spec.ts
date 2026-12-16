@@ -1,57 +1,17 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { closeAll, openSeats, pickGame } from "./helpers/room";
 
 /* Card UX of the two hand games on the game frame: turn gating (off-turn a
    hand is not pressable and there is no dock), readable faces (one value per
    card, skill cards carry their name, the current colour is named), and both
    themes. Requires dev servers (client :5173 + server :2567). */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
 test.describe("allout card UX", () => {
   test("turn gating, card faces, named colour, both themes", async ({ browser }) => {
     test.setTimeout(120_000);
-    const ctxA = await browser.newContext();
-    const ctxB = await browser.newContext();
-    const host = await ctxA.newPage();
-    const guest = await ctxB.newPage();
-
-    const code = await createRoom(host, "민수");
-    await joinRoom(guest, code, "지영");
+    const { contexts, pages } = await openSeats(browser, ["민수", "지영"]);
+    const [host, guest] = pages as [Page, Page];
     await pickGame(host, "올아웃");
     await host.locator(".lobby-start").click();
     await expect(host.locator(".scr--allout .gf-setup--host")).toBeVisible({ timeout: 10_000 });
@@ -114,24 +74,16 @@ test.describe("allout card UX", () => {
     await expect(active.locator(".ao-hand .ao-card").first()).toBeVisible();
     await expect(active.locator(".ao-play")).toBeVisible();
 
-    await ctxA.close();
-    await ctxB.close();
+    await closeAll(contexts);
   });
 });
 
 test.describe("upstage card UX", () => {
   test("turn gating, stacks, legality-gated play button", async ({ browser }) => {
     test.setTimeout(120_000);
-    const ctxA = await browser.newContext();
-    const ctxB = await browser.newContext();
-    const ctxC = await browser.newContext();
-    const host = await ctxA.newPage();
-    const guest = await ctxB.newPage();
-    const guest2 = await ctxC.newPage();
-
-    const code = await createRoom(host, "민수");
-    await joinRoom(guest, code, "지영");
-    await joinRoom(guest2, code, "철수"); // upstage needs 3+ players
+    // upstage needs 3+ players
+    const { contexts, pages } = await openSeats(browser, ["민수", "지영", "철수"]);
+    const [host, guest, guest2] = pages as [Page, Page, Page];
 
     await pickGame(host, "업스테이지");
     await expect(host.locator(".lobby-start")).toBeEnabled({ timeout: 10_000 });
@@ -143,7 +95,6 @@ test.describe("upstage card UX", () => {
     await expect(host.getByRole("button", { name: "이 순서로 시작" })).toBeVisible({ timeout: 10_000 });
     await host.getByRole("button", { name: "이 순서로 시작" }).click();
 
-    const pages = [host, guest, guest2];
     for (const p of pages) {
       await expect(p.locator(".up-hand .up-stack").first()).toBeVisible({ timeout: 10_000 });
     }
@@ -192,8 +143,6 @@ test.describe("upstage card UX", () => {
     await active.evaluate((theme) => document.documentElement.setAttribute("data-theme", theme), other);
     await expect(active.locator(".up-hand .up-stack").first()).toBeVisible();
 
-    await ctxA.close();
-    await ctxB.close();
-    await ctxC.close();
+    await closeAll(contexts);
   });
 });

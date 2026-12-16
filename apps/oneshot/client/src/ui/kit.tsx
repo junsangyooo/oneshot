@@ -877,19 +877,3 @@ export const Banner = ({
   </div>
 );
 
-/* ---------- EmptyState ---------- */
-export const EmptyState = ({
-  icon,
-  title,
-  action,
-}: {
-  icon?: IconName;
-  title: string;
-  action?: ReactNode;
-}) => (
-  <div className="ui-empty">
-    {icon ? <Icon name={icon} /> : null}
-    <p className="ui-empty__title">{title}</p>
-    {action}
-  </div>
-);

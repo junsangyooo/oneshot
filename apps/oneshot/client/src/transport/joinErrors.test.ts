@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bootReconnectStep, isRateLimited, isRoomGone } from "./joinErrors";
+import { attemptFailure, isRateLimited, isRoomGone } from "./joinErrors";
 
 const serverError = (code: number, message: string) => Object.assign(new Error(message), { code });
 
@@ -10,16 +10,11 @@ describe("join errors", () => {
     expect(isRateLimited(null)).toBe(false);
   });
 
-  it("C4: a boot reconnect retries a pre-join drop before giving the token up", () => {
-    const drop = new Error("closed before join (1006)");
-    expect(bootReconnectStep(drop, 0, 4)).toBe("retry");
-    expect(bootReconnectStep(drop, 3, 4)).toBe("retry");
-    expect(bootReconnectStep(drop, 4, 4)).toBe("giveUp");
-    // the room is gone: no point waiting
-    const gone = new Error('no rooms found with provided criteria');
-    expect(isRoomGone(gone)).toBe(true);
-    expect(bootReconnectStep(gone, 0, 4)).toBe("giveUp");
-    // rate limited to the end: the seat token is kept
-    expect(bootReconnectStep(serverError(429, "RATE_LIMITED"), 4, 4)).toBe("keep");
+  it("a failed attempt is the room gone, a rate limit, or nothing to go on", () => {
+    expect(isRoomGone(new Error("no rooms found with provided criteria"))).toBe(true);
+    expect(attemptFailure(new Error("no rooms found with provided criteria"))).toBe("gone");
+    expect(attemptFailure(serverError(429, "RATE_LIMITED"))).toBe("limited");
+    expect(attemptFailure(new Error("closed before join (1006)"))).toBe("failed");
+    expect(attemptFailure(undefined)).toBe("failed");
   });
 });

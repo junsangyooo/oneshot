@@ -103,6 +103,8 @@ describe("PartyRoomCore", () => {
     joinOrThrow(core, "guest");
     const before = core.toState().players[host.playerId]!.avatarKey;
 
+    // a new room has no game picked: the host picks one first
+    core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "kinggame" });
     core.handleMessage(host.playerId, { type: "room:startGame" });
     expect(core.toState().phase).toBe("game");
 
@@ -131,14 +133,8 @@ describe("PartyRoomCore", () => {
       type: "game:action",
       action: { type: "allout:configure", payload: { totalRounds: 3, bankruptcyOn: false, bankruptcyLimit: 15 }, clientActionId: "c1" },
     });
-    core.handleMessage(host.playerId, {
-      type: "game:action",
-      action: { type: "allout:proposeEnd", clientActionId: "c2" },
-    });
-    core.handleMessage(guest.playerId, {
-      type: "game:action",
-      action: { type: "allout:voteEnd", payload: { agree: true }, clientActionId: "c3" },
-    });
+    core.handleMessage(host.playerId, { type: "room:proposeEnd", clientActionId: "c2" });
+    core.handleMessage(guest.playerId, { type: "room:voteEnd", agree: true, clientActionId: "c3" });
 
     const st = core.toState();
     expect(st.phase).toBe("lobby"); // straight back to lobby, no results screen
@@ -169,10 +165,7 @@ describe("PartyRoomCore", () => {
       action: { type: "dice:nextRound", clientActionId: "c2" },
     });
     // round 2: host opens the vote (1 yes / 3 connected — stays open)
-    core.handleMessage(host.playerId, {
-      type: "game:action",
-      action: { type: "dice:proposeEnd", clientActionId: "c3" },
-    });
+    core.handleMessage(host.playerId, { type: "room:proposeEnd", clientActionId: "c3" });
     expect(core.toState().phase).toBe("game");
 
     // both guests drop: the connected base shrinks to the host alone, so the
@@ -211,19 +204,10 @@ describe("PartyRoomCore", () => {
       action: { type: "dice:nextRound", clientActionId: "c2" },
     });
     // round 2: host + b vote yes (2/5 — open), then b drops (counted yes = 1 of 4)
-    core.handleMessage(host.playerId, {
-      type: "game:action",
-      action: { type: "dice:proposeEnd", clientActionId: "c3" },
-    });
-    core.handleMessage(b.playerId, {
-      type: "game:action",
-      action: { type: "dice:voteEnd", payload: { agree: true }, clientActionId: "c4" },
-    });
+    core.handleMessage(host.playerId, { type: "room:proposeEnd", clientActionId: "c3" });
+    core.handleMessage(b.playerId, { type: "room:voteEnd", agree: true, clientActionId: "c4" });
     core.markReconnecting(b.playerId);
-    core.handleMessage(c.playerId, {
-      type: "game:action",
-      action: { type: "dice:voteEnd", payload: { agree: true }, clientActionId: "c5" },
-    });
+    core.handleMessage(c.playerId, { type: "room:voteEnd", agree: true, clientActionId: "c5" });
     expect(core.toState().phase).toBe("game"); // 2 yes of 4 connected — still open
 
     // b returns: standing yes votes host+b+c = 3 of 5 — the majority is enacted
@@ -260,14 +244,8 @@ describe("PartyRoomCore", () => {
       action: { type: "dice:nextRound", clientActionId: "c2" },
     });
     // 2 yes / 4 connected — not a majority yet
-    core.handleMessage(host.playerId, {
-      type: "game:action",
-      action: { type: "dice:proposeEnd", clientActionId: "c3" },
-    });
-    core.handleMessage(g1.playerId, {
-      type: "game:action",
-      action: { type: "dice:voteEnd", payload: { agree: true }, clientActionId: "c4" },
-    });
+    core.handleMessage(host.playerId, { type: "room:proposeEnd", clientActionId: "c3" });
+    core.handleMessage(g1.playerId, { type: "room:voteEnd", agree: true, clientActionId: "c4" });
     expect(core.toState().phase).toBe("game");
 
     // kicking a non-voter shrinks the base to 3 → 2 yes passes INSIDE the hook
@@ -289,6 +267,7 @@ describe("PartyRoomCore", () => {
       kickPlayer: (playerId) => kicked.push(playerId),
     });
 
+    core.handleMessage(host.playerId, { type: "room:selectGame", gameId: "kinggame" });
     core.handleMessage(host.playerId, { type: "room:startGame" });
     expect(core.toState().phase).toBe("game");
 

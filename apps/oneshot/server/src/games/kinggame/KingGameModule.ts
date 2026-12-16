@@ -43,7 +43,6 @@ export class KingGameModule
   implements GameModule<KingGameOptions, KingGamePublicState, KingGamePrivateState>
 {
   readonly id = "kinggame" as const;
-  readonly minPlayers = 2;
 
   private players: PublicPlayerState[] = [];
   private randomizer = new Randomizer("kinggame");
@@ -61,9 +60,6 @@ export class KingGameModule
   private result: GameResult | null = null;
 
   start(input: { players: PublicPlayerState[]; options: KingGameOptions; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`KingGame requires at least ${this.minPlayers} players`);
-    }
     this.players = [...input.players].sort((left, right) => left.seatIndex - right.seatIndex);
     this.randomizer = new Randomizer(input.randomSeed);
     this.mode = null;

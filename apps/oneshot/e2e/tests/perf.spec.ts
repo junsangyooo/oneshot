@@ -303,9 +303,9 @@ test.describe("perf", () => {
     const { contexts, pages } = await seats(browser, ["호스트", "지영"]);
     const [host] = pages as [Page, Page];
     await pickGame(host, "체스");
-    await host.locator(".du-lobby__edit").click();
-    await host.locator(".du-setup").getByRole("radio", { name: "10분", exact: true }).click();
-    await host.locator(".du-setup").getByRole("button", { name: "닫기" }).last().click();
+    await host.locator(".ls-card__edit").click();
+    await host.locator(".ls-sheet").getByRole("radio", { name: "10분", exact: true }).click();
+    await host.locator(".ls-sheet").getByRole("button", { name: "닫기" }).last().click();
     await host.locator(".lobby-start").click();
     let white: Page | null = null;
     for (const page of pages) {
@@ -327,9 +327,9 @@ test.describe("perf", () => {
     const { contexts, pages } = await seats(browser, ["호스트", "지영"]);
     const [host] = pages as [Page, Page];
     await pickGame(host, "오목");
-    await host.locator(".du-lobby__edit").click();
-    await host.locator(".du-setup").getByRole("radio", { name: "60초", exact: true }).click();
-    await host.locator(".du-setup").getByRole("button", { name: "닫기" }).last().click();
+    await host.locator(".ls-card__edit").click();
+    await host.locator(".ls-sheet").getByRole("radio", { name: "60초", exact: true }).click();
+    await host.locator(".ls-sheet").getByRole("button", { name: "닫기" }).last().click();
     await host.locator(".lobby-start").click();
     for (const page of pages) await expect(page.locator(".scr--gomoku .go-board")).toBeVisible({ timeout: 10_000 });
     const cdp = await throttle(host);

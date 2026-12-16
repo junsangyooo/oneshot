@@ -379,6 +379,16 @@ export const GAME_GLYPHS: Record<string, ThemedSvg> = {
    "inner": "<path fill=\"currentColor\" d=\"M0 6h5v1h-5zM6 6h5v1h-5zM12 6h5v1h-5zM18 6h5v1h-5zM0 7h5v1h-5zM6 7h5v1h-5zM12 7h5v1h-5zM18 7h5v1h-5zM0 8h5v1h-5zM6 8h5v1h-5zM12 8h5v1h-5zM18 8h5v1h-5zM0 9h2v1h-2zM3 9h2v1h-2zM6 9h1v1h-1zM10 9h1v1h-1zM12 9h1v1h-1zM16 9h1v1h-1zM18 9h1v1h-1zM20 9h1v1h-1zM22 9h1v1h-1zM0 10h1v1h-1zM3 10h2v1h-2zM6 10h3v1h-3zM10 10h1v1h-1zM12 10h3v1h-3zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM0 11h2v1h-2zM3 11h2v1h-2zM6 11h1v1h-1zM10 11h1v1h-1zM12 11h1v1h-1zM16 11h1v1h-1zM18 11h1v1h-1zM22 11h1v1h-1zM0 12h2v1h-2zM3 12h2v1h-2zM6 12h1v1h-1zM8 12h3v1h-3zM12 12h3v1h-3zM16 12h1v1h-1zM18 12h3v1h-3zM22 12h1v1h-1zM0 13h1v1h-1zM4 13h1v1h-1zM6 13h1v1h-1zM10 13h1v1h-1zM12 13h1v1h-1zM16 13h1v1h-1zM18 13h3v1h-3zM22 13h1v1h-1zM0 14h5v1h-5zM6 14h5v1h-5zM12 14h5v1h-5zM18 14h5v1h-5zM0 15h5v1h-5zM6 15h5v1h-5zM12 15h5v1h-5zM18 15h5v1h-5zM0 16h5v1h-5zM6 16h5v1h-5zM12 16h5v1h-5zM18 16h5v1h-5zM0 17h5v1h-5zM6 17h5v1h-5zM12 17h5v1h-5zM18 17h5v1h-5z\"/><path fill=\"var(--icon-accent, currentColor)\" d=\"M1 19h22v1h-22zM1 20h22v1h-22zM1 21h22v1h-22z\"/>"
   }
  },
+ "stopwatch": {
+  "pop": {
+   "viewBox": "0 0 48 48",
+   "inner": "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M19 2h10v4.5h-10ZM22 6h4v5h-4ZM34.5 9.5L38 6L42 10L38.5 13.5ZM7 28a17 17 0 1 0 34 0a17 17 0 1 0 -34 0ZM10.4 28a13.6 13.6 0 1 0 27.2 0a13.6 13.6 0 1 0 -27.2 0Z\"/><path fill=\"var(--icon-accent, currentColor)\" fill-rule=\"evenodd\" d=\"M12.6 28a11.4 11.4 0 1 0 22.8 0a11.4 11.4 0 1 0 -22.8 0ZM21.6 29.8L22.4 25.8L30.6 17.4L33 19.8L25.8 30.4Q23.4 31.6 21.6 29.8Z\"/>"
+  },
+  "arcade": {
+   "viewBox": "0 0 24 24",
+   "inner": "<path fill=\"currentColor\" d=\"M9 0h6v1h-6zM9 1h6v1h-6zM11 2h2v1h-2zM19 2h2v1h-2zM11 3h2v1h-2zM18 3h3v1h-3zM17 4h3v1h-3zM8 5h8v1h-8zM18 5h1v1h-1zM6 6h3v1h-3zM15 6h3v1h-3zM5 7h2v1h-2zM17 7h2v1h-2zM4 8h2v1h-2zM18 8h2v1h-2zM4 9h1v1h-1zM19 9h1v1h-1zM3 10h2v1h-2zM19 10h2v1h-2zM3 11h1v1h-1zM20 11h1v1h-1zM3 12h1v1h-1zM20 12h1v1h-1zM3 13h1v1h-1zM20 13h1v1h-1zM3 14h1v1h-1zM20 14h1v1h-1zM3 15h1v1h-1zM20 15h1v1h-1zM3 16h1v1h-1zM20 16h1v1h-1zM3 17h2v1h-2zM19 17h2v1h-2zM4 18h1v1h-1zM19 18h1v1h-1zM4 19h2v1h-2zM18 19h2v1h-2zM5 20h2v1h-2zM17 20h2v1h-2zM6 21h3v1h-3zM15 21h3v1h-3zM8 22h8v1h-8z\"/><path fill=\"var(--icon-accent, currentColor)\" d=\"M11 7h2v1h-2zM8 8h8v1h-8zM7 9h10v1h-10zM6 10h9v1h-9zM16 10h2v1h-2zM6 11h8v1h-8zM16 11h2v1h-2zM6 12h7v1h-7zM15 12h3v1h-3zM5 13h7v1h-7zM14 13h5v1h-5zM5 14h6v1h-6zM13 14h6v1h-6zM6 15h5v1h-5zM13 15h5v1h-5zM6 16h12v1h-12zM6 17h12v1h-12zM7 18h10v1h-10zM8 19h8v1h-8zM11 20h2v1h-2z\"/>"
+  }
+ },
  "sudoku": {
   "pop": {
    "viewBox": "0 0 48 48",
@@ -387,6 +397,36 @@ export const GAME_GLYPHS: Record<string, ThemedSvg> = {
   "arcade": {
    "viewBox": "0 0 24 24",
    "inner": "<path fill=\"currentColor\" d=\"M2 2h20v1h-20zM2 3h1v18h-1zM8 3h1v18h-1zM15 3h1v18h-1zM21 3h1v18h-1zM3 8h5v1h-5zM9 8h6v1h-6zM16 8h5v1h-5zM3 15h5v1h-5zM9 15h6v1h-6zM16 15h5v1h-5zM2 21h20v1h-20z\"/><path fill=\"var(--icon-accent, currentColor)\" d=\"M4 4h3v3h-3zM17 4h3v3h-3zM10 10h4v4h-4zM4 17h3v3h-3zM10 17h4v3h-4z\"/>"
+  }
+ },
+ "loop": {
+  "pop": {
+   "viewBox": "0 0 48 48",
+   "inner": "<path fill=\"var(--icon-accent, currentColor)\" d=\"M4.5 4.5h27v5h-27ZM26.5 4.5h5v16h-5ZM26.5 15.5h16v5h-16ZM37.5 15.5h5v27h-5ZM15.5 37.5h27v5h-27ZM15.5 26.5h5v16h-5ZM4.5 26.5h16v5h-16ZM4.5 4.5h5v27h-5Z\"/><path fill=\"currentColor\" d=\"M4.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM15.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM26.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM37.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM4.8 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM15.8 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM26.8 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM37.8 18a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM4.8 29a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM15.8 29a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM26.8 29a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM37.8 29a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM4.8 40a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM15.8 40a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM26.8 40a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0ZM37.8 40a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0Z\"/>"
+  },
+  "arcade": {
+   "viewBox": "0 0 24 24",
+   "inner": "<path fill=\"var(--icon-accent, currentColor)\" d=\"M1 1h2v1h-2zM8 1h2v1h-2zM15 1h2v1h-2zM22 1h2v1h-2zM1 2h2v1h-2zM8 2h2v1h-2zM15 2h2v1h-2zM22 2h2v1h-2zM1 8h2v1h-2zM8 8h2v1h-2zM15 8h2v1h-2zM22 8h2v1h-2zM1 9h2v1h-2zM8 9h2v1h-2zM15 9h2v1h-2zM22 9h2v1h-2zM1 15h2v1h-2zM8 15h2v1h-2zM15 15h2v1h-2zM22 15h2v1h-2zM1 16h2v1h-2zM8 16h2v1h-2zM15 16h2v1h-2zM22 16h2v1h-2zM1 22h2v1h-2zM8 22h2v1h-2zM15 22h2v1h-2zM22 22h2v1h-2zM1 23h2v1h-2zM8 23h2v1h-2zM15 23h2v1h-2zM22 23h2v1h-2z\"/><path fill=\"currentColor\" d=\"M3 1h5v1h-5zM10 1h5v1h-5zM3 2h5v1h-5zM10 2h5v1h-5zM1 3h2v1h-2zM15 3h2v1h-2zM1 4h2v1h-2zM15 4h2v1h-2zM1 5h2v1h-2zM15 5h2v1h-2zM1 6h2v1h-2zM15 6h2v1h-2zM1 7h2v1h-2zM15 7h2v1h-2zM17 8h5v1h-5zM17 9h5v1h-5zM1 10h2v1h-2zM22 10h2v1h-2zM1 11h2v1h-2zM22 11h2v1h-2zM1 12h2v1h-2zM22 12h2v1h-2zM1 13h2v1h-2zM22 13h2v1h-2zM1 14h2v1h-2zM22 14h2v1h-2zM3 15h5v1h-5zM3 16h5v1h-5zM8 17h2v1h-2zM22 17h2v1h-2zM8 18h2v1h-2zM22 18h2v1h-2zM8 19h2v1h-2zM22 19h2v1h-2zM8 20h2v1h-2zM22 20h2v1h-2zM8 21h2v1h-2zM22 21h2v1h-2zM10 22h5v1h-5zM17 22h5v1h-5zM10 23h5v1h-5zM17 23h5v1h-5z\"/>"
+  }
+ },
+ "gomoku": {
+  "pop": {
+   "viewBox": "0 0 48 48",
+   "inner": "<path fill=\"currentColor\" d=\"M14.2 4h1.6v40h-1.6ZM4 14.2h40v1.6h-40ZM32.2 4h1.6v17h-1.6ZM4 32.2h17v1.6h-17Z\"/><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M3.5 15a11.5 11.5 0 1 0 23 0a11.5 11.5 0 1 0 -23 0ZM8.4 11a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0Z\"/><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M21.5 33a11.5 11.5 0 1 0 23 0a11.5 11.5 0 1 0 -23 0ZM24 33a9 9 0 1 0 18 0a9 9 0 1 0 -18 0Z\"/><path fill=\"var(--icon-accent, currentColor)\" fill-rule=\"evenodd\" d=\"M25.8 33a7.2 7.2 0 1 0 14.4 0a7.2 7.2 0 1 0 -14.4 0Z\"/>"
+  },
+  "arcade": {
+   "viewBox": "0 0 24 24",
+   "inner": "<path fill=\"currentColor\" d=\"M7 1h1v1h-1zM17 1h1v1h-1zM4 2h7v1h-7zM17 2h1v1h-1zM3 3h9v1h-9zM17 3h1v1h-1zM2 4h2v1h-2zM6 4h7v1h-7zM17 4h1v1h-1zM2 5h2v1h-2zM6 5h7v1h-7zM17 5h1v1h-1zM2 6h11v1h-11zM17 6h1v1h-1zM1 7h22v1h-22zM2 8h11v1h-11zM17 8h1v1h-1zM2 9h11v1h-11zM17 9h1v1h-1zM2 10h11v1h-11zM3 11h9v1h-9zM17 11h1v1h-1zM4 12h7v1h-7zM14 12h7v1h-7zM7 13h1v1h-1zM13 13h2v1h-2zM20 13h2v1h-2zM7 14h1v1h-1zM12 14h2v1h-2zM21 14h2v1h-2zM7 15h1v1h-1zM12 15h1v1h-1zM22 15h1v1h-1zM7 16h1v1h-1zM12 16h1v1h-1zM22 16h1v1h-1zM1 17h9v1h-9zM11 17h2v1h-2zM22 17h2v1h-2zM7 18h1v1h-1zM12 18h1v1h-1zM22 18h1v1h-1zM7 19h1v1h-1zM12 19h1v1h-1zM22 19h1v1h-1zM7 20h1v1h-1zM12 20h2v1h-2zM21 20h2v1h-2zM7 21h1v1h-1zM13 21h2v1h-2zM20 21h2v1h-2zM7 22h1v1h-1zM14 22h7v1h-7zM17 23h1v1h-1z\"/><path fill=\"var(--icon-accent, currentColor)\" d=\"M15 14h5v1h-5zM14 15h7v1h-7zM14 16h7v1h-7zM14 17h7v1h-7zM14 18h7v1h-7zM14 19h7v1h-7zM15 20h5v1h-5z\"/>"
+  }
+ },
+ "chess": {
+  "pop": {
+   "viewBox": "0 0 48 48",
+   "inner": "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M13 37L14.5 30Q15.5 26.5 20 24.5L12.5 26Q8.5 27 7 24.5Q6 22.5 8 20L17 10L18 4.5L22 8.5Q32 9 35.5 20Q37.5 29 35 37ZM15.3 15.2a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0 -3.8 0Z\"/><path fill=\"var(--icon-accent, currentColor)\" fill-rule=\"evenodd\" d=\"M9 38.5H39Q41 38.5 41 40.5V42Q41 44 39 44H9Q7 44 7 42V40.5Q7 38.5 9 38.5Z\"/>"
+  },
+  "arcade": {
+   "viewBox": "0 0 24 24",
+   "inner": "<path fill=\"currentColor\" d=\"M10 1h1v1h-1zM13 1h1v1h-1zM9 2h6v1h-6zM8 3h8v1h-8zM7 4h3v1h-3zM12 4h5v1h-5zM6 5h11v1h-11zM5 6h13v1h-13zM4 7h14v1h-14zM3 8h15v1h-15zM2 9h16v1h-16zM2 10h5v1h-5zM10 10h8v1h-8zM3 11h2v1h-2zM11 11h7v1h-7zM11 12h7v1h-7zM10 13h8v1h-8zM9 14h9v1h-9zM8 15h10v1h-10zM8 16h10v1h-10zM7 17h12v1h-12zM7 18h12v1h-12z\"/><path fill=\"var(--icon-accent, currentColor)\" d=\"M4 19h16v1h-16zM4 20h16v1h-16zM3 21h18v1h-18z\"/>"
   }
  }
 };

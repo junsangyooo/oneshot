@@ -13,7 +13,7 @@ import {
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
-import { isActingHost } from "../../room/members";
+import { isActingHost, rowFace } from "../../room/members";
 import { Button, Chip, Segmented } from "../../ui/kit";
 import {
   ActionDock,
@@ -23,7 +23,7 @@ import {
   GameFrame,
   RoundResult,
   SetupRow,
-  SetupStage,
+  SetupFrame,
   isOneOf,
   markEnds,
   seatsFromRoom,
@@ -31,31 +31,9 @@ import {
   useSetupMemory,
 } from "../frame";
 import type { FrameStatus, ResultRowData } from "../frame";
-import { useActionLock, useEndVote, useSendGameAction } from "../frame";
-import type { GameScreenProps } from "../registry";
-
-type T = (key: string) => string;
-
-/** "10" · "10.123" — what a finished player scored (short: it ends a row) */
-export const stopwatchValue = (t: T, pub: StopwatchPublicState, p: StopwatchPlayerPublic): string => {
-  if (p.skipped) return t("stopwatch.skipped");
-  if (!p.done || p.score === null) return "–";
-  if (pub.mode === "target") return formatStopwatch(p.runs[0] ?? 0);
-  return String(p.score);
-};
-
-/** "7 + 3" · "7 × 0" — how the digits made the score */
-export const stopwatchFormula = (pub: StopwatchPublicState, p: StopwatchPlayerPublic): string => {
-  const [a, b] = p.runs.map(stopwatchDigit);
-  return `${a} ${pub.mode === "sum" ? "+" : "×"} ${b}`;
-};
-
-/** target mode: "+0.123" over / "−0.045" under */
-export const stopwatchOffset = (pub: StopwatchPublicState, p: StopwatchPlayerPublic): string => {
-  const run = p.runs[0] ?? 0;
-  const diff = run - pub.targetMs;
-  return `${diff >= 0 ? "+" : "−"}${formatStopwatch(Math.abs(diff))}`;
-};
+import { useEndVote, useSendGameAction } from "../frame";
+import type { GameScreenProps } from "../manifest";
+import { stopwatchFormula, stopwatchOffset, stopwatchValue } from "./results";
 
 /** the clock text with its last (millisecond) digit set apart */
 const ClockText = ({ ms }: { ms: number }) => {
@@ -130,8 +108,6 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
   const [mode, setMode] = useSetupMemory<StopwatchMode>("stopwatch.mode", defaultStopwatchSettings.mode, isOneOf(STOPWATCH_MODES));
   const [targetS, setTargetS] = useSetupMemory<number>("stopwatch.target", STOPWATCH_TARGET_DEFAULT_S, isOneOf(STOPWATCH_TARGETS_S));
   const [clock, setClock] = useSetupMemory<StopwatchClock>("stopwatch.clock", defaultStopwatchSettings.clock, isOneOf(STOPWATCH_CLOCKS));
-  // [시작] waits for the server's answer (ack / refusal) or its silence
-  const { busy: configuring, run } = useActionLock();
 
   const me = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
 
@@ -190,13 +166,9 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
   }, []);
 
   const vote = useEndVote({
-    vote: pub?.phase === "play" ? pub.endVote : null,
-    cooldownUntil: pub?.endVoteCooldownUntil ?? null,
-    seated: !!me,
-    open: pub?.phase === "play",
-    proposeType: STOPWATCH_ACTIONS.proposeEnd,
-    voteType: STOPWATCH_ACTIONS.voteEnd,
+    roomState,
     currentPlayerId,
+    open: pub?.phase === "play",
   });
 
   const frame = { gameId: "stopwatch" as const, roomState, currentPlayerId, className: "scr--stopwatch" };
@@ -211,62 +183,44 @@ export const StopwatchGameScreen = ({ roomState, currentPlayerId }: GameScreenPr
   if (pub.phase === "setup") {
     const summary = [{ icon: "users" as const, label: fmt(t("frame.setup.players"), { n: pub.players.length }) }];
     return (
-      <GameFrame
+      <SetupFrame
         {...frame}
-        subtitle={t("frame.setup.sub")}
-        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
-        dock={
-          isHost ? (
-            <ActionDock>
-              <Button
-                kind="primary"
-                size="lg"
-                className="sw-begin"
-                loading={configuring}
-                onClick={() => {
-                  run(STOPWATCH_ACTIONS.configure, { mode, targetS, clock }, { gated: true });
-                }}
-              >
-                {t("frame.setup.start")}
-              </Button>
-            </ActionDock>
-          ) : null
-        }
+        isHost={isHost}
+        summary={summary}
+        start={{ type: STOPWATCH_ACTIONS.configure, payload: () => ({ mode, targetS, clock }), className: "sw-begin" }}
       >
-        <SetupStage gameId="stopwatch" isHost={isHost} summary={summary}>
-          <ChoiceGroup label={t("stopwatch.setup.mode")}>
-            {STOPWATCH_MODES.map((m) => (
-              <ChoiceCard
-                key={m}
-                title={modeLabel(m)}
-                sub={t(`stopwatch.mode.${m}.sub`)}
-                selected={mode === m}
-                onSelect={() => setMode(m)}
+        <ChoiceGroup label={t("stopwatch.setup.mode")}>
+          {STOPWATCH_MODES.map((m) => (
+            <ChoiceCard
+              key={m}
+              title={modeLabel(m)}
+              sub={t(`stopwatch.mode.${m}.sub`)}
+              selected={mode === m}
+              onSelect={() => setMode(m)}
+            />
+          ))}
+        </ChoiceGroup>
+        {mode === "target" ? (
+          <div className="sw-setup-target">
+            <SetupRow label={t("stopwatch.setup.target")}>
+              <Segmented<string>
+                label={t("stopwatch.setup.target")}
+                options={STOPWATCH_TARGETS_S.map((n) => ({ value: String(n), label: secs(n) }))}
+                value={String(targetS)}
+                onChange={(v) => setTargetS(Number(v))}
               />
-            ))}
-          </ChoiceGroup>
-          {mode === "target" ? (
-            <div className="sw-setup-target">
-              <SetupRow label={t("stopwatch.setup.target")}>
-                <Segmented<string>
-                  label={t("stopwatch.setup.target")}
-                  options={STOPWATCH_TARGETS_S.map((n) => ({ value: String(n), label: secs(n) }))}
-                  value={String(targetS)}
-                  onChange={(v) => setTargetS(Number(v))}
-                />
-              </SetupRow>
-              <SetupRow label={t("stopwatch.setup.clock")}>
-                <Segmented<StopwatchClock>
-                  label={t("stopwatch.setup.clock")}
-                  options={STOPWATCH_CLOCKS.map((c) => ({ value: c, label: t(`stopwatch.clock.${c}`) }))}
-                  value={clock}
-                  onChange={setClock}
-                />
-              </SetupRow>
-            </div>
-          ) : null}
-        </SetupStage>
-      </GameFrame>
+            </SetupRow>
+            <SetupRow label={t("stopwatch.setup.clock")}>
+              <Segmented<StopwatchClock>
+                label={t("stopwatch.setup.clock")}
+                options={STOPWATCH_CLOCKS.map((c) => ({ value: c, label: t(`stopwatch.clock.${c}`) }))}
+                value={clock}
+                onChange={setClock}
+              />
+            </SetupRow>
+          </div>
+        ) : null}
+      </SetupFrame>
     );
   }
 
@@ -426,14 +380,10 @@ const LiveBoard = ({
   if (done.length === 0) return null;
   const ranked = markEnds(done.map((p) => ({ p, rank: p.rank! }))).sort((a, b) => a.rank - b.rank);
   const rows: ResultRowData[] = ranked.map(({ p, rank, first }) => ({
-    id: p.playerId,
+    ...rowFace(roomState, p.playerId, currentPlayerId),
     rank,
-    nickname: roomState.players[p.playerId]?.nickname ?? "—",
-    avatarKey: roomState.players[p.playerId]?.avatarKey,
-    me: p.playerId === currentPlayerId,
     first,
     last: false,
-    offline: roomState.players[p.playerId]?.connectionStatus !== "online",
     value: stopwatchValue(t, pub, p),
     sub: pub.mode === "target" ? stopwatchOffset(pub, p) : stopwatchFormula(pub, p),
   }));

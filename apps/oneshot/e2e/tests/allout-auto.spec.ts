@@ -1,45 +1,12 @@
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
 
 /* ALL OUT on the game frame. Drives a real 2-player game with attack-hungry
    bots until one player is attacked while holding no response card, then
    verifies the screen says so (no dead button) and the server resolves it
    WITHOUT any press. Also: the end vote is the frame's non-blocking chip, and
    a hand never leaks to the other seat. */
-
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  return (await page.locator(".room-code").first().innerText()).trim();
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
 
 // One bot step: resolve local decisions, then play (attacks first) / draw / pass.
 const step = async (page: Page): Promise<void> => {
@@ -82,9 +49,9 @@ const step = async (page: Page): Promise<void> => {
   if ((await draw.count()) && (await draw.isEnabled())) await draw.click();
 };
 
-const startAllout = async (host: Page, guest: Page, { maxRounds = false } = {}) => {
-  const code = await createRoom(host, "민수");
-  await joinRoom(guest, code, "지영");
+const startAllout = async (browser: Browser, { maxRounds = false } = {}) => {
+  const seats = await openSeats(browser, ["민수", "지영"]);
+  const [host, guest] = seats.pages as [Page, Page];
   await pickGame(host, "올아웃");
   await host.locator(".lobby-start").click();
   await expect(host.locator(".scr--allout .gf-setup--host")).toBeVisible({ timeout: 10_000 });
@@ -97,15 +64,12 @@ const startAllout = async (host: Page, guest: Page, { maxRounds = false } = {}) 
   await host.locator(".ao-start").click();
   await expect(host.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
   await expect(guest.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
+  return { ...seats, host, guest };
 };
 
 test("allout auto-take resolves an unanswerable attack without a button", async ({ browser }) => {
   test.setTimeout(240_000);
-  const ctxA = await browser.newContext();
-  const ctxB = await browser.newContext();
-  const host = await ctxA.newPage();
-  const guest = await ctxB.newPage();
-  await startAllout(host, guest, { maxRounds: true });
+  const { contexts, host, guest } = await startAllout(browser, { maxRounds: true });
 
   const pages = [host, guest];
   let autoPage: Page | null = null;
@@ -136,17 +100,12 @@ test("allout auto-take resolves an unanswerable attack without a button", async 
   await expect(autoPage!.locator(".ao-table[data-auto]")).toHaveCount(0, { timeout: 8_000 });
   await expect(autoPage!.locator(".ao-attack")).toHaveCount(0, { timeout: 8_000 });
 
-  await ctxA.close();
-  await ctxB.close();
+  await closeAll(contexts);
 });
 
 test("allout shows the table to both seats and a hand only to its owner", async ({ browser }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs this journey");
-  const ctxA = await browser.newContext();
-  const ctxB = await browser.newContext();
-  const host = await ctxA.newPage();
-  const guest = await ctxB.newPage();
-  await startAllout(host, guest);
+  const { contexts, host, guest } = await startAllout(browser);
 
   const idsOf = (page: Page) =>
     page.locator(".ao-hand .ao-card").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.card ?? ""));
@@ -191,21 +150,16 @@ test("allout shows the table to both seats and a hand only to its owner", async 
   const lefts = await active.locator(".ao-hand .ao-card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
   for (let i = 1; i < lefts.length; i += 1) expect(lefts[i]! - lefts[i - 1]!).toBeGreaterThanOrEqual(43.5);
 
-  await ctxA.close();
-  await ctxB.close();
+  await closeAll(contexts);
 });
 
 test("allout end-game vote is a non-blocking chip and a majority ends to lobby", async ({ browser }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs this journey");
   test.setTimeout(120_000);
-  const ctxA = await browser.newContext();
-  const ctxB = await browser.newContext();
-  const host = await ctxA.newPage();
-  const guest = await ctxB.newPage();
-  await startAllout(host, guest);
+  const { contexts, host, guest } = await startAllout(browser);
 
   await expect(host.locator(".gf-vote")).toHaveCount(0);
-  await host.locator('.gf-top [aria-haspopup="menu"]').click();
+  await openGameMenu(host);
   await host.locator('[role="menuitem"][data-item="endVote"]').click();
 
   // the frame's chip, not a modal — the table stays usable while it is open
@@ -242,6 +196,35 @@ test("allout end-game vote is a non-blocking chip and a majority ends to lobby",
   await expect(host.locator(".ui-toast")).toHaveText("투표로 게임 종료");
   await expect(guest.locator(".ui-toast")).toHaveText("투표로 게임 종료");
 
-  await ctxA.close();
-  await ctxB.close();
+  await closeAll(contexts);
+});
+
+test("allout: a late joiner watches the table and sees no hand", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs this journey");
+  const { contexts, host, guest, code } = await startAllout(browser);
+  const idsOf = (page: Page) =>
+    page.locator(".ao-hand .ao-card").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.card ?? ""));
+  const handIds = [...(await idsOf(host)), ...(await idsOf(guest))];
+  expect(handIds).toHaveLength(14);
+
+  const { context, page: watcher, problems } = await joinAsSpectator(browser, code);
+  contexts.push(context);
+  await expectWatching(watcher, problems);
+  // the table is public: the same top card, the named colour, both seats as card counts
+  const top = await host.locator(".ao-top").getAttribute("data-card");
+  await expect(watcher.locator(".ao-top")).toHaveAttribute("data-card", top!);
+  await expect(watcher.locator(".ao-color")).toContainText(/지금 색 (빨강|노랑|파랑|초록)/);
+  await expect(watcher.locator(".gf-seat")).toHaveCount(2);
+  await expect(watcher.locator(".gf-seat.is-turn")).toHaveCount(1);
+  for (const seat of await watcher.locator(".gf-seat").all()) await expect(seat).toContainText("7장");
+  // SECRET ISOLATION: no hand, and none of the players' card ids anywhere in the page
+  await expect(watcher.locator(".ao-hand .ao-card")).toHaveCount(0);
+  const leaked = await watcher.evaluate(
+    (list) => list.filter((id) => document.querySelector(`[data-card="${id}"]`) != null),
+    handIds,
+  );
+  expect(leaked).toEqual([]);
+  expect(problems).toEqual([]);
+
+  await closeAll(contexts);
 });

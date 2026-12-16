@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Server, matchMaker } from "@colyseus/core";
-import { monitor } from "@colyseus/monitor";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import compression from "compression";
 import cors from "cors";
@@ -13,6 +12,7 @@ import express from "express";
 import type { Express, Request } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import helmet from "helmet";
+import { RATE_LIMITED_BODY } from "@oneshot/shared";
 import type { ServerConfig } from "./config/env";
 import { createClientIpResolver, EXPRESS_TRUST_PROXY, parseCidrList } from "./core/clientIp";
 import { installMatchmakeGuard } from "./rooms/matchmakeGuard";
@@ -98,7 +98,7 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: rateKey,
-    message: { code: 429, error: "RATE_LIMITED" },
+    message: RATE_LIMITED_BODY,
   });
   const roomMissLimiter = rateLimit({
     windowMs: 60_000,
@@ -106,7 +106,7 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: rateKey,
-    message: { code: "RATE_LIMITED", error: "RATE_LIMITED", message: "잠시 후 다시 시도" },
+    message: RATE_LIMITED_BODY,
   });
   installMatchmakeGuard(httpServer, { joinLimiter, missLimiter: roomMissLimiter });
   // Clients may only JOIN. Rooms are created by POST /api/rooms (rate limited,
@@ -171,7 +171,7 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: rateKey,
-    message: { code: "RATE_LIMITED", message: "잠시 후 다시 시도" },
+    message: RATE_LIMITED_BODY,
   });
   // The preview answers "is this nickname a dropped seat here?" — cap probing.
   const summaryLimiter = rateLimit({
@@ -180,7 +180,7 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: rateKey,
-    message: { code: "RATE_LIMITED", message: "잠시 후 다시 시도" },
+    message: RATE_LIMITED_BODY,
   });
 
   app.get("/healthz", (_request, response) => {
@@ -224,8 +224,14 @@ export const createOneshotServer = (options: OneshotServerOptions): OneshotServe
 
   // The Colyseus monitor exposes room internals; only mount it outside production.
   // To use it in production, put it behind auth/an allowlist before re-enabling.
+  // Imported only here, so production never loads it: the route is held in
+  // place by an empty router the monitor joins once its module has loaded.
   if (config.NODE_ENV !== "production") {
-    app.use("/colyseus", monitor());
+    const monitorRoute = express.Router();
+    app.use("/colyseus", monitorRoute);
+    void import("@colyseus/monitor")
+      .then(({ monitor }) => void monitorRoute.use(monitor()))
+      .catch((error: unknown) => console.warn("[oneshot] Colyseus monitor unavailable", error));
   }
 
   const clientDistPath =

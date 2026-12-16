@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ErrorCode, GameAction, GameResult, PartyRoomState } from "@oneshot/shared";
+import type { GameAction, GameResult } from "@oneshot/shared";
 import {
   AVATAR_IDS,
   normalizeNickname,
@@ -9,13 +9,13 @@ import {
 import { CLOUDFLARE_CIDRS, createClientIpResolver, parseCidrList } from "../src/core/clientIp";
 import { cacheControlFor } from "../src/app";
 import type { GameModule } from "../src/games/GameModule";
-import { PartyRoomCore } from "../src/rooms/PartyRoomCore";
+import { createRoomHarness, joinRoom, type RoomHarness, sendAction } from "./helpers/room";
 
-// Room-level regressions from the functional QA report (#2 #13 #14 #17 #20
+// Room-level regressions from the functional QA report (#2 #14 #17 #20
 // #22 #26 #28) plus the client-address logic behind #7. The game is a
 // scripted stand-in so each test controls exactly what the room is told.
 
-type Seen = { playerId: string; action: GameAction; isHost: boolean; skipAllowed?: boolean };
+type Seen = { playerId: string; action: GameAction; isHost: boolean };
 const game = {
   actorId: null as string | null,
   turnKey: null as string | number | null,
@@ -27,7 +27,6 @@ const game = {
 vi.mock("../src/games/registry", () => {
   const module: GameModule<unknown, unknown, unknown> = {
     id: "dice",
-    minPlayers: 1,
     start: () => {},
     handleAction: (input) => {
       game.seen.push(input);
@@ -47,51 +46,7 @@ vi.mock("../src/games/registry", () => {
   return { getGameModule: () => module, isGameAvailable: () => true };
 });
 
-type Harness = {
-  core: PartyRoomCore;
-  errors: Array<{ playerId: string; code: ErrorCode; clientActionId?: string }>;
-  dropped: Array<{ playerId: string; reason: string }>;
-  kicked: string[];
-  closed: number;
-  states: PartyRoomState[];
-};
-
-const createHarness = (): Harness => {
-  const core = new PartyRoomCore({
-    roomId: "room-qa",
-    roomCode: "ABCD",
-    sessionSecret: "test-secret-value",
-    now: () => Date.now(),
-  });
-  const h: Harness = { core, errors: [], dropped: [], kicked: [], closed: 0, states: [] };
-  core.setCallbacks({
-    broadcastRoomState: (state) => h.states.push(state),
-    sendError: (playerId, code, _message, clientActionId) => h.errors.push({ playerId, code, clientActionId }),
-    kickPlayer: (playerId) => h.kicked.push(playerId),
-    closeRoom: () => {
-      h.closed += 1;
-    },
-    dropConnection: (playerId, reason) => h.dropped.push({ playerId, reason }),
-  });
-  return h;
-};
-
-const join = (h: Harness, nickname: string) => {
-  vi.advanceTimersByTime(10);
-  const outcome = h.core.join({ nickname });
-  if (!outcome.ok) throw new Error(`join failed: ${outcome.code}`);
-  return outcome.result;
-};
-
-let actionCounter = 0;
-const act = (h: Harness, playerId: string, type = "x:act"): string => {
-  actionCounter += 1;
-  const clientActionId = `q${actionCounter}`;
-  h.core.handleMessage(playerId, { type: "game:action", action: { type, clientActionId } });
-  return clientActionId;
-};
-
-const start = (h: Harness, hostId: string): void => {
+const start = (h: RoomHarness, hostId: string): void => {
   h.core.handleMessage(hostId, { type: "room:selectGame", gameId: "dice" });
   h.core.handleMessage(hostId, { type: "room:startGame" });
   expect(h.core.toState().phase).toBe("game");
@@ -109,9 +64,9 @@ afterEach(() => {
 
 describe("#2 reconnect with a token whose seat still has a socket", () => {
   it("drops the old connection as taken over before the new one is bound", () => {
-    const h = createHarness();
-    join(h, "host");
-    const alice = join(h, "alice");
+    const h = createRoomHarness();
+    joinRoom(h, "host");
+    const alice = joinRoom(h, "alice");
 
     const again = h.core.reconnect({ reconnectToken: alice.reconnectToken });
 
@@ -126,63 +81,31 @@ describe("#2 reconnect with a token whose seat still has a socket", () => {
 
 describe("#17 #20 an action that arrives after the game ended", () => {
   it("is STALE_ACTION and never reaches the finished game", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness();
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     start(h, host.playerId);
     game.over = { ranking: [], winnerPlayerIds: [host.playerId], summary: "" };
-    act(h, host.playerId);
+    sendAction(h, host.playerId, "x:act");
     expect(h.core.toState().phase).toBe("results");
     const seenAtEnd = game.seen.length;
     const resultBefore = JSON.stringify(h.core.toState().activeGame);
 
-    const lateId = act(h, guest.playerId, "kinggame:nextTurn");
+    const lateId = sendAction(h, guest.playerId, "kinggame:nextTurn");
 
     // was: handed to the module → INVALID_ACTION toast on the results screen,
     // or (king game nextTurn) accepted and the finished state changed
-    expect(h.errors.at(-1)).toEqual({ playerId: guest.playerId, code: "STALE_ACTION", clientActionId: lateId });
+    expect(h.errors.at(-1)).toMatchObject({ playerId: guest.playerId, code: "STALE_ACTION", clientActionId: lateId });
     expect(game.seen.length).toBe(seenAtEnd);
     expect(JSON.stringify(h.core.toState().activeGame)).toBe(resultBefore);
   });
 });
 
-describe("#13 a game's own skip action follows the room's skip grace", () => {
-  it("tells the module skipAllowed only once the disconnected actor's 10s have passed", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
-    game.actorId = guest.playerId;
-    start(h, host.playerId);
-    h.core.markReconnecting(guest.playerId);
-
-    vi.advanceTimersByTime(1000);
-    act(h, host.playerId, "rummikub:skipTurn");
-    expect(game.seen.at(-1)?.skipAllowed).toBe(false);
-
-    vi.advanceTimersByTime(SKIP_DISCONNECTED_GRACE_MS);
-    act(h, host.playerId, "rummikub:skipTurn");
-    expect(game.seen.at(-1)?.skipAllowed).toBe(true);
-  });
-
-  it("never on a timed turn — the server timer moves it on", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
-    game.actorId = guest.playerId;
-    game.timed = true;
-    start(h, host.playerId);
-    h.core.markReconnecting(guest.playerId);
-    vi.advanceTimersByTime(SKIP_UNRESPONSIVE_GRACE_MS * 2);
-    act(h, host.playerId, "rummikub:skipTurn");
-    expect(game.seen.at(-1)?.skipAllowed).toBe(false);
-  });
-});
-
 describe("#22 a new turn restarts the wait clock even for the same actor", () => {
   it("resets turnWait.since when the game's turn key changes", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const guest = join(h, "guest");
+    const h = createRoomHarness();
+    const host = joinRoom(h, "host");
+    const guest = joinRoom(h, "guest");
     game.actorId = guest.playerId;
     game.turnKey = 1;
     start(h, host.playerId);
@@ -191,7 +114,7 @@ describe("#22 a new turn restarts the wait clock even for the same actor", () =>
     vi.advanceTimersByTime(SKIP_UNRESPONSIVE_GRACE_MS + 1000);
     // the host opens turn 2 and the same player is the actor again
     game.turnKey = 2;
-    act(h, host.playerId);
+    sendAction(h, host.playerId, "x:act");
     const wait = h.core.toState().turnWait!;
 
     expect(wait.actorId).toBe(guest.playerId);
@@ -203,17 +126,17 @@ describe("#22 a new turn restarts the wait clock even for the same actor", () =>
 
     // same turn, somebody else acts: the clock keeps running
     vi.advanceTimersByTime(5000);
-    act(h, host.playerId);
+    sendAction(h, host.playerId, "x:act");
     expect(h.core.toState().turnWait!.since).toBe(wait.since);
   });
 });
 
 describe("#14 a temporary host stands in — it does not take the room", () => {
   it("cannot kick the real host or close the room; the real host still can", () => {
-    const h = createHarness();
-    const host = join(h, "host");
-    const temp = join(h, "temp");
-    const third = join(h, "third");
+    const h = createRoomHarness();
+    const host = joinRoom(h, "host");
+    const temp = joinRoom(h, "temp");
+    const third = joinRoom(h, "third");
     h.core.markReconnecting(host.playerId);
     expect(h.core.toState().temporaryHostPlayerId).toBe(temp.playerId);
 
@@ -225,7 +148,7 @@ describe("#14 a temporary host stands in — it does not take the room", () => {
     h.core.markReconnecting(host.playerId);
     h.core.handleMessage(temp.playerId, { type: "room:close" });
     expect(h.errors.at(-1)).toMatchObject({ playerId: temp.playerId, code: "HOST_ONLY" });
-    expect(h.closed).toBe(0);
+    expect(h.closed.count).toBe(0);
 
     // standing in still covers running the room: kicking someone else works
     h.core.handleMessage(temp.playerId, { type: "room:kickPlayer", playerId: third.playerId });
@@ -233,7 +156,7 @@ describe("#14 a temporary host stands in — it does not take the room", () => {
 
     h.core.reconnect({ reconnectToken: host.reconnectToken });
     h.core.handleMessage(host.playerId, { type: "room:close" });
-    expect(h.closed).toBe(1);
+    expect(h.closed.count).toBe(1);
   });
 });
 
@@ -252,8 +175,8 @@ describe("#26 nicknames cannot be invisible or look-alike", () => {
   });
 
   it("refuses an invisible name and tells a look-alike apart", () => {
-    const h = createHarness();
-    join(h, "qa");
+    const h = createRoomHarness();
+    joinRoom(h, "qa");
     expect(h.core.join({ nickname: "​⁠" })).toMatchObject({ ok: false, code: "INVALID_NICKNAME" });
     const twin = h.core.join({ nickname: "qa​" });
     expect(twin.ok).toBe(true);
@@ -264,8 +187,8 @@ describe("#26 nicknames cannot be invisible or look-alike", () => {
 
 describe("#28 only the known characters can be picked", () => {
   it("ignores an avatar key that is not in the set", () => {
-    const h = createHarness();
-    const host = join(h, "host");
+    const h = createRoomHarness();
+    const host = joinRoom(h, "host");
     const before = h.core.toState().players[host.playerId]!.avatarKey;
     expect(AVATAR_IDS).toContain(before);
     h.core.handleMessage(host.playerId, { type: "room:updateProfile", avatarKey: "zz-not-art" });
@@ -278,8 +201,8 @@ describe("#28 only the known characters can be picked", () => {
 
 describe("room state no longer carries the constant catalog", () => {
   it("leaves catalog to the transport (legacy clients only)", () => {
-    const h = createHarness();
-    join(h, "host");
+    const h = createRoomHarness();
+    joinRoom(h, "host");
     expect(h.core.toState().catalog).toBeUndefined();
     expect(h.states.every((state) => state.catalog === undefined)).toBe(true);
   });

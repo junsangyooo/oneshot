@@ -1,17 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { PartyRoomState } from "@oneshot/shared";
 import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../app/useRoomStore";
 import { fmt, gameTitle, useLangStore, useT } from "../i18n";
-import { ResultRow } from "../games/frame/phase";
+import { ResultRow } from "../games/frame/resultRow";
 import { resultMarks } from "../games/resultMarks";
-import { GAME_RESULT_VIEWS } from "../games/registry";
+import { manifestOf } from "../games/manifests";
+import { useLoaded } from "../games/registry";
 import { Avatar, Button, Icon, IconButton, TopBar } from "../ui/kit";
 import { titleOf } from "./gameInfo";
-import { allMembers, memberOf } from "./members";
+import { allMembers, faceOf, memberOf, rowFace } from "./members";
 import { LinkLostBar } from "./LinkLostBar";
 import { RoomMenu } from "./RoomMenu";
 import { SettingsModal } from "../ui/SettingsSheet";
+
+/** how long results wait for a game's own copy before showing the generic one */
+const RESULT_VIEW_WAIT_MS = 4000;
 
 type ResultsScreenProps = {
   roomState: PartyRoomState;
@@ -41,15 +45,8 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
 
   /* A row's face: a member (seated, or watching after a forfeit), else the
      name the room kept for someone who left after the game, else the forfeit
-     record. */
-  const departed = roomState.activeGame?.departed ?? {};
-  const forfeitRecords = new Map((roomState.activeGame?.forfeits ?? []).map((f) => [f.id, f]));
-  const faceOf = (id: string): { nickname: string; avatarKey?: string; offline: boolean } | null => {
-    const member = roomState.players[id] ?? roomState.spectators?.[id];
-    if (member) return { nickname: member.nickname, avatarKey: member.avatarKey, offline: member.connectionStatus === "offline" };
-    const gone = departed[id] ?? forfeitRecords.get(id);
-    return gone ? { nickname: gone.nickname, avatarKey: gone.avatarKey, offline: false } : null;
-  };
+     record (room/members faceOf). */
+  const face = (id: string) => faceOf(roomState, id);
 
   // tied players share a rank: every co-winner is first, and "last" is called
   // out only for one player alone at the bottom (never a winner). Forfeiters
@@ -65,9 +62,9 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
   // give-up): no trophy on anyone, no winner card, no winner line (G2)
   const noWinner = !!result && (result.winnerPlayerIds?.length ?? 0) === 0;
   const winners = (result?.winnerPlayerIds ?? [])
-    .map((id) => faceOf(id)?.nickname)
+    .map((id) => face(id)?.nickname)
     .filter((name): name is string => !!name);
-  const top = marks.ordered[0] ? faceOf(marks.ordered[0].playerId) : null;
+  const top = marks.ordered[0] ? face(marks.ordered[0].playerId) : null;
   // the hero card shows ONE winner; co-winners are all named in the headline
   const champion = !noWinner && marks.first.size === 1 ? top : null;
   const headline =
@@ -78,7 +75,16 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
         : t("results.over");
 
   // a game may bring its own copy (co-op games have no winner line)
-  const view = gameId ? (GAME_RESULT_VIEWS[gameId]?.(roomState, lang) ?? null) : null;
+  const viewOf = useLoaded(manifestOf(gameId)?.resultView);
+  // …but never for long: a chunk that won't come must not leave a screen with no buttons
+  const viewPending = !!manifestOf(gameId)?.resultView && !viewOf;
+  const [viewGaveUp, setViewGaveUp] = useState(false);
+  useEffect(() => {
+    if (!viewPending) return;
+    const timer = setTimeout(() => setViewGaveUp(true), RESULT_VIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [viewPending]);
+  const view = viewOf?.(roomState, lang) ?? null;
 
   // the server knows whether the same game can start again (sit-outs included)
   const seated = players.filter((p) => !p.sittingOut).length;
@@ -110,15 +116,19 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
           }
       : null;
 
-  // Same game again: back to the lobby (selection is kept) and straight into its setup.
+  // Same game again, in one message: the server goes back through the lobby
+  // and into the game's setup (or stays here and says why it cannot).
   const replay = () => {
-    send({ type: "room:returnToLobby" });
-    send({ type: "room:startGame" });
+    send({ type: "room:replay" });
   };
   const next = () => {
     setPickerRequested(true);
     send({ type: "room:returnToLobby" });
   };
+
+  // A game with its own result copy (co-op: no trophy, no ranks) waits for
+  // that copy: after a refresh the generic podium must not flash first.
+  if (viewPending && !viewGaveUp) return <main className="scr scr--results" aria-busy="true" />;
 
   return (
     <main className="scr scr--results">
@@ -128,7 +138,7 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
         <TopBar
           title={
             <span className="results-game">
-              {fmt(t("results.title"), { game: gameTitle(lang, gameId, game?.title ?? gameId) })}
+              {fmt(t("results.title"), { game: gameId ? gameTitle(lang, gameId, game?.title ?? gameId) : "" })}
             </span>
           }
           sub={`#${roomState.roomCode}`}
@@ -165,7 +175,6 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
             </h2>
             <ol className="results-rows">
               {ranking.map((row) => {
-                const p = faceOf(row.playerId);
                 const gaveUp = forfeited.has(row.playerId);
                 // co-op: nobody is first or last; no winner: nobody is first
                 const first = !coop && !noWinner && !gaveUp && marks.first.has(row.playerId);
@@ -174,14 +183,10 @@ export const ResultsScreen = ({ roomState, currentPlayerId }: ResultsScreenProps
                   <ResultRow
                     key={row.playerId}
                     row={{
-                      id: row.playerId,
+                      ...rowFace(roomState, row.playerId, currentPlayerId),
                       rank: coop ? null : row.rank,
-                      nickname: p?.nickname ?? "—",
-                      avatarKey: p?.avatarKey,
-                      me: row.playerId === currentPlayerId,
                       first,
                       last,
-                      offline: p?.offline ?? false,
                       forfeited: gaveUp,
                       value: gaveUp
                         ? t("results.forfeited")

@@ -1,5 +1,5 @@
 import type { ErrorCode, ErrorDetail } from "./errors";
-import type { GameId, PartyRoomState } from "../schema/domain";
+import type { GameId, PartyRoomState, RoomPhase } from "../schema/domain";
 
 export type GameAction = {
   type: string;
@@ -12,10 +12,13 @@ export type GameAction = {
 };
 
 export type ClientToServerMessage =
-  | { type: "room:updateNickname"; nickname: string }
   | { type: "room:updateProfile"; nickname?: string; avatarKey?: string; themeId?: string }
   | { type: "room:selectGame"; gameId: GameId; options?: Record<string, unknown> }
   | { type: "room:startGame" }
+  // Host, results screen only: the same game again with the same options, in
+  // one step (back to the lobby + start). Two-seat games with picked colours
+  // swap sides. Refused with the start-block reason when it cannot start.
+  | { type: "room:replay" }
   | { type: "room:returnToLobby" }
   | { type: "room:close" }
   | { type: "room:kickPlayer"; playerId: string }
@@ -38,6 +41,13 @@ export type ClientToServerMessage =
   // only for games whose catalog `forfeit` is not "none"). clientActionId is
   // echoed by game:ack (accepted) or the error (refused).
   | { type: "room:forfeit"; clientActionId?: string }
+  // The early-end vote of the running game (dice, allout, upstage, tile,
+  // stopwatch, sudoku, loop): seated players only, the game says when a vote
+  // may open. The tally is ActiveGameState.endVote. clientActionId as for
+  // room:forfeit; a late one (the vote already resolved / opened) is
+  // STALE_ACTION.
+  | { type: "room:proposeEnd"; clientActionId?: string }
+  | { type: "room:voteEnd"; agree: boolean; clientActionId?: string }
   | { type: "game:action"; action: GameAction };
 
 export type JoinResult = {
@@ -90,7 +100,6 @@ export type ServerEvent =
       type: "error";
       code: ErrorCode;
       message: string;
-      retryable: boolean;
       clientActionId?: string;
       detail?: ErrorDetail;
     }
@@ -98,34 +107,50 @@ export type ServerEvent =
   | { type: "room:notice"; notice: RoomNotice }
   // Sent only to the nudged player (vibrate / ring).
   | { type: "room:nudge"; fromPlayerId: string }
-  // Sent to a device whose seat was resumed elsewhere, right before its socket
-  // closes with CLOSE_CODES.takenOver.
-  | { type: "room:takenOver" }
-  // Sent to the leaver right before its socket closes with CLOSE_CODES.left.
-  | { type: "room:left" }
-  // Only to the sender, after an accepted game:action (or room:forfeit with a
-  // clientActionId), AFTER the room:state / game:privateState it caused.
+  // Only to the sender, after an accepted game:action (or room:forfeit /
+  // room:proposeEnd / room:voteEnd with a clientActionId), AFTER the
+  // room:state / game:privateState it caused.
   // actionSeq = activeGame.actionSeq after the action (unchanged for a
   // private-only action such as a sudoku note).
   | { type: "game:ack"; clientActionId: string; actionSeq: number };
 
-/** WebSocket close codes the server uses (4006/4007 predate this table).
- * `outdated` is also the matchmaker error code (client.join rejects with it)
- * when the client speaks an older ROOM_PROTOCOL_VERSION than the server. */
+/** WebSocket close codes (and matchmaker refusal codes) of ours. The close
+ * code is the ONE signal for a socket the server ends on purpose — no event
+ * comes before it. Colyseus owns 4000 (a consented leave: the client's own
+ * room.leave(), and also room.disconnect() on shutdown), 4002, 4010 (devMode
+ * restart), 4201/4202 and 4210–4217 (matchmaker errors), so ours live in
+ * 4100–4199 — except `outdated`, which stays 4010 for good: bundles in the
+ * wild compare against it to know they must reload. */
 export const CLOSE_CODES = {
-  joinRejected: 4000,
-  kicked: 4006,
-  roomClosed: 4007,
-  takenOver: 4008,
-  left: 4009,
+  /** a join / reconnect the room refused; the close reason is the ErrorCode */
+  joinRejected: 4100,
+  kicked: 4101,
+  /** the host closed the room */
+  roomClosed: 4102,
+  /** this seat now lives on another socket (resume / reclaim / second tab) */
+  takenOver: 4103,
+  /** room:leave (or a join with `leave: true`) went through */
+  left: 4104,
+  /** the server process is stopping (deploy): the seat is kept if the room
+   * survives — clients go back to the seat loop */
+  serverRestart: 4105,
+  /** matchmaker: a room created over the WebSocket (only POST /api/rooms may) */
+  createRefused: 4110,
+  /** matchmaker: a join that names no room code */
+  codeRequired: 4111,
+  /** the client speaks an older ROOM_PROTOCOL_VERSION (also the matchmaker
+   * refusal code). Never renumbered. */
   outdated: 4010,
 } as const;
 
 /** Sent as `protocol` in the join options. The server refuses anything older
  * than this (CLOSE_CODES.outdated / CLIENT_OUTDATED → "새 버전" state).
  * 2: the client bundles the game catalog (room:state carries none).
- * 3: game:ack, room:forfeit, reclaim, game_canceled reasons. */
-export const ROOM_PROTOCOL_VERSION = 3;
+ * 3: game:ack, room:forfeit, reclaim, game_canceled reasons.
+ * 4: close codes 41xx as the one end signal (no room:left / room:takenOver /
+ *    ROOM_CLOSED events), room:replay, join `leave: true`, no game selected
+ *    in a new room (selectedGameId null). */
+export const ROOM_PROTOCOL_VERSION = 4;
 
 export const MESSAGE_CHANNEL = {
   clientToServer: "message",
@@ -135,21 +160,39 @@ export const MESSAGE_CHANNEL = {
 
 export type PlayerProfileInput = { avatarKey?: string; themeId?: string };
 
-export type RoomTransport = {
-  createRoom(input: { nickname: string } & PlayerProfileInput): Promise<JoinResult>;
-  // resume: true = take over the disconnected seat that has this nickname
-  // (invalidates the old device's token). See RoomSummary.resumeCandidate.
-  joinByCode(
-    input: { roomCode: string; nickname: string; resume?: boolean } & PlayerProfileInput,
-  ): Promise<JoinResult>;
-  joinByLink(
-    input: { roomCode: string; nickname?: string; resume?: boolean } & PlayerProfileInput,
-  ): Promise<JoinResult>;
-  // reclaim: true = this token was pushed out of its seat by a resume (the
-  // device got SEAT_TAKEN_OVER) and takes the seat back. Only a token issued
-  // EARLIER than the seat's current one can reclaim it.
-  reconnect(input: { reconnectToken: string; reclaim?: boolean }): Promise<JoinResult>;
-  send(message: ClientToServerMessage): void;
-  onEvent(handler: (event: ServerEvent) => void): () => void;
-  leave(): Promise<void>;
+/** Options of a join (colyseus `client.join("party", options)`). */
+export type RoomJoinOptions = PlayerProfileInput & {
+  roomCode: string;
+  protocol: number;
+  nickname?: string;
+  /** an existing seat's token: reconnect to it */
+  reconnectToken?: string;
+  /** take over the disconnected seat that has `nickname` (RoomSummary.resumeCandidate) */
+  resume?: boolean;
+  /** with reconnectToken: a token a resume pushed out takes its seat back.
+   * Only the seat's ORIGINAL token can. */
+  reclaim?: boolean;
+  /** with reconnectToken: give the seat up for good without coming back
+   * online (a [방 나가기] made while the link was down). The socket is closed
+   * with CLOSE_CODES.left; the room hears only player_left. */
+  leave?: boolean;
 };
+
+/** GET /api/rooms/:code/summary — what a visitor sees before joining. */
+export type RoomSummary = {
+  roomCode: string;
+  phase: RoomPhase;
+  playerCount: number; // members, watchers included
+  selectedGameId: GameId | null;
+  activeGameId: GameId | null;
+  hostNickname: string; // who runs the room right now (temporary host included)
+  spectatorCount: number; // watching the running game (included in playerCount)
+  joinsAsSpectator: boolean; // a new join now would watch until this game ends
+  /** Only meaningful with ?nickname=: that name matches a DISCONNECTED seat,
+   * so the join screen may offer "이어하기" (join with resume). */
+  resumeCandidate: boolean;
+};
+
+/** Body of every HTTP 429 (POST /api/rooms, the preview, the matchmaker —
+ * colyseus.js turns `{ code, error }` into ServerError(code, error)). */
+export const RATE_LIMITED_BODY = { code: 429, error: "RATE_LIMITED" } as const;

@@ -2,29 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { LiarCategoryId, LiarPrivateState, PublicPlayerState } from "@oneshot/shared";
 import { FOOL_LIAR_ACTIONS, LIAR_ACTIONS, LIAR_CATEGORIES, maxLiarsFor } from "@oneshot/shared";
 import type { GameModule } from "../src/games/GameModule";
-import { FoolLiarModule } from "../src/games/fool-liar/FoolLiarModule";
 import { LiarModule } from "../src/games/liar/LiarModule";
+import { act, makePlayers } from "./helpers/players";
 
 type AnyLiar = GameModule<unknown, unknown, unknown>;
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `player-${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: `shot-${index + 1}`,
-    themeId: "arcade",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online",
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (module: AnyLiar, playerId: string, type: string, payload: unknown, isHost = false) =>
-  module.handleAction({ playerId, action: { type, payload, clientActionId: "test" }, isHost });
-
 const states = (module: AnyLiar, players: PublicPlayerState[]): LiarPrivateState[] =>
-  players.map((p) => module.getStateFor(p.id) as LiarPrivateState);
+  players.map((p) => module.getStateFor!(p.id) as LiarPrivateState);
 
 describe("LiarModule (라이어)", () => {
   it("starts in setup with no category or liars", () => {
@@ -117,10 +101,10 @@ describe("LiarModule (라이어)", () => {
   });
 });
 
-describe("FoolLiarModule (바보 라이어)", () => {
+describe("LiarModule(\"fool-liar\") (바보 라이어)", () => {
   it("liars all hold the SAME word, different from the citizens' answer", () => {
     for (let round = 0; round < 50; round += 1) {
-      const module = new FoolLiarModule();
+      const module = new LiarModule("fool-liar");
       const players = makePlayers(11); // maxLiars = floor(11/5)+1 = 3
       module.start({ players, options: {}, randomSeed: `fool-${round}` });
       const liarCount = (round % maxLiarsFor(11)) + 1; // 1..3
@@ -142,7 +126,7 @@ describe("FoolLiarModule (바보 라이어)", () => {
   });
 
   it("liar action namespaces do not cross between the two games", () => {
-    const module = new FoolLiarModule();
+    const module = new LiarModule("fool-liar");
     const players = makePlayers(4);
     module.start({ players, options: {}, randomSeed: "s" });
     // A "liar:configure" action must NOT be accepted by the fool-liar module.

@@ -4942,39 +4942,11 @@
         "alias": "pop.color/red/700"
       },
       {
-        "name": "pop.avatar/1",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "pop.color/pink/300"
-      },
-      {
         "name": "pop.avatar/2",
         "layer": "semantic",
         "type": "color",
         "status": "confirmed",
         "alias": "pop.color/blue/300"
-      },
-      {
-        "name": "pop.avatar/3",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "pop.color/yellow/300"
-      },
-      {
-        "name": "pop.avatar/4",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "pop.color/green/300"
-      },
-      {
-        "name": "pop.avatar/5",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "pop.color/orange/300"
       },
       {
         "name": "pop.avatar/on",
@@ -5206,13 +5178,6 @@
         "type": "color",
         "status": "confirmed",
         "alias": "pop.color/white"
-      },
-      {
-        "name": "pop.status/success-subtle",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "pop.color/green/100"
       },
       {
         "name": "pop.status/warning-subtle",
@@ -5598,13 +5563,6 @@
         "type": "number",
         "status": "confirmed",
         "alias": "pop.space/6"
-      },
-      {
-        "name": "pop.overlap/card",
-        "layer": "semantic",
-        "type": "number",
-        "status": "confirmed",
-        "alias": "pop.space/-8"
       },
       {
         "name": "pop.border/width-hairline",
@@ -6269,39 +6227,11 @@
         "alias": "arcade.color/red/500"
       },
       {
-        "name": "arcade.avatar/1",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "arcade.color/coin/400"
-      },
-      {
         "name": "arcade.avatar/2",
         "layer": "semantic",
         "type": "color",
         "status": "confirmed",
         "alias": "arcade.color/violet/300"
-      },
-      {
-        "name": "arcade.avatar/3",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "arcade.color/pink/200"
-      },
-      {
-        "name": "arcade.avatar/4",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "arcade.color/cyan/200"
-      },
-      {
-        "name": "arcade.avatar/5",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "arcade.color/orange/300"
       },
       {
         "name": "arcade.avatar/on",
@@ -6533,13 +6463,6 @@
         "type": "color",
         "status": "confirmed",
         "alias": "arcade.color/void/950"
-      },
-      {
-        "name": "arcade.status/success-subtle",
-        "layer": "semantic",
-        "type": "color",
-        "status": "confirmed",
-        "alias": "arcade.color/green/900"
       },
       {
         "name": "arcade.status/warning-subtle",
@@ -6925,13 +6848,6 @@
         "type": "number",
         "status": "confirmed",
         "alias": "arcade.space/6"
-      },
-      {
-        "name": "arcade.overlap/card",
-        "layer": "semantic",
-        "type": "number",
-        "status": "confirmed",
-        "alias": "arcade.space/-8"
       },
       {
         "name": "arcade.border/width-hairline",

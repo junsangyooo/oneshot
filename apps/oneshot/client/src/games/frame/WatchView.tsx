@@ -4,8 +4,8 @@ import { fmt, useT } from "../../i18n";
 import { Avatar, Icon, IconButton, NickText } from "../../ui/kit";
 import { FitBox } from "./FitBox";
 import { useFrame } from "./GameFrame";
-import { ResultRow } from "./phase";
-import type { ResultRowData } from "./phase";
+import { ResultRow } from "./resultRow";
+import type { ResultRowData } from "./resultRow";
 
 /* Watch view — the standings of a game in progress, and anyone's board on
    demand. Reusable by every game whose boards may be watched (race games

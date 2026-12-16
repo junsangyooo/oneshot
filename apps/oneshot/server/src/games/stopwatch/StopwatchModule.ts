@@ -9,7 +9,6 @@ import type {
   StopwatchOptions,
   StopwatchPhase,
   StopwatchPlayerPublic,
-  StopwatchPrivateState,
   StopwatchPublicState,
 } from "@oneshot/shared";
 import {
@@ -22,7 +21,7 @@ import {
   stopwatchRunsNeeded,
   stopwatchScore,
 } from "@oneshot/shared";
-import { EndVote, type EndVoteOutcome } from "../endVote";
+import { type EndVoteHooks, voteRefusal } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -51,9 +50,8 @@ type Seat = {
 // stalls it: when ONE player is left the room offers the host its skip
 // (getCurrentActorId / skipActor), and the end vote (connected players only,
 // AGENTS §4-B) stops it at any time.
-export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPublicState, StopwatchPrivateState> {
+export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPublicState, never> {
   readonly id = "stopwatch" as const;
-  readonly minPlayers = 1;
 
   private players: PublicPlayerState[] = [];
   private phase: StopwatchPhase = "setup";
@@ -62,14 +60,12 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
   private clock: StopwatchClock = defaultStopwatchSettings.clock;
   private seats = new Map<string, Seat>();
   private disconnected = new Set<string>();
-  private readonly endVote = new EndVote(() => this.connectedIds(), () => this.now());
   private stopped = false;
   private result: GameResult | null = null;
   /** injectable clock for tests */
   now: () => number = () => Date.now();
 
   start(input: { players: PublicPlayerState[]; options: StopwatchOptions; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) throw new Error("Stopwatch requires a player");
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
     this.phase = "setup";
     this.mode = defaultStopwatchSettings.mode;
@@ -77,7 +73,6 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
     this.clock = defaultStopwatchSettings.clock;
     this.seats = new Map(this.players.map((p) => [p.id, { runs: [], runningSince: null, skipped: false }]));
     this.disconnected = new Set();
-    this.endVote.reset();
     this.stopped = false;
     this.result = null;
   }
@@ -94,10 +89,6 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
         return this.startRun(seat);
       case STOPWATCH_ACTIONS.stop:
         return this.stopRun(seat, action.payload);
-      case STOPWATCH_ACTIONS.proposeEnd:
-        return this.proposeEnd(playerId);
-      case STOPWATCH_ACTIONS.voteEnd:
-        return this.voteEnd(playerId, action.payload);
       default:
         return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
@@ -143,33 +134,15 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
     return ok();
   }
 
-  // ---- end vote: anyone seated, majority of the connected ----
-  private proposeEnd(playerId: string): ActionResult {
-    const refusal = this.endVote.proposeRefusal();
-    if (refusal) return refusal;
-    this.applyVote(this.endVote.propose(playerId));
-    return ok();
-  }
-
-  private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
-    const agree = (payload as { agree?: unknown } | null | undefined)?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.applyVote(this.endVote.vote(playerId, agree));
-    return ok();
-  }
-
-  private connectedIds(): string[] {
-    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
-  }
-
-  // A passed vote stops the game: everyone still solving is ranked as they stand.
-  private applyVote(outcome: EndVoteOutcome): void {
-    if (outcome === "passed" && this.phase === "play") {
+  // ---- the room's end vote: while the watches run (anyone seated, done or not).
+  // A passed vote stops the game: everyone is ranked as they stand. ----
+  readonly endVote: EndVoteHooks = {
+    canPropose: () => (this.phase === "play" ? null : voteRefusal("아직 시작 전")),
+    finish: () => {
       this.stopped = true;
       this.finish();
-    }
-  }
+    },
+  };
 
   private checkAllDone(): void {
     if (this.phase !== "play" || this.players.length === 0) return;
@@ -205,7 +178,6 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
       }))
       .sort((l, r) => l.rank - r.rank || seatOf.get(l.playerId)! - seatOf.get(r.playerId)!);
     this.phase = "over";
-    this.endVote.close();
     for (const seat of this.seats.values()) seat.runningSince = null;
     this.result = {
       ranking,
@@ -237,15 +209,10 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
       clock: this.clock,
       runsNeeded: stopwatchRunsNeeded(this.mode),
       players,
-      endVote: this.endVote.view(),
-      endVoteCooldownUntil: this.endVote.cooldownView(),
       stopped: this.stopped,
     };
   }
 
-  getStateFor(): StopwatchPrivateState {
-    return {};
-  }
 
   // ---- the room's host skip / nudge ----
   // Offered for ONE remaining player at a time: a disconnected one first (so a
@@ -275,20 +242,16 @@ export class StopwatchModule implements GameModule<StopwatchOptions, StopwatchPu
 
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
-    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
     this.players = this.players.filter((p) => p.id !== playerId);
     this.seats.delete(playerId);
     this.disconnected.delete(playerId);
-    // (a removed proposer closes the vote: no ghost id behind the proposal)
-    this.applyVote(this.endVote.removePlayer(playerId));
     // they may have been the last one we were waiting on
     this.checkAllDone();
     if (this.result) this.finishAgain();

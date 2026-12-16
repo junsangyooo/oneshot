@@ -64,7 +64,7 @@ shared/  ─ GameId union + gameCatalog entry        (types · visibility · pla
 server/  ─ games/<id>/FooModule.ts                 (rules · validation · secrets · win/lose — all of it)
           └ one line in games/registry.ts
 client/  ─ games/foo/FooGameScreen.tsx + foo.css   (stage + private zone inside <GameFrame> — tokens & i18n only)
-          └ one line in GAME_SCREENS in games/registry.tsx
+          └ games/foo/manifest.ts + one line in games/manifests.ts
 ```
 
 The server-side contract is a single `GameModule` interface:
@@ -180,7 +180,6 @@ Only the `config` modules read env (no direct `process.env` / `import.meta.env` 
 | `PUBLIC_ORIGIN` | http://localhost:5173 | Real domain in prod. CORS allowlist |
 | `SESSION_SECRET` | dev-only-change-me | **Must be replaced in prod** (boot refuses the dev value) |
 | `ROOM_CODE_LENGTH` / `ROOM_CODE_ALPHABET` | 4 / ambiguous chars excluded | must equal the client's `VITE_ROOM_CODE_LENGTH` |
-| `COLYSEUS_RECONNECT_WINDOW_SECONDS` | 86400 | Reconnect window |
 | `EMPTY_ROOM_TTL_SECONDS` | 3600 | Empty-room cleanup |
 
 **client** (`client/.env`) — ⚠️ `VITE_*` values are **baked in at build time**. Decide the domain, then build.

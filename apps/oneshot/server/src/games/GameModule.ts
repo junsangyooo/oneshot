@@ -6,23 +6,21 @@ import type {
   GameResult,
   PublicPlayerState,
 } from "@oneshot/shared";
+import type { EndVoteHooks } from "./endVote";
 
 export type ActionResult =
   // privateOnly: accepted, but nothing public changed (a secret answer). The
   // room then updates only the actor — no broadcast, no actionSeq bump — so the
   // rest of the table cannot even tell that someone acted.
-  | { ok: true; events?: GameEvent[]; privateOnly?: boolean }
+  | { ok: true; privateOnly?: boolean }
   // detail: a stable sub-code + params so clients can localize the reason.
   | { ok: false; code: ErrorCode; message: string; detail?: ErrorDetail };
 
-export type GameEvent = {
-  type: string;
-  payload?: unknown;
-};
-
+/* The seat count a game needs lives in the catalog only (gameCatalog
+   minPlayers / maxPlayers): the room checks it before start() and after every
+   seat loss, so a module never re-checks it. */
 export interface GameModule<TOptions, TPublicState, TPrivateState> {
   readonly id: GameId;
-  readonly minPlayers: number;
 
   start(input: {
     players: PublicPlayerState[];
@@ -30,18 +28,12 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
     randomSeed: string;
   }): void;
 
-  /** skipAllowed: the room's host-skip grace for the current actor has passed
-   * (PartyRoomState.turnWait.skipAllowedAt — always false on timed turns). A
-   * game's own "skip this player" action must require it, or it would bypass
-   * the 10s/60s grace the room enforces for room:skipTurn. */
-  handleAction(input: {
-    playerId: string;
-    action: GameAction;
-    isHost: boolean;
-    skipAllowed?: boolean;
-  }): ActionResult;
+  handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult;
   getPublicState(): TPublicState;
-  getStateFor(playerId: string): TPrivateState;
+  /** This seated player's secret view. A game with nothing secret (dice,
+   * roulette, stopwatch) leaves it out: the room then sends no private
+   * messages at all. */
+  getStateFor?(playerId: string): TPrivateState;
   onPlayerLeave(playerId: string): void;
   onPlayerReturn(playerId: string): void;
   /** A player was permanently removed (kicked). Drop them from the roster. */
@@ -90,6 +82,13 @@ export interface GameModule<TOptions, TPublicState, TPrivateState> {
   /** Catalog `forfeit: "module"`: the game's own give-up / resign for this
    * seated player (room:forfeit). The player stays at the table. */
   forfeit?(playerId: string): ActionResult;
+
+  // ---- optional hook (the room's early-end vote) ----
+  /** The game has an early-end vote (room:proposeEnd / room:voteEnd). The
+   * room counts the ballots (connected seats, cooldown, re-counts on every
+   * drop / return / kick / forfeit); the game says when a vote may open and
+   * ends itself when it passes. */
+  readonly endVote?: EndVoteHooks;
 }
 
 export type GameModuleFactory = () => GameModule<unknown, unknown, unknown>;

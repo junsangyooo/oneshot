@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { closeAll, expectWatching, joinAsSpectator, openSeats, pickGame } from "./helpers/room";
 
 /* Roulette(룰렛) flows (ko locale, default pop theme).
    Requires the dev servers (client :5173 + server :2567) to be running.
@@ -15,56 +16,6 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    one per player); the winner is named only after the wheel lands
    (`.rl-wheel.is-landed`, `.rl-winner`). */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
-const openThreeSeats = async (browser: Browser, contextOptions: Parameters<Browser["newContext"]>[0] = {}) => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < 3; i += 1) {
-    const context = await browser.newContext(contextOptions);
-    contexts.push(context);
-    pages.push(await context.newPage());
-  }
-  const code = await createRoom(pages[0]!, "호스트");
-  await joinRoom(pages[1]!, code, "지영");
-  await joinRoom(pages[2]!, code, "민수");
-  return { contexts, pages, code };
-};
-
 /* host: pick the roulette module in the lobby and launch it — no in-game
    setup exists (no options at all), so this alone starts the auto-spin. */
 const startRoulette = async (host: Page) => {
@@ -73,9 +24,8 @@ const startRoulette = async (host: Page) => {
 };
 
 test("a solo player can spin roulette alone and reach the results screen", async ({ browser }) => {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await createRoom(page, "혼자");
+  const { contexts, pages } = await openSeats(browser, ["혼자"]);
+  const page = pages[0]!;
 
   await startRoulette(page);
   // the wheel appears immediately, already spinning — no button to press
@@ -86,11 +36,11 @@ test("a solo player can spin roulette alone and reach the results screen", async
   // solo winner is the champion on the results screen
   await expect(page.locator(".result-row.is-first .result-row__nick")).toHaveText("혼자");
 
-  await context.close();
+  await closeAll(contexts);
 });
 
 test("three players auto-spin to a single winner with zero clicks during the round", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host] = pages as [Page, Page, Page];
 
   await startRoulette(host);
@@ -103,9 +53,11 @@ test("three players auto-spin to a single winner with zero clicks during the rou
   }
 
   // there is genuinely no in-game action to take — nothing to press in the
-  // stage, and the frame's dock is folded away
+  // stage but the host's seat menu (kick) on the others' rows, and the frame's
+  // dock is folded away
   for (const page of pages) {
-    await expect(page.locator(".scr--roulette .gf-stage button")).toHaveCount(0);
+    await expect(page.locator(".scr--roulette .gf-stage button:not(.gf-seat)")).toHaveCount(0);
+    await expect(page.locator(".scr--roulette .gf-stage button.gf-seat")).toHaveCount(page === host ? 2 : 0);
     await expect(page.locator(".scr--roulette .gf-dock")).toHaveCount(0);
   }
 
@@ -154,11 +106,11 @@ test("three players auto-spin to a single winner with zero clicks during the rou
   for (const page of pages) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   }
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("a mid-spin disconnect does not stall the round for the remaining players", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1] = pages as [Page, Page, Page];
 
   await startRoulette(host);
@@ -172,4 +124,28 @@ test("a mid-spin disconnect does not stall the round for the remaining players",
   await expect(guest1.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
 
   for (const context of contexts.slice(0, 2)) await context.close();
+});
+
+test("a late joiner watches the spin: the wheel, no slice of their own, nothing to press", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs this journey");
+  const { contexts, pages, code } = await openSeats(browser, ["호스트", "지영", "민수"]);
+  const [host] = pages as [Page, Page, Page];
+  // the watcher has to land inside the spin (ROULETTE_SPIN_MS, 4.2 s)
+  await startRoulette(host);
+  await expect(host.locator(".rl-wheel")).toBeVisible({ timeout: 5_000 });
+  const { context: lateContext, page: watcher, problems } = await joinAsSpectator(browser, code);
+  contexts.push(lateContext);
+  await expect(watcher.locator(".rl-wheel")).toBeVisible();
+  await expect(watcher.locator(".rl-slice")).toHaveCount(3);
+  await expect(watcher.locator(".rl-slice.is-me")).toHaveCount(0);
+  await expect(watcher.locator(".scr--roulette .gf-stage button")).toHaveCount(0);
+  await expectWatching(watcher, problems);
+
+  // the round resolves for the watcher too, and the results do not rank them
+  await expect(watcher.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
+  await expect(watcher.locator(".result-row")).toHaveCount(3);
+  await expect(watcher.locator(".result-row.is-me")).toHaveCount(0);
+  expect(problems).toEqual([]);
+
+  await closeAll(contexts);
 });

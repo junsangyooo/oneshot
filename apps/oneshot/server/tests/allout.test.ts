@@ -1,26 +1,16 @@
 import { describe, it, expect } from "vitest";
-import type { AlloutCard, AlloutPublicState, PublicPlayerState } from "@oneshot/shared";
+import type { AlloutCard, AlloutPublicState } from "@oneshot/shared";
 import { AlloutCore } from "../src/games/allout/alloutCore";
-
-const mkPlayers = (n: number): PublicPlayerState[] =>
-  Array.from({ length: n }, (_, i) => ({
-    id: `p${i}`,
-    nickname: `P${i}`,
-    avatarKey: "a",
-    themeId: "arcade",
-    seatIndex: i,
-    isHost: i === 0,
-    connectionStatus: "online" as const,
-    joinedAt: 0,
-    lastSeenAt: 0,
-  }));
+import type { GameModule } from "../src/games/GameModule";
+import { tableVote } from "./helpers/vote";
+import { makePlayers } from "./helpers/players";
 
 const setupCore = (
   n: number,
   opts?: Partial<{ totalRounds: number; bankruptcyOn: boolean; bankruptcyLimit: number }>,
 ): AlloutCore => {
   const core = new AlloutCore();
-  core.start({ players: mkPlayers(n), randomSeed: "seed-allout-1" });
+  core.start({ players: makePlayers(n, "p", 0), randomSeed: "seed-allout-1" });
   core.configure(true, { totalRounds: 2, bankruptcyOn: false, bankruptcyLimit: 15, ...opts });
   return core;
 };
@@ -333,7 +323,7 @@ describe("allout full games (bot loop)", () => {
   for (const n of [2, 3, 4, 6]) {
     it(`completes a ${n}-player, 2-round game with a valid ranking`, () => {
       const core = new AlloutCore();
-      core.start({ players: mkPlayers(n), randomSeed: `bot-${n}` });
+      core.start({ players: makePlayers(n, "p", 0), randomSeed: `bot-${n}` });
       core.configure(true, { totalRounds: 2, bankruptcyOn: false, bankruptcyLimit: 15 });
       playGame(core);
       const result = core.isOver();
@@ -345,7 +335,7 @@ describe("allout full games (bot loop)", () => {
 
   it("completes a 4-player game with bankruptcy on", () => {
     const core = new AlloutCore();
-    core.start({ players: mkPlayers(4), randomSeed: "bot-bankrupt" });
+    core.start({ players: makePlayers(4, "p", 0), randomSeed: "bot-bankrupt" });
     core.configure(true, { totalRounds: 2, bankruptcyOn: true, bankruptcyLimit: 12 });
     playGame(core);
     expect(core.isOver()).not.toBeNull();
@@ -376,11 +366,16 @@ describe("allout robustness", () => {
     expect(pub.currentTurnPlayerId).not.toBe("p1");
   });
 
+  // the room's vote (TableEndVote) around the core, as AlloutModule exposes it
+  const voteOn = (core: AlloutCore, n: number) =>
+    tableVote(core as unknown as GameModule<unknown, unknown, unknown>, makePlayers(n, "p", 0).map((p) => p.id));
+
   it("disconnected players do not deadlock the early-end vote", () => {
     const core = setupCore(3);
-    core.onPlayerLeave("p2"); // disconnected, cannot vote
-    expect(core.proposeEnd("p0").ok).toBe(true); // host auto-agrees
-    core.voteEnd("p1", { agree: true }); // 2 of 2 connected agree -> end
+    const vote = voteOn(core, 3);
+    vote.drop("p2"); // disconnected, cannot vote
+    expect(vote.propose("p0").ok).toBe(true); // the proposer agrees
+    vote.vote("p1", true); // 2 of 2 connected agree -> end
     const res = core.isOver();
     expect(res).not.toBeNull();
     expect(res!.canceled).toBe(true); // vote-stop -> room returns to lobby
@@ -388,8 +383,9 @@ describe("allout robustness", () => {
 
   it("a temporarily disconnected player does not end the game by themselves", () => {
     const core = setupCore(4);
-    core.onPlayerLeave("p3");
-    expect(core.proposeEnd("p0").ok).toBe(true); // 1 of 3 connected
+    const vote = voteOn(core, 4);
+    vote.drop("p3");
+    expect(vote.propose("p0").ok).toBe(true); // 1 of 3 connected
     expect(core.isOver()).toBeNull();
   });
 });
@@ -459,7 +455,7 @@ describe("allout stall, away seats, conservation, ties (QA regressions)", () => 
   it("QA#3: a round with an away seat and bankruptcy off always ends", () => {
     for (const seed of ["hoard-1", "hoard-2", "hoard-3", "hoard-4", "hoard-5", "hoard-6"]) {
       const core = new AlloutCore();
-      core.start({ players: mkPlayers(3), randomSeed: seed });
+      core.start({ players: makePlayers(3, "p", 0), randomSeed: seed });
       core.configure(true, { totalRounds: 1, bankruptcyOn: false, bankruptcyLimit: 15, turnSeconds: 0 });
       core.onPlayerLeave("p2");
       expect(runWithAwaySeat(core, "p2", 5000), `seed ${seed}`).toBeGreaterThanOrEqual(0);

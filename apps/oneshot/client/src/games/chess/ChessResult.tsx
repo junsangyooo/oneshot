@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { ChessColor, ChessPublicState } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
-import type { GameScreenProps } from "../registry";
-import { ChessGameScreen, chessResultText } from "./ChessGameScreen";
+import type { GameScreenProps } from "../manifest";
+import { ChessGameScreen } from "./ChessGameScreen";
+import { chessResultText } from "./results";
 import { ChessPieceArt } from "./ChessPieces";
-import { chessRematchOptions } from "./ChessLobbySetup";
-import { DuelResult } from "./duel";
-import type { DuelCard } from "./duel";
+import { DuelResult } from "../duel/DuelResult";
+import type { DuelCard } from "../duel/DuelResult";
 
 /* Results phase: the final position first (how it ended is on the board),
    then the win / lose cards with the host's next actions. */
@@ -34,7 +34,6 @@ export const ChessResultScreen = (props: GameScreenProps) => {
       headline={winner ? `${headline}!` : headline}
       detail={[reason, fmt(t("chess.result.moves"), { n: Math.ceil(pub.moves.length / 2) })].join(" · ")}
       cards={[card(mine), card(mine === "w" ? "b" : "w")]}
-      rematchOptions={chessRematchOptions(props.roomState.selectedGameOptions)}
       onShowBoard={() => setView("board")}
     />
   );

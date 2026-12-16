@@ -19,32 +19,15 @@ export const GOMOKU_SIZE = 15;
 export const GOMOKU_CELLS = GOMOKU_SIZE * GOMOKU_SIZE;
 
 export type GomokuColor = "black" | "white";
-export type GomokuRule = "renju" | "standard" | "freestyle";
 /** 0 = empty, 1 = black, 2 = white. */
 export type GomokuCell = 0 | 1 | 2;
 /** Flat row-major board: index = y * GOMOKU_SIZE + x. */
 export type GomokuBoard = GomokuCell[];
 export type GomokuPoint = { x: number; y: number };
 
-export const GOMOKU_RULES: readonly GomokuRule[] = ["renju", "standard", "freestyle"];
-export const GOMOKU_TURN_SECONDS = [0, 15, 30, 60] as const;
-export type GomokuTurnSeconds = (typeof GOMOKU_TURN_SECONDS)[number];
-/** Who takes black (moves first). "guest" = the non-host player. */
-export type GomokuBlackChoice = "random" | "host" | "guest";
-export const GOMOKU_BLACK_CHOICES: readonly GomokuBlackChoice[] = ["random", "host", "guest"];
-
-export type GomokuOptions = {
-  rule: GomokuRule;
-  /** Per-move time limit in seconds; 0 = none. Running out loses the game. */
-  turnSeconds: GomokuTurnSeconds;
-  black: GomokuBlackChoice;
-};
-
-export const defaultGomokuOptions: GomokuOptions = {
-  rule: "renju",
-  turnSeconds: 0,
-  black: "random",
-};
+// options (gomokuOptions.ts — kept apart so the lobby does not bring the engine)
+export * from "./gomokuOptions";
+import type { GomokuRule, GomokuTurnSeconds } from "./gomokuOptions";
 
 /** With no way to time out, the opponent of a player who has been
  * disconnected this long may claim the win. */
@@ -64,8 +47,8 @@ export type GomokuEndReason =
   | "five" // a winning line
   | "resign"
   | "timeout" // ran out of move time
-  | "abandoned" // opponent claimed the win after a long disconnect
-  | "kicked" // a player was removed from the room
+  | "disconnect" // opponent claimed the win after a long disconnect (same name in chess)
+  | "kicked" // a player was removed from the room (same name in chess)
   | "draw-agreed"
   | "board-full"
   | "no-legal-move"; // renju: black has only forbidden points left
@@ -90,7 +73,7 @@ export type GomokuPublicState = {
   /** Side to move (unchanged once the game has ended). */
   turn: GomokuColor;
   turnPlayerId: string | null;
-  /** Bumps on every move / takeback — `gomoku:timeout` must echo it. */
+  /** Bumps on every move / takeback. */
   turnNumber: number;
   /** Epoch ms when the side to move loses on time; null = no limit / ended. */
   turnDeadline: number | null;
@@ -100,7 +83,8 @@ export type GomokuPublicState = {
   winLine: GomokuPoint[] | null;
   /** Points the side to move may NOT play (renju + black to move only). */
   forbidden: GomokuPoint[];
-  /** Pending offers — at most one of each. */
+  /** Pending offers — at most one of each (same shape as chess). An offer
+   * made while the opponent's is open is an agreement. */
   takebackRequest: { from: GomokuColor } | null;
   drawOffer: { from: GomokuColor } | null;
   /** Sides that already asked at this position (one request per move): the
@@ -126,7 +110,6 @@ export const GOMOKU_ACTIONS = {
   offerDraw: "gomoku:offerDraw",
   acceptDraw: "gomoku:acceptDraw",
   declineDraw: "gomoku:declineDraw", // the offerer may also use it to withdraw
-  timeout: "gomoku:timeout", // { turnNumber } — any client; server checks the deadline
   claimWin: "gomoku:claimWin", // opponent disconnected >= GOMOKU_CLAIM_AFTER_MS
 } as const;
 

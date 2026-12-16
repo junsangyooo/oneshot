@@ -1,4 +1,4 @@
-import { isActingHost } from "../../room/members";
+import { isActingHost, playerName, rowFace } from "../../room/members";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type {
@@ -30,27 +30,25 @@ import {
   RoundResult,
   StageSeat,
   SetupRow,
-  SetupStage,
+  SetupFrame,
   seatsFromRoom,
   useSizeBand,
 } from "../frame";
-import { useActionLock, useEndVote, useSendGameAction } from "../frame";
+import { notify, useActionLock, useEndVote } from "../frame";
 import type { FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
 import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
-import type { GameScreenProps } from "../registry";
+import type { GameScreenProps } from "../manifest";
 import {
   CardBack,
   HandCover,
   HandNote,
   StageFeed,
   TurnSecondsRow,
-  showToast,
   useAutoNotice,
+  rankLabel,
   useFeed,
   useHandCover,
-  useTurnWait,
-} from "../upstage/handKit";
-import { rankLabel } from "../upstage/UpstageGameScreen";
+} from "../hand/handKit";
 import { AlloutCardFace, ColorShape, DirectionIcon } from "./AlloutCard";
 import { aroundSeats, canStart, compatible, drawnCardPlayable, handStep, isColorless } from "./rules";
 
@@ -77,13 +75,9 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const myPub = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
   const seated = myPub != null;
   const vote = useEndVote({
-    vote: pub?.endVote,
-    cooldownUntil: pub?.endVoteCooldownUntil,
-    seated,
-    open: !!pub && pub.phase !== "ended" && pub.phase !== "setup",
-    proposeType: ALLOUT_ACTIONS.proposeEnd,
-    voteType: ALLOUT_ACTIONS.voteEnd,
+    roomState,
     currentPlayerId,
+    open: !!pub && pub.phase !== "ended" && pub.phase !== "setup",
   });
 
   const hand = mine?.hand ?? NO_CARDS;
@@ -95,8 +89,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const [covered, uncover] = useHandCover();
   const [feed, pushFeed] = useFeed();
 
-  const sendGameAction = useSendGameAction();
-  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const turnSig = `${pub?.phase}|${pub?.roundNumber}|${pub?.currentTurnPlayerId}|${pub?.pendingAttack}|${pub?.drawnPendingPlayerId}`;
   // in-flight lock for my last action: released when the server answers it
@@ -152,7 +144,9 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const pending = pub?.pendingAttack ?? 0;
   const underAttack = pending > 0;
   const startable = (card: TCard): boolean => canStart(card, pub?.top ?? null, activeColor, pending);
-  const drawnPlayable = !drawn || !drawnCard ? true : drawnCardPlayable(drawnCard, hand, pub?.top ?? null, activeColor);
+  const exchangePartner = !!pub?.players.some((p) => p.playerId !== currentPlayerId && !p.finished && !p.bankrupt);
+  const drawnPlayable =
+    !drawn || !drawnCard ? true : drawnCardPlayable(drawnCard, hand, pub?.top ?? null, activeColor, pending, exchangePartner);
   const hasResponse = !underAttack || hand.some(startable);
 
   /* No decision left → the server acts for me after a beat (`autoActAt`) and
@@ -163,7 +157,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   // what the server just did for someone: a toast for me, one feed line for the rest
   useAutoNotice(pub?.lastAuto, (auto) => {
     if (auto.playerId === currentPlayerId) {
-      showToast(
+      notify(
         auto.reason === "skip"
           ? t("hand.auto.skipped")
           : auto.reason === "timeout"
@@ -176,12 +170,11 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     } else if (auto.reason !== "noMove") {
       pushFeed(
         fmt(t(auto.reason === "skip" ? "hand.feed.skipped" : "hand.feed.timeout"), {
-          name: roomState.players[auto.playerId]?.nickname ?? "—",
+          name: playerName(roomState, auto.playerId),
         }),
       );
     }
   });
-  const turnWait = useTurnWait(roomState, currentPlayerId);
 
   // the drawn card is the one being decided: it starts out picked
   const drawnId = drawn && drawnPlayable ? (drawnCard?.id ?? null) : null;
@@ -192,76 +185,59 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const frame = { gameId: "allout" as const, roomState, currentPlayerId, className: "scr--allout" };
   if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
 
-  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+  const nameOf = (id: string): string => playerName(roomState, id);
   const cardsLabel = (n: number) => fmt(t("allout.count"), { n });
 
   /* ---------- setup ---------- */
   if (pub.phase === "setup") {
     return (
-      <GameFrame
+      <SetupFrame
         {...frame}
-        subtitle={t("frame.setup.sub")}
-        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
-        dock={
-          isHost ? (
-            <ActionDock>
-              <Button
-                kind="primary"
-                size="lg"
-                className="ao-start"
-                onClick={() =>
-                  sendAction(ALLOUT_ACTIONS.configure, { totalRounds: rounds, bankruptcyOn, bankruptcyLimit: limit, turnSeconds })
-                }
-              >
-                {t("frame.setup.start")}
-              </Button>
-            </ActionDock>
-          ) : null
-        }
+        isHost={isHost}
+        summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        start={{
+          type: ALLOUT_ACTIONS.configure,
+          payload: () => ({ totalRounds: rounds, bankruptcyOn, bankruptcyLimit: limit, turnSeconds }),
+          className: "ao-start",
+        }}
       >
-        <SetupStage
-          gameId="allout"
-          isHost={isHost}
-          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        <TurnSecondsRow value={turnSeconds} onChange={setTurnSeconds} />
+        <SetupRow label={t("allout.setup.rounds")} hint={`${ALLOUT_ROUNDS_MIN}~${ALLOUT_ROUNDS_MAX}`}>
+          <Stepper
+            label={t("allout.setup.rounds")}
+            value={rounds}
+            min={ALLOUT_ROUNDS_MIN}
+            max={ALLOUT_ROUNDS_MAX}
+            onChange={setRounds}
+            decreaseLabel={t("stepper.decrease")}
+            increaseLabel={t("stepper.increase")}
+          />
+        </SetupRow>
+        <SetupRow label={t("allout.setup.bankruptcy")} hint={t("allout.setup.bankruptcyDesc")}>
+          <Toggle
+            label={t("allout.setup.bankruptcy")}
+            checked={bankruptcyOn}
+            onChange={setBankruptcyOn}
+            onLabel={t("toggle.on")}
+            offLabel={t("toggle.off")}
+          />
+        </SetupRow>
+        <SetupRow
+          label={t("allout.setup.limit")}
+          hint={`${ALLOUT_BANKRUPT_MIN}~${ALLOUT_BANKRUPT_MAX}`}
+          disabledReason={bankruptcyOn ? null : t("allout.setup.limitLocked")}
         >
-          <TurnSecondsRow value={turnSeconds} onChange={setTurnSeconds} />
-          <SetupRow label={t("allout.setup.rounds")} hint={`${ALLOUT_ROUNDS_MIN}~${ALLOUT_ROUNDS_MAX}`}>
-            <Stepper
-              label={t("allout.setup.rounds")}
-              value={rounds}
-              min={ALLOUT_ROUNDS_MIN}
-              max={ALLOUT_ROUNDS_MAX}
-              onChange={setRounds}
-              decreaseLabel={t("stepper.decrease")}
-              increaseLabel={t("stepper.increase")}
-            />
-          </SetupRow>
-          <SetupRow label={t("allout.setup.bankruptcy")} hint={t("allout.setup.bankruptcyDesc")}>
-            <Toggle
-              label={t("allout.setup.bankruptcy")}
-              checked={bankruptcyOn}
-              onChange={setBankruptcyOn}
-              onLabel={t("toggle.on")}
-              offLabel={t("toggle.off")}
-            />
-          </SetupRow>
-          <SetupRow
+          <Stepper
             label={t("allout.setup.limit")}
-            hint={`${ALLOUT_BANKRUPT_MIN}~${ALLOUT_BANKRUPT_MAX}`}
-            disabledReason={bankruptcyOn ? null : t("allout.setup.limitLocked")}
-          >
-            <Stepper
-              label={t("allout.setup.limit")}
-              value={limit}
-              min={bankruptcyOn ? ALLOUT_BANKRUPT_MIN : limit}
-              max={bankruptcyOn ? ALLOUT_BANKRUPT_MAX : limit}
-              onChange={setLimit}
-              decreaseLabel={t("stepper.decrease")}
-              increaseLabel={t("stepper.increase")}
-            />
-          </SetupRow>
-        </SetupStage>
-      </GameFrame>
+            value={limit}
+            min={bankruptcyOn ? ALLOUT_BANKRUPT_MIN : limit}
+            max={bankruptcyOn ? ALLOUT_BANKRUPT_MAX : limit}
+            onChange={setLimit}
+            decreaseLabel={t("stepper.decrease")}
+            increaseLabel={t("stepper.increase")}
+          />
+        </SetupRow>
+      </SetupFrame>
     );
   }
 
@@ -421,7 +397,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   } else {
     status = { title: fmt(t("allout.s.turnOf"), { name: turnName }) };
   }
-  if (phase === "play" && !picking) status = turnWait.status({ ...status, timerUntil: pub.turnDeadline });
+  if (phase === "play" && !picking) status = { ...status, timerUntil: pub.turnDeadline };
 
   /* ---------- dock ---------- */
   let dock: ReactNode = null;
@@ -483,8 +459,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         {...frame}
         round={{ current: pub.roundNumber, total: pub.totalRounds }}
         spectator={!seated}
-        onSkipSeat={turnWait.onSkipSeat}
-        skippable={turnWait.skippable}
         status={status}
         players={{
           display: around ? "stage" : "auto",
@@ -732,14 +706,9 @@ const AlloutRoundResult = ({
   const rows: ResultRowData[] = ranking.map((id, i) => {
     const gp = pub.players.find((p) => p.playerId === id);
     const total = gp?.cumulativeScore ?? 0;
-    const player = roomState.players[id];
     return {
-      id,
+      ...rowFace(roomState, id, meId),
       rank: rankOf(id, i),
-      nickname: player?.nickname ?? "—",
-      avatarKey: player?.avatarKey,
-      me: id === meId,
-      offline: player ? player.connectionStatus !== "online" : false,
       first: marks.first.has(id),
       last: marks.last.has(id),
       value: (

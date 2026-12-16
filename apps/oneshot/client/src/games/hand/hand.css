@@ -1,0 +1,49 @@
+/* =========================================================
+   Hand kit (.hk-*): the parts the two hand games (업스테이지 ·
+   올아웃) share — card back, hand cover, hand note, the stage
+   feed line, the score cell and the turn-time setup row.
+   ========================================================= */
+.gf .hk-back {
+  display: grid; place-items: center; box-sizing: border-box;
+  border: var(--border-width) solid var(--card-edge); border-radius: var(--radius-tile);
+  background: var(--card-face); box-shadow: var(--shadow-raised);
+}
+.gf .hk-back svg { width: 78%; height: 78%; stroke: var(--accent-default); opacity: 0.7; }
+[data-theme="pop"] .gf .hk-back__arcade, [data-theme="arcade"] .gf .hk-back__pop { display: none; }
+
+.gf .hk-cover {
+  width: 100%; min-height: var(--hk-zone-h, 72px); display: flex; align-items: center; justify-content: center; gap: var(--space-control);
+  padding: var(--space-inline); border: var(--border-width) solid var(--card-edge); border-radius: var(--radius-control);
+  background: var(--card-face); color: var(--card-ink); box-shadow: var(--shadow-raised); cursor: pointer;
+  font: inherit; font-weight: var(--type-body-strong-style);
+}
+.gf .hk-cover .hk-back { width: var(--size-40); height: var(--size-56); border: 0; box-shadow: none; background: transparent; }
+.gf .hk-note {
+  min-height: var(--hk-zone-h, 72px); display: grid; align-content: center; justify-items: center; gap: var(--space-tight);
+  padding: var(--space-inline) var(--space-control); box-sizing: border-box; text-align: center;
+  border: var(--border-width) dashed var(--border-disabled); border-radius: var(--radius-control);
+}
+.gf .hk-note__title { margin: 0; font-weight: var(--type-body-strong-style); }
+.gf .hk-note__sub { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
+.gf .hk-feed {
+  display: inline-flex; align-items: center; gap: var(--space-snug); max-width: 100%; box-sizing: border-box;
+  min-height: var(--size-chip); padding: var(--space-hairline) var(--space-control); border-radius: var(--radius-pill);
+  background: var(--bg-inverse); color: var(--text-inverse); font-size: var(--type-label-size); font-weight: var(--type-body-strong-style);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; animation: hk-feed-in var(--motion-duration-base) var(--motion-easing);
+}
+.gf .hk-feed .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
+.gf .hk-score { font-family: var(--type-body-family); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); white-space: nowrap; }
+@keyframes hk-feed-in { from { opacity: 0; transform: translateY(var(--space-inline)); } to { opacity: 1; transform: none; } }
+.gf[data-band="landscape"] .hk-cover, .gf[data-band="landscape"] .hk-note { --hk-zone-h: 48px; }
+.gf[data-band="tablet"] .hk-cover, .gf[data-band="wide"] .hk-cover,
+.gf[data-band="tablet"] .hk-note, .gf[data-band="wide"] .hk-note { --hk-zone-h: 100px; }
+
+.gf .hk-turnrow { display: grid; gap: var(--space-snug); padding-bottom: var(--space-control); border-bottom: var(--border-width) solid var(--border-default); }
+.gf .hk-turnrow__label { display: grid; font-weight: var(--type-body-strong-style); }
+.gf .hk-turnrow small { color: var(--text-muted); font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
+/* options never go under 44px: they wrap to a second row when the row is narrow
+   (landscape phone beside a two-column rail). The last one is a word
+   ("무제한" / "No limit") and takes two tracks so it stays on one line. */
+.gf .hk-turnrow .ui-seg { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(var(--size-touch), 1fr)); }
+.gf .hk-turnrow .ui-seg__opt { min-width: 0; padding-inline: var(--space-hairline); }
+.gf .hk-turnrow .ui-seg__opt:last-child { grid-column: span 2; white-space: nowrap; }

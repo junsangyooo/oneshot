@@ -7,6 +7,7 @@ import type {
   UpstagePublicState,
 } from "@oneshot/shared";
 import { UPSTAGE_ACTIONS } from "@oneshot/shared";
+import type { EndVoteHooks } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 import { UpstageCore } from "./upstageCore";
 
@@ -15,9 +16,12 @@ export class UpstageModule
   implements GameModule<UpstageOptions, UpstagePublicState, UpstagePrivateState>
 {
   readonly id = "upstage" as const;
-  readonly minPlayers = 3;
 
   private core = new UpstageCore();
+
+  get endVote(): EndVoteHooks {
+    return this.core.endVote;
+  }
 
   start(input: { players: PublicPlayerState[]; options: UpstageOptions; randomSeed: string }): void {
     this.core.start({ players: input.players, randomSeed: input.randomSeed });
@@ -40,10 +44,6 @@ export class UpstageModule
         return this.core.pass(playerId);
       case UPSTAGE_ACTIONS.nextHand:
         return this.core.nextHand(playerId);
-      case UPSTAGE_ACTIONS.proposeEnd:
-        return this.core.proposeEnd(playerId);
-      case UPSTAGE_ACTIONS.voteEnd:
-        return this.core.voteEnd(playerId, action.payload);
       case UPSTAGE_ACTIONS.timeout:
         return this.core.timeout();
       default:

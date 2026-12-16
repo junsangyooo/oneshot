@@ -32,7 +32,7 @@ export const FrameGallery = () => {
       themeId: "pop",
       seatIndex: i,
       isHost: i === 0,
-      connectionStatus: i === 4 ? "offline" : "online",
+      connectionStatus: i === 4 ? "reconnecting" : "online",
       joinedAt: 0,
       lastSeenAt: 0,
     };
@@ -96,8 +96,6 @@ export const FrameGallery = () => {
           ? { agree: 2 + (vote ? 1 : 0), connected: n - 1, needed: Math.floor((n - 1) / 2) + 1, voted: vote !== null, onVote: setVote }
           : null
       }
-      onSkipSeat={() => setTurn((i) => (i + 1) % n)}
-      skippable={[`p${turn}`]}
       dock={
         <ActionDock>
           <Button size="lg">패스</Button>

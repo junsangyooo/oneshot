@@ -54,7 +54,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
   홈·참여 화면은 굵은 글자가 버튼 라벨 두 개뿐이라 첫 화면 글꼴 전송량에서 뺐다. 굵기를 새로 쓰는 홈 화면 문구를 만들면 이 분리를 다시 본다.
 - **성능 가드레일**: 빌드를 띄운 상태에서(위 e2e 레시피) `cd apps/oneshot/e2e && E2E_BASE_URL=… npx playwright test perf --project=mobile-chrome` —
   흐르는 시계 한 번에 컴포넌트 3개 이하, 루프 드래그 포인터 이동당 커밋 0.3 이하·커밋당 컴포넌트 10 이하, 홈 화면 글꼴 전송 175 KB 이하를 단언한다(시간·FCP/LCP는 `PERF {...}`로 기록만).
-  번들 크기는 `node apps/oneshot/client/scripts/size-budget.mjs <빌드 폴더>`(gzip: 진입 JS 105 KB · vendor 120 · 진입 CSS 45 · 테마 글꼴 CSS 16 · 게임 청크 각 12, 넘으면 종료 코드 1).
+  번들 크기는 `node apps/oneshot/client/scripts/size-budget.mjs <빌드 폴더>`(gzip: 진입 JS 79 KB · vendor 120 · 진입 CSS 45 · 테마 글꼴 CSS 16 · 게임 청크 각 12, 넘으면 종료 코드 1).
   둘 다 `pnpm test`에 들어 있지 않다 — 화면·의존성·글꼴을 바꾸면 직접 돌린다. 틀의 `Seat`·`PlayerDisplay`·`Sheet`는 memo라 넘기는 props(콜백·배열)를 안정적으로 유지하고, 1초마다 바뀌는 시계는 잎 컴포넌트(`useCountdown`을 쓰는 작은 컴포넌트)에서만 돈다.
 - **⚠️ e2e 전체를 한 번에 돌리지 마라.** 서버가 방 생성을 **분당 30개**로 제한하는데
   (`createRoomLimiter`, `server/src/app.ts` — **접속 주소별**, 로컬은 전부 127.0.0.1이라 한 통) 전체 스위트는 그보다 훨씬 많이 만든다 → 관계없는 스펙들이
@@ -74,20 +74,20 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 |---|---|
 | 디자인 토큰(생성물) | `client/src/design/tokens.generated.css` ← `client/scripts/gen-tokens.mjs` ← `product/project.json` |
 | 토큰 파생값·문서 기본값·전역 리셋 | `client/src/design/base.css` (`--shadow-raised` 등 파생값, `body` 기본값, `box-sizing`, `.scr`·`.app-shell`) |
-| 공용 UI 키트(컴포넌트 + CSS) | `client/src/ui/kit.tsx` + `client/src/design/kit.css` (`Button`·`IconButton`·`Chip`·`TextField`·`CodeField`·`Stepper`·`Segmented`·`Toggle`·`Avatar`·`PlayerSeat`·`TopBar`·`GameCard`·`Sheet`·`ConfirmDialog`·`Toast`·`Banner`·`EmptyState`·`Icon`) |
+| 공용 UI 키트(컴포넌트 + CSS) | `client/src/ui/kit.tsx` + `client/src/design/kit.css` (`Button`·`IconButton`·`Chip`·`TextField`·`CodeField`·`Stepper`·`Segmented`·`Toggle`·`Avatar`·`PlayerSeat`·`TopBar`·`GameCard`·`Sheet`·`ConfirmDialog`·`Toast`·`Banner`·`Icon`) |
 | UI 아이콘·게임 글리프(생성물) | `client/src/ui/icons.generated.ts` ← `client/scripts/gen-icons.mjs` (팝=Phosphor, 아케이드=Pixelarticons, 인라인 SVG) |
 | 허브 화면 레이아웃 CSS (`.scr--home/join/lobby/results/state`) | `client/src/app/hub.css` |
 | 허브 화면 | `client/src/lobby/HomeScreen.tsx`·`JoinScreen.tsx`(이어하기·구경 입장), `client/src/room/RoomScreen.tsx`(로비)·`GamePicker.tsx`·`GameDetailSheet.tsx`·`Invite.tsx`·`ResultsScreen.tsx`, 게임 표시 문구 헬퍼 `room/gameInfo.ts` |
-| **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`) — §9 |
-| 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 재연결 루프) · `client/src/transport/ColyseusRoomTransport.ts`(닫힘 코드 → 오류 이벤트) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API) |
+| **방 메뉴·멤버 헬퍼** | `client/src/room/RoomMenu.tsx`(⋯ 메뉴: 방장 넘기기·방 닫기·이번 판은 구경·방 나가기·설정 — 로비·결과 공용, `leaveBodyFor`) · `client/src/room/members.ts`(`allMembers`·`memberOf`·`isWatching`·`isActingHost`·`successorOf`, 이름·얼굴 `faceOf`(좌석→관전자→떠난 사람→기권 순)·`playerName`·결과 줄 `rowFace`) — §9. 끊김은 `connectionStatus !== "online"`이다(상태는 `online`·`reconnecting` 둘뿐) |
+| 방 상태 저장소·전송 | `client/src/app/useRoomStore.ts`(서버 이벤트 → 상태·토스트·상태 페이지, `leaveRoom`/`leave`, 주소창 동기화) · `client/src/app/seatLoop.ts`(자리 되찾기 루프 하나 — 켤 때·끊겼을 때 공용) · `client/src/transport/ColyseusRoomTransport.ts`(입장 두 단계·시간 제한·`leaving` 표시) · `client/src/transport/closeCodes.ts`(닫힘 코드 → 할 일) · `client/src/app/roomSummary.ts`(참여 전 방 미리보기 API, 모양은 shared `RoomSummary`) |
 | 설정 시트 | `client/src/ui/SettingsSheet.tsx` (`SettingsModal`, 게임 화면도 이걸 쓴다) |
-| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupStage`·`RoundResult`·`FitBox`·`useHandCover`/`HandCover`·`WatchView`(실시간 순위 + 남의 판 보기)·`RaceFinishBlock`/`RaceFinishChip`(경주 게임 종료 방식), CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
-| 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/upstage/handKit.tsx`, 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/chess/duel.tsx`(체스·오목) |
+| **게임 틀(공용 게임 화면 껍데기)** | `client/src/games/frame/` (`GameFrame`·`PlayerDisplay`·`Seat`/`StageSeat`·`SetupFrame`(설정 단계 전체: 상태 줄·무대·[시작] 도크와 잠금)·`RoundResult`·`ResultRow`/`markEnds`(`resultRow.tsx`, 결과 화면도 쓰는 가벼운 모듈)·`FitBox`·`useHandCover`/`HandCover`·`WatchView`(실시간 순위 + 남의 판 보기)·`race.tsx`(`ElapsedChip`·`formatElapsed`·`RaceFinishBlock`/`RaceFinishChip`, 경주 게임 공용)·`notify()`(토스트 한 줄)·`useServerSkew()`(서버 시계 보정), CSS `frame.css`, 사용법 `README.md`, 미리보기 `/_frame`). **13개 게임 전부 이 틀 위에 있다** |
+| 게임별 화면·CSS | `client/src/games/<id>/` (`<Id>GameScreen.tsx` + `<id>.css`, `main.tsx`에서 `frame.css` 아래에 import). 손패 게임 공용 부품 `games/hand/`(`handKit.tsx`·`hand.css`), 비밀 카드 `games/secret/`, 1:1 대국 공용 `games/duel/`(체스·오목: 제안 칩·⋯ 요청 훅 `useDuelRequests`·플레이어 줄 `DuelPlayerBar`·로비 카드 `DuelLobbyCard`·결과 `DuelResult`), 로비 옵션 카드 껍데기 `games/lobbySetup.tsx`(`LobbySetupCard`·`SetupGroup`·`SetupLine`, CSS `lobbySetup.css`). **게임 폴더끼리는 import하지 않는다**(공용은 `frame/`·`duel/`·`hand/`·`secret/`·`games/` 최상위 파일, `games/assembly.test.ts`가 막는다) |
 | 테마 시스템 | `client/src/theme/index.ts` (`THEMES`, `useTheme`, `normalizeThemeId`) |
 | 다국어 | `client/src/i18n/index.ts` (`useT`, `fmt`, `gameTitle`, `gameRules`) |
 | 아바타 | `client/src/design/avatars.ts`(캐릭터 01~10 + 빈자리 00, 옛 키 매핑) + `public/themes/<theme>/avatars/` |
-| 게임 표시 메타 | `client/src/design/games.ts` (`GAME_META`, `GAME_ORDER`, `ADULT_GAMES`, `gameThumb`, **`GAME_THUMB_IDS`** = 썸네일 PNG가 있는 게임 — §4-G) |
-| **게임 화면 레지스트리** | `client/src/games/registry.tsx` (`GAME_SCREENS`, `GameScreenProps`) — 새 게임 화면은 여기 한 줄만 추가. 시작 전 옵션 카드는 `GAME_LOBBY_SETUP`, 결과 문구는 `GAME_RESULT_VIEWS`, 결과 화면 전체를 직접 그리면 `GAME_RESULT_SCREENS` |
+| 게임 표시 메타 | `client/src/design/games.ts` (`gameMeta`, `GAME_ORDER`, `ADULT_GAMES`, `gameThumb`, `GAME_THUMB_IDS`) — 전부 매니페스트에서 나온다(직접 적지 않는다) |
+| **게임 매니페스트** | 게임마다 `client/src/games/<dir>/manifest.ts`(화면·결과 화면·로비 옵션 카드·결과 문구 로더, 기억한 옵션, 대체 글자, 19+, 굵게 쓸 방법 줄, 썸네일 여부, 타입은 `games/manifest.ts`) + **목록 하나** `games/manifests.ts`(`GAME_MANIFESTS`, 표시 순서). `games/registry.tsx`는 이걸 읽어 청크를 받고(`useLoaded`·`preloadGameScreens`) `selectGameMessage`·`GameLobbySetup`을 만든다. `games/assembly.test.ts`가 판매 중인 게임마다 매니페스트·화면·글리프(두 테마)·썸네일·문구·CSS import를 확인한다 |
 | 전체화면 | `client/src/ui/useFullscreen.ts` (`useAutoFullscreen`, `useFullscreenPref`) — 터치 기기에서만 자동 진입 |
 | 스크롤 없는 레이아웃 fit | `client/src/games/rummikub/fit.ts` (`useFitTarget`, `useFitHand/Board/Rail`) — §8 |
 | 상태/에러 페이지 | `client/src/ui/states.tsx` (`StateScreen`, `StateKind`) + `ui/StatusScreen.tsx` |
@@ -95,13 +95,13 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
 | 닉네임 한 줄 표시 | `ui/kit.tsx`의 `NickText` — 긴 이름은 말줄임하되 서버가 붙인 중복 번호("민수2")는 끝에 남긴다. 로비 좌석·게임 좌석·결과 행이 쓴다. 닉네임을 새로 그릴 때도 이걸 쓴다 |
 | 가상 키보드 | `client/src/ui/useKeyboardInset.ts` — 입력칸에 포커스가 가면 그 칸과 다음 버튼이 보이게 스크롤하고, 아래 시트는 `--kb-inset`만큼 올린다 |
 | 한국어 조사 | `shared/src/josa.ts`(`josa`·`fillTemplate`) — `fmt`의 `{name:이/가}` 토큰이 쓴다. 왕게임 미션 템플릿도 같은 토큰이다 |
-| 화면 라우팅 | `client/src/app/App.tsx` (게임 phase면 `GAME_SCREENS`의 로더를 `useGameScreen`으로 받아 자동 렌더, 방에 들어오면 전부 미리 받음) |
-| 서버 게임 규칙 | `server/src/games/<id>/`, 계약은 `server/src/games/GameModule.ts`, 등록은 `server/src/games/registry.ts`(카탈로그 `status: "available"`인 게임만 시작된다), **종료 투표는 `server/src/games/endVote.ts`의 `EndVote` 클래스 하나**(투표가 있는 7개 게임 전부, 화면 타입 `EndVoteView`) |
-| 서버 테스트 공용 | `server/tests/helpers/`(`makePlayers` · `createRoomHarness`/`joinRoom`/`sendAction`/`startRoomGame`) — 새 방 수준 테스트는 이걸 쓴다. **모든 게임 공통 규약은 `server/tests/Conformance.test.ts`**(봇이 끝까지 두기 · 단계마다 나감/추방/끊김/복귀 · 유령 id · 최소 인원 · 투표 재판정 · 메시지 크기·횟수 예산) |
+| 화면 라우팅 | `client/src/app/App.tsx` (게임 phase면 매니페스트의 `screen`을 `useLoaded`로 받아 자동 렌더, 방에 들어오면 전부 미리 받음. `/_frame` 미리보기도 따로 받는 청크) |
+| 서버 게임 규칙 | `server/src/games/<id>/`, 계약은 `server/src/games/GameModule.ts`, 등록은 `server/src/games/registry.ts`(카탈로그 `status: "available"`인 게임만 시작된다), **종료 투표는 방 수준**(`server/src/games/endVote.ts`의 `TableEndVote`, 방 메시지 `room:proposeEnd`/`room:voteEnd`, 게임은 `endVote` 훅만 — §4-B), 1:1 대국의 제안·무르기·접속 끊김 승 청구는 `games/duelOffers.ts`의 `DuelOffers` 하나(체스·오목), 올아웃·업스테이지의 "낼 수 있나" 판정은 `shared/src/games/alloutRules.ts`·`upstageRules.ts`(서버·클라이언트 공용), 루프 큰 문제는 `games/loop/loopPool.ts`가 워커 스레드에서 미리 만든다 |
+| 서버 테스트 공용 | `server/tests/helpers/`(`players.ts`: `makePlayers(n, prefix?, first?)` · `act`/`actAs(hostId)` — 모듈 테스트의 좌석·액션 · `room.ts`: `createRoomHarness`/`joinRoom`/`sendAction`/`startRoomGame`/`lastErrorCode` · `vote.ts`: `tableVote`) — 새 테스트는 이걸 쓰고 사본을 만들지 않는다. **모든 게임 공통 규약은 `server/tests/Conformance.test.ts`**(봇이 끝까지 두기 · 단계마다 나감/추방/끊김/복귀 · 유령 id · 최소 인원 · 투표 재판정 · 메시지 크기·횟수 예산) |
 | 서버 방(멤버·방장·관전·이어하기·건너뛰기) | `server/src/rooms/PartyRoomCore.ts`(규칙, 테스트 `server/tests/RoomFeatures.test.ts`·`TurnTimers.test.ts`) · `PartyRoom.ts`(Colyseus 접착) · `RoomRegistry.ts`(미리보기 요약) — §9 |
 | 프로토콜 | `shared/src/protocol/messages.ts`(메시지·`RoomNotice`·`CLOSE_CODES`) · `protocol/errors.ts`(`ErrorCode`) · `schema/domain.ts`(`PartyRoomState`·`StartBlock`·`TurnWait`·`AVATAR_IDS`) |
 | 서버 진입점·보안 | `server/src/app.ts`(`createOneshotServer`: helmet·**CSP**·compression·rate-limit·CORS·정적 서빙) + `server/src/index.ts`(기동·SIGTERM 처리), env는 `server/src/config/env.ts`. CSP는 `self` + Cloudflare 분석 비콘(`static.cloudflareinsights.com` 스크립트, `cloudflareinsights.com` 전송)만 허용한다 — 다른 외부 스크립트·글꼴·이미지·API 호스트를 쓰려면 여기 지시어부터 고친다(안 고치면 운영에서만 조용히 막힌다). 캐시: `/assets/*`(해시 파일)만 1년 immutable, 그 밖의 정적 파일은 1시간 |
-| 서버 경계(실제 소켓) 규칙 | `server/src/rooms/PartyRoom.ts` — 방은 `POST /api/rooms`로만 생긴다(WS 생성 거부, 서버가 예약한 코드만) · 방 코드 없는 입장 거부 · **프로토콜 3 미만 클라이언트 거부(`CLIENT_OUTDATED`, 4010)** · 한 자리에 소켓 하나(같은 토큰의 두 번째 접속이 오면 옛 소켓을 4008로 닫는다) · `hello`도 제한 · Colyseus 채널 조회는 프로토타입 없는 맵 · 거절된 입장은 빈 방 타이머를 끄지 않는다. Colyseus가 Express보다 먼저 받는 `/matchmake/*`는 `server/src/rooms/matchmakeGuard.ts`가 앞에서 막는다(같은 trust proxy·접속 주소, 입장 분당 600 · 없는 방 분당 30 · 본문 16 KB). 접속 주소는 `server/src/core/clientIp.ts`(Cloudflare에서 온 요청일 때만 `CF-Connecting-IP`를 믿는다). **이 경계는 가짜 emitter가 아니라 실제 서버·소켓으로 시험한다**: `server/tests/ServerBoundary.test.ts` |
+| 서버 경계(실제 소켓) 규칙 | `server/src/rooms/PartyRoom.ts` — 방은 `POST /api/rooms`로만 생긴다(WS 생성 거부, 서버가 예약한 코드만) · 방 코드 없는 입장 거부 · **프로토콜 4 미만 클라이언트 거부(`CLIENT_OUTDATED`, 4010)** · 한 자리에 소켓 하나(같은 토큰의 두 번째 접속이 오면 옛 소켓을 `takenOver` 4103으로 닫는다) · 닫힘 코드는 shared `CLOSE_CODES` 표 하나(§9-8b) · 서버가 꺼질 때 `onBeforeShutdown`이 전원을 `serverRestart` 4105로 닫는다 · 아무도 앉지 않은 방은 60초 뒤 닫힌다(`NEVER_JOINED_ROOM_TTL_MS`, 한 번이라도 앉았으면 `EMPTY_ROOM_TTL_SECONDS`) · `hello`도 제한 · Colyseus 채널 조회는 프로토타입 없는 맵 · 거절된 입장은 빈 방 타이머를 끄지 않는다. Colyseus가 Express보다 먼저 받는 `/matchmake/*`는 `server/src/rooms/matchmakeGuard.ts`가 앞에서 막는다(같은 trust proxy·접속 주소, 입장 분당 600 · 없는 방 분당 30 · 본문 16 KB). 접속 주소는 `server/src/core/clientIp.ts`(Cloudflare에서 온 요청일 때만 `CF-Connecting-IP`를 믿는다). **이 경계는 가짜 emitter가 아니라 실제 서버·소켓으로 시험한다**: `server/tests/ServerBoundary.test.ts` |
 | 게임 카탈로그 / 타입 | `shared/src/games/catalog.ts` (`gameCatalog`), `shared/src/schema/domain.ts` (`GameId`) |
 
 **테마는 최상위 개념이다.** 토큰은 `tokens.generated.css`의 `[data-theme="pop"]` · `[data-theme="arcade"]` 두 블록으로 정의된다
@@ -147,7 +147,7 @@ cd ../e2e && E2E_BASE_URL=http://127.0.0.1:5211 npx playwright test tests/room-h
      마케팅 문장은 넣지 않는다. 잠긴 이유·오류와 해결 방법·되돌릴 수 없는 결과는 남긴다.
    - HUD 영문 플레이버 같은 장식 문구는 만들지 않는다.
    - **서버가 보내는 문장을 화면에 그대로 쓰지 않는다 — 한국어뿐이다.** 오류는 `error.<CODE>` 키로(`useRoomStore`의 `errorText`),
-     방 알림은 `notice.*` 키로, 결과 문구는 게임의 `GAME_RESULT_VIEWS`가 공개 상태에서 직접 만든다. 서버의 `result.summary`는 화면에 쓰지 않는다.
+     방 알림은 `notice.*` 키로, 결과 문구는 게임 매니페스트의 `resultView`(`games/<dir>/results.ts`)가 공개 상태에서 직접 만든다. 서버의 `result.summary`는 화면에 쓰지 않는다.
    - 코드에서 직접 조사를 골라야 하면 `josa(word, "이/가")`(공유 헬퍼)를 쓴다. 숫자·영문 이름도 읽는 소리로 고른다. 영어 문구에는 `{n?player|players}`로 단·복수를 적는다.
    - **ko 화면 문구는 명사형으로 끝낸다**("방장 시작 대기", "코드 복사됨", "닉네임 필요"). `-요/-세요/-주세요` 문장은 룰 시트(`*.rules.p*`)에만 쓴다. 확인 창 제목만 질문형을 허용한다.
 
@@ -278,7 +278,7 @@ await b.close();
 |---|---|---|
 | `id` | kebab-case 식별자 (예: `"liar"`) | `domain.ts` `GameId`, 전체 |
 | 이름 ko / en | 표시 이름 | i18n `game.<id>` (ko·en) + catalog `title`(ko fallback) |
-| `glyph` | 유니코드 1자 아이콘 (예: `♔`) — 썸네일·글리프 SVG가 없을 때의 대체 글자 | `GAME_META` |
+| `glyph` | 유니코드 1자 아이콘 (예: `♔`) — 썸네일·글리프 SVG가 없을 때의 대체 글자 | 매니페스트 `glyph` |
 | `minPlayers` / `maxPlayers` | 인원(무제한이면 `null`) | catalog |
 | `complexity` | `1｜2｜3` | catalog |
 | `supportsJoinInProgress` | 진행 중 입장 허용? | catalog |
@@ -298,16 +298,16 @@ await b.close();
 3. `server/src/games/foo/FooModule.ts` — `GameModule<TOptions, TPublicState, TPrivateState>` 구현. 실제 계약(`GameModule.ts`):
 ```ts
 interface GameModule<TOptions, TPublicState, TPrivateState> {
-  readonly id: GameId;
-  readonly minPlayers: number;
+  readonly id: GameId;                     // 최소 인원은 카탈로그 minPlayers 하나뿐(모듈에 두지 않는다)
   start(input: { players: PublicPlayerState[]; options: TOptions; randomSeed: string }): void;
-  handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult;
+  handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult;  // ok는 { ok: true, privateOnly? }뿐
   getPublicState(): TPublicState;          // 전원 브로드캐스트 — 비밀 절대 금지
-  getStateFor(playerId: string): TPrivateState;  // 그 플레이어에게만
+  getStateFor?(playerId: string): TPrivateState;  // 그 플레이어에게만. 비밀이 없는 게임(주사위·스톱워치·룰렛)은 빼고, 방은 비밀 메시지를 안 보낸다
   onPlayerLeave(playerId: string): void;   // 임시 끊김(재접속 가능) — 보통 no-op
   onPlayerReturn(playerId: string): void;  // 복귀
   onPlayerRemoved(playerId: string): void; // 영구 추방 — 상태에서 깔끔히 제거
   isOver(): GameResult | null;
+  readonly endVote?: EndVoteHooks;         // 끝내기 투표가 있는 게임만 (아래)
 }
 ```
    - 규칙·검증·랜덤은 **서버만**. 랜덤은 주입된 seed 기반 `Randomizer`만 쓴다(테스트 재현성).
@@ -319,11 +319,18 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
    - **추방(`onPlayerRemoved`)이 phase 전이를 막으면 안 된다.** 어떤 phase가 **특정 액션으로만** 다음으로 넘어간다면(예: `tax`는 `taxReturn`으로만, `declare`는 `declare`로만), **그 액션의 주체를 추방했을 때 진행 조건을 재확인**해 다음 phase로 넘겨야 한다. 안 하면 아무도 행동할 수 없어 **영구 정지**한다. (정지 탈출 로직을 헬퍼로 빼고 정상 경로·추방 경로 둘 다 거기로 보낸다.)
    - **phase 임계 매핑은 "설정하는 순간" 스냅샷한다.** 받는이↔주는이 짝, 타깃, 턴 순서 같은 걸 나중에 **가변 상태(`this.order` 등)에서 재계산하지 마라** — 추방이 그 상태를 바꿔 매핑이 깨진다(엉뚱한 사람에게 반환되거나 상대를 못 찾아 정지). 짝을 만들 때 배열로 박아두고 그 스냅샷만 읽는다.
    - **유령 참조를 남기지 않는다.** 추방된 플레이어를 가리키는 `leadId`/`currentPlay`/현재턴/타깃이 `getPublicState()`에 남지 않게 정리한다(§4-F 체크).
-   - **종료 투표는 `EndVote`(`server/src/games/endVote.ts`)를 쓴다 — 직접 세지 않는다.** 모듈은 `new EndVote(() => 접속 중인 좌석 id들)`을 들고
-     `propose`/`vote`/`recount`(끊김·복귀 때)/`removePlayer`(추방 때)의 결과(`"passed"|"rejected"|"open"|"none"`)만 처리한다. 과반은 접속 인원 기준의 엄격 과반,
-     거절되면 30초 쿨다운, 제안자가 추방되면 쿨다운 없이 닫힌다. 화면 타입은 공용 `EndVoteView` 하나다.
+   - **끝내기 투표는 방이 센다 — 게임은 `endVote: { canPropose(playerId), finish() }` 훅만 단다.** 방(`TableEndVote`)이 `room:proposeEnd`·`room:voteEnd { agree }`를 받아
+     좌석·접속 인원으로 세고(엄격 과반), 끊김·복귀·추방·기권마다 다시 센다(추방은 모듈의 `onPlayerRemoved`보다 **먼저** 센다). 거절되면 30초 쿨다운, 제안자가 추방되면 쿨다운 없이 닫힌다.
+     `canPropose`는 그 게임만의 "지금은 안 됨"(설정 단계·라운드 조건 등)을 `voteRefusal(message, key)`로 돌려준다. 통과하면 `finish()`를 한 번 부른다(점수가 있으면 결과, 없으면 `canceled`).
+     표는 그 판의 좌석만 낸다(경주에서 이미 끝낸 사람도 좌석이라 낸다). 관전자의 표·엇갈린 제안/표는 STALE. 공개 상태는 방이 `activeGame.endVote`·`endVoteCooldownUntil`로 얹는다(화면 타입 `EndVoteView`).
+     봇 규약은 `Conformance`의 `vote: true`가 훅과 맞는지까지 본다.
    - **아무것도 바꾸지 않는 액션은 `fail("STALE_ACTION")`이다** — `ok()`를 돌려주면 방이 브로드캐스트하고 `actionSeq`를 올린다.
-     시간이 남은 체스 `flag`, 아직 안 끝난 오목·올아웃·업스테이지·타일 `timeout`, 두 번째 [다음 라운드]·[시작]이 그렇다(클라이언트는 STALE을 조용히 삼킨다).
+     아직 안 끝난 올아웃·업스테이지 `timeout`, 시간 전·두 번째 룰렛 `reveal`, 두 번째 [다음 라운드]·[시작]이 그렇다(클라이언트는 STALE을 조용히 삼킨다).
+     시계로 끝나는 건 방 시계(`tick`)가 한다 — 체스·오목은 클라이언트가 시간 초과를 보고하지 않는다(`chess:flag`·`gomoku:timeout` 없음).
+   - **1:1 대국의 제안은 `DuelOffers`**(`server/src/games/duelOffers.ts`): 무승부 제안·무르기 요청(모양 `{ from }`, 한 자리에서 쪽마다 한 번)·접속 끊김 승 청구.
+     상대 제안이 열려 있을 때 나도 제안하면 합의다(두 게임 같음). 끝난 이유는 추방=`kicked`, 오래 끊김 청구=`disconnect`(두 게임 같은 이름).
+   - **순서가 중요한 짝은 공개 상태에 스냅샷으로 싣는다**: 업스테이지 `taxPairs`(세금 단계 = 지금 짝, 벌칙 있는 `handEnd` = 다음 판 짝). 화면은 그걸 읽고 다시 계산하지 않는다.
+   - **"낼 수 있나"는 공용 판정 하나**: 올아웃 `alloutSetRefusal`·`alloutHasLegalPlay`, 업스테이지 `upstageFollowRefusal`·`upstageCanFollow`(`shared/src/games/*Rules.ts`). 서버와 화면이 같은 함수를 쓴다 — 거절 키(`detail.key`)도 같다.
    - **선택 훅**(`GameModule.ts`): `isInSetup()`(설정 단계인지 — 방이 phase 문자열을 추측하지 않는다) ·
      `finishEarly("notEnoughPlayers")`(인원이 최소 밑으로 떨어졌을 때 점수가 있으면 결과로, 없으면 `canceled`) · `forfeit(playerId)`(카탈로그 `forfeit: "module"`인 게임의 기권 — 스도쿠·루프=포기, 체스·오목=기권패).
    - **좌석이 카탈로그 `minPlayers`보다 적어지면 방이 게임을 끝낸다**(추방·나감·기권 뒤 `afterSeatLoss` → `enforceMinPlayers`): `finishEarly`가 있으면 그걸 부르고, 그래도 게임이면 로비로 보내며
@@ -334,11 +341,12 @@ interface GameModule<TOptions, TPublicState, TPrivateState> {
 5. `server/tests/`에 봇 테스트 추가(2~10명이 한 판을 끝까지 도는지). **추방/재접속 엣지를 반드시 포함**한다: phase 도중(특히 액션 대기 phase) 주체 추방 → 정지하지 않고 진행하는지, 끊김 중 투표가 데드락하지 않는지 회귀 테스트로 박는다.
 
 ### (C) 클라이언트 표시 메타 + 다국어
-6. `client/src/design/games.ts` — `GAME_META`에 `foo: { glyph }` + `GAME_ORDER`에 추가.
+6. `client/src/games/foo/manifest.ts` — `fooManifest: GameManifest`(`screen` 로더, `glyph`, `keyLine`, `thumb`, 필요하면 `adult`·`resultScreen`·`lobbySetup`+`rememberedOptions`·`resultView`)를 만들고
+   `games/manifests.ts`의 `GAME_MANIFESTS`에 한 줄 넣는다(그 자리가 목록 순서다). 표시 메타·레지스트리·라우팅은 여기서 나온다.
 7. `client/src/i18n/index.ts` — `ko`·`en` 둘 다에 `game.foo`, 그리고 고르기 카드·상세 시트가 읽는
    `gametime.foo`(대략 시간) · `howto.foo.1`~`3`(게임 방법 3줄, "~합니다" 문장) 추가. 한 줄 꼬리표·태그라인은 만들지 않는다.
    전체 규칙 `<prefix>.rules.pN`도 "~합니다" 문장으로 쉽게 풀어 쓴다. 규칙이 너무 긴 게임(체스·렌주)은 `<prefix>.rules.link`·`.rules.linkLabel`로 외부 규칙 페이지를 단다(룰 시트·상세 시트 맨 아래).
-   3줄 중 반직관 규칙이 몇 번째인지는 `room/gameInfo.ts`의 `KEY_LINE`에 적는다(굵게 표시). 19+ 게임은 `ADULT_GAMES`에 넣는다.
+   3줄 중 반직관 규칙이 몇 번째인지는 매니페스트 `keyLine`에 적는다(굵게 표시). 19+ 게임은 매니페스트에 `adult: true`.
 
 ### (D) 게임 화면 — 게임 틀 위에 (테마-세이프)
 
@@ -385,9 +393,10 @@ export const FooGameScreen = ({ roomState, privateState, currentPlayerId }: Game
   );
 };
 ```
-   - **설정 단계**가 있으면 공개 상태의 `phase`를 `"setup"`으로 두고 `<SetupStage gameId isHost summary>` 안에 `SetupRow`/`ChoiceGroup`을 넣는다.
-     그러면 틀이 방장의 옵션을 대화상자 같은 카드로 감싸 머리에 ✕(설정 닫기 = `room:returnToLobby`, 로비 고르기 시트가 열린다)를 달고,
-     ⋯ 메뉴에 [다른 게임]을 넣는다. 설정 화면에는 [규칙 전체 보기]·[다른 게임] 링크를 두지 않는다(규칙은 상단바 `?`). 시작 버튼은 `dock`에.
+   - **설정 단계**가 있으면 공개 상태의 `phase`를 `"setup"`으로 두고 `GameFrame` 대신 `<SetupFrame {...frame} isHost summary start={{ type, payload, disabled?, className? }} hostStatus?>`를 그리고
+     그 안에 `SetupRow`/`ChoiceGroup`을 넣는다. `SetupFrame`이 상태 줄(방장 "게임 설정"·참가자 "방장 설정 중"), 방장의 옵션 카드(머리 ✕ = 설정 닫기,
+     `room:returnToLobby` 후 고르기 시트), 룰 미리보기, 도크의 [시작]을 그리고 [시작]을 서버 답(ack·거절·5초)까지 잠근다(`gated`). 게임이 [시작]·상태 줄을 따로 만들지 않는다.
+     설정 화면에는 [규칙 전체 보기]·[다른 게임] 링크를 두지 않는다(규칙은 상단바 `?`).
    - **관전자**(늦게 온 사람·'이번 판은 구경')는 `roomState.players`에 없고 비밀 상태도 못 받는다. 틀이 '관전 중' 칩을 달고
      비밀 칸·도크를 떼지만, **게임 코드가 `privateState`가 `null`이어도 죽지 않아야 한다.** 방장 여부는 `isActingHost()`로 본다
      (`roomState.players[id]?.isHost`로 보면 관전 중인 방장의 설정 화면이 사라진다).
@@ -395,9 +404,10 @@ export const FooGameScreen = ({ roomState, privateState, currentPlayerId }: Game
      그래야 방장의 좌석 메뉴(재촉·건너뛰기·내보내기)가 사라지지 않는다.
    - **손패 게임**은 `useHandCover()` + `HandCover`로 앱 복귀 시 손패를 가린다(`secret_covered`). 손패를 언마운트하면 안 되는 게임(드래그 상태·fit)은
      `privateCover`로 덮는다(타일).
-   - **차례 시간이 없는 대기**(무제한·왕게임)에서 방장의 재촉·건너뛰기는 틀이 `roomState.turnWait`로 단다. 게임이 자기 건너뛰기를 가지면 `hostWait={false}`.
-9. 게임 CSS — `games/foo/foo.css`에 `.scr--foo …` 스코프로, **생성된 의미 토큰만** 써서 한 번만 쓴다. `main.tsx`의 `frame.css` 아래에 import하고
-   `design/design.test.ts`의 `GAME_CSS`에 넣는다(색 리터럴·없는 토큰을 잡아 준다).
+   - **차례 시간이 없는 대기**(무제한·왕게임)에서 방장의 재촉·건너뛰기는 틀이 `roomState.turnWait`로 단다. 게임이 자기 건너뛰기를 가지면 `hostWait={false}`
+     (왕게임: ⋯ [건너뛰기]가 유예 없이 바로 넘기므로 틀의 끊김 시계·늦은 [건너뛰기]를 끈다).
+9. 게임 CSS — `games/foo/foo.css`에 `.scr--foo …` 스코프로, **생성된 의미 토큰만** 써서 한 번만 쓴다. `main.tsx`의 `frame.css` 아래에 import한다
+   (캐스케이드 순서 때문에 import는 손으로 적는다 — 빠지면 `assembly.test.ts`가, 색 리터럴·없는 토큰은 `design.test.ts`가 `games/` 아래 CSS를 전부 훑어 잡는다).
 ```css
 .scr--foo .foo-table { display: grid; place-items: center; gap: var(--space-block); }
 .gf[data-band="landscape"].scr--foo .foo-table { gap: var(--space-inline); }   /* 크기별 배치는 data-band로 */
@@ -406,16 +416,21 @@ export const FooGameScreen = ({ roomState, privateState, currentPlayerId }: Game
 ```css
 [data-theme="arcade"] .scr--foo .foo-piece img { image-rendering: pixelated; }
 ```
-11. `client/src/games/registry.tsx` — `GAME_SCREENS` 맵에 한 줄 추가. (App.tsx는 이 맵을 보고 자동 렌더하므로 라우팅 분기를 직접 손대지 않는다.)
+11. 매니페스트(6)의 `screen`이 화면 등록이다. (App.tsx는 매니페스트를 보고 자동 렌더하므로 라우팅 분기를 직접 손대지 않는다.)
 ```tsx
-export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
-  kinggame: () => import("./kinggame/KingGameScreen").then((m) => m.KingGameScreen),
-  foo: () => import("./foo/FooGameScreen").then((m) => m.FooGameScreen), // ← 한 줄 추가 (정적 import 금지)
+export const fooManifest: GameManifest = {
+  id: "foo",
+  screen: () => import("./FooGameScreen").then((m) => m.FooGameScreen), // 정적 import 금지
+  glyph: "◆",
+  keyLine: 2,
+  thumb: true,
 };
 ```
-   - 게임 화면은 **게임별 청크**로 나뉜다(홈 화면이 게임 13개 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
-     전부 미리 받아 두고, 받은 화면은 `useGameScreen`이 동기로 그린다. 여기서 게임 화면을 정적 import 하면 그 게임이 다시 본 번들에 들어간다.
-   - 결과 화면: 순위가 있는 게임은 공용 `ResultsScreen`이 그린다. 문구를 바꿔야 하면 `GAME_RESULT_VIEWS`에 뷰를 넣는다
+   - 게임 화면·로비 옵션 카드·결과 문구는 **각자 청크**다(홈 화면이 게임 코드를 미리 받지 않는다). 방에 들어오면 `preloadGameScreens()`가
+     전부 미리 받아 두고, 받은 것은 `useLoaded`가 동기로 그린다. 매니페스트에서 화면·카드·결과 문구를 정적 import 하면 그 코드가 다시 본 번들에 들어간다
+     (`rememberedOptions`만 동기다 — 작은 `options.ts`에서 읽는다). 공유 패키지(`@oneshot/shared`)는 `sideEffects: false`라 쓰지 않는 표는 빠지지만,
+     **한 모듈은 한 청크에만 들어간다** — 로비가 옵션 값만 필요하면 그 값을 엔진과 다른 파일에 둔다(`chessOptions.ts`·`gomokuOptions.ts`가 선례).
+   - 결과 화면: 순위가 있는 게임은 공용 `ResultsScreen`이 그린다. 문구를 바꿔야 하면 `games/foo/results.ts`에 뷰를 만들고 매니페스트 `resultView`로 단다
      (뷰는 줄마다 값·보조 값을 바꾼다 — 스도쿠 `games/sudoku/results.ts`는 완성 시간·"탈락"·채운 칸 수. 협동 게임이면 `hideChampion: true`로 트로피·꼴찌·순위를 뺀다).
      결과 버튼 규칙은 §9-6.
 
@@ -434,7 +449,7 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 - [ ] `onPlayerRemoved`에서 추방된 플레이어의 흔적(번호·좌석·타깃·`leadId`·`currentPlay`)이 public state에 **유령으로 남지 않는다**.
 - [ ] **액션 대기 phase(tax/declare/투표 등)에서 그 주체를 추방해도 게임이 정지하지 않는다** — 진행 조건을 재확인해 다음 phase로 넘긴다(§4-B 견고성).
 - [ ] phase 임계 매핑(교환 짝·턴 순서 등)은 **가변 상태에서 재계산하지 않고 스냅샷**을 읽는다.
-- [ ] 투표·정족수는 **접속 인원** 기준이다(끊김 추적). 한 명 끊겨도 데드락하지 않는다. 종료 투표는 `EndVote`를 쓴다.
+- [ ] 투표·정족수는 **접속 인원** 기준이다(끊김 추적). 한 명 끊겨도 데드락하지 않는다. 끝내기 투표는 방의 것을 쓴다(`endVote` 훅만).
 - [ ] 아무것도 안 바꾸는 액션(이미 지난 시간 초과 신호, 두 번째 [다음]·[시작])은 `STALE_ACTION`으로 답한다(§4-B).
 - [ ] 카탈로그에 `forfeit`(`"module"|"remove"|"none"`)을 정했다. `"module"`이면 `forfeit()` 훅을 단다. 설정 단계가 있으면 `isInSetup()`을 단다.
 - [ ] `server/tests/Conformance.test.ts`의 `SPECS`에 이 게임의 봇(액션 후보 목록)을 넣었고 통과한다 — 안 넣으면 "covers every available game"이 실패한다.
@@ -445,10 +460,10 @@ export const GAME_SCREENS: Partial<Record<GameId, GameScreenLoader>> = {
 ### (G) 테마별 자산(썸네일·글리프) — 규격 + 생성 프롬프트
 
 게임 카드·상세·선택된 게임 칸은 **썸네일 PNG**(48px 이상)를, 작은 자리는 **인라인 글리프 SVG**를 쓴다. 둘 다 두 테마 모두 만든다.
-**썸네일이 있는 게임은 `design/games.ts`의 `GAME_THUMB_IDS`에 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
-글리프도 없으면 `GAME_META.glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
+**썸네일이 있는 게임은 매니페스트에 `thumb: true`를 적는다.** 거기 없는 게임은 PNG를 요청하지 않고(404 없음) 인라인 글리프,
+글리프도 없으면 매니페스트 `glyph` 글자로 그려진다 — 임시 상태일 뿐, 출시 전에 채운다.
 지금은 13개 게임 모두 두 테마 썸네일이 있다(스톱워치·루프는 팝도 Claude가 PIL로 그렸다 — 사용자가 생성 이미지로 바꿀 수 있다). 새 게임은 두 테마 PNG를 넣고
-`node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 `GAME_THUMB_IDS`에 추가하면 끝이다.
+`node scripts/optimize-images.mjs`(PNG → WebP, `cwebp` 필요)를 돌린 뒤 매니페스트에 `thumb: true`면 끝이다. 글리프는 판매 중인 게임이면 필수다(`gen-icons.mjs`가 카탈로그를 읽고 없으면 멈춘다).
 아케이드 썸네일은 이미지 생성보다 **픽셀을 직접 찍는 편이 낫다**(사용자 결정, 스도쿠·체스·오목이 선례 — 32×32 문자 지도를 nearest-neighbor로 512까지 확대).
 팝은 이미지 생성 결과를 받아 배경을 정확히 `#E6E0FF`로 맞추고, 생성기 워터마크를 지우고, 피사체 최대 변 408px로 가운데 맞춘다. 목록과 파일이 어긋나면(파일만 있거나 목록에만 있으면) `design.test.ts`가 실패한다.
 
@@ -489,8 +504,10 @@ blur or glow, crisp square pixels, no anti-aliasing, no gradients. Retro arcade 
 14. **여정 e2e 스펙(`e2e/tests/<id>.spec.ts`)을 함께 만든다 — 이제 모든 게임이 갖고 있고, 새 게임도 예외가 아니다.**
     최소 세트: 시작→핵심 액션→진행이 서버에 반영되는가 + **비밀 정보 격리**(역할/패/제시어가 다른 플레이어
     화면에 *없다*는 부정 단언까지) + 그 게임 고유 제스처/투표 여정. 선례: `kinggame`·`liar`·`upstage`·`dice`·`allout-auto`·`rummikub`·`sudoku`·`chess`·`gomoku`·`stopwatch`·`loop`.
-15. **관전자로도 한 번 들어가 본다.** 게임이 도는 중에 다른 컨텍스트로 `/r/CODE`에 들어가 [구경하며 기다리기] →
+15. **관전자로도 한 번 들어가 본다.** 게임이 도는 중에 다른 컨텍스트로 `/r/CODE`에 들어가 [관전하며 대기] →
     `.gf[data-watching="1"]`, 나 표시 0개, 도크·비밀 칸 0개, 콘솔 오류 없음. (`privateState`가 `null`인 경로는 여기서만 밟힌다.)
+    e2e는 `joinAsSpectator(browser, code)` + `expectWatching(page, problems)`(`helpers/room.ts`)로 쓰고, 비밀이 있는 게임은
+    플레이어의 역할·제시어·패가 관전자 DOM에 *없다*는 단언을 더한다. 선례: 왕게임·라이어·룰렛·올아웃·업스테이지·스톱워치·루프·체스 스펙과 `room-spectators`(주사위·오목).
 
 **로컬 멀티플레이(3인) 테스트 요령** — 한 브라우저 프로필에서도 3명을 앉힐 수 있다(이전 "불가" 추정은 틀렸다):
 - 식별은 `localStorage`의 `oneshot.reconnectToken` 하나로 결정된다. 앱은 부팅 시 그 토큰으로 자동 `reconnect()`하므로, 새 탭이 같은 토큰을 읽으면 **같은 플레이어로 합류**해버린다.
@@ -521,7 +538,7 @@ blur or glow, crisp square pixels, no anti-aliasing, no gradients. Retro arcade 
 - [ ] **드래그·홀드가 있으면 §7**: 드롭 실패 시 원위치 · `pointercancel`/Esc 취소 · 탭 대체 경로 · 비활성 버튼이 이유를 말하는가? 제스처를 **시간 수열로 계측**해 e2e에 박았는가?
 - [ ] 게임 규칙/검증/비밀정보가 서버에만 있는가? (§4-F 보안 체크리스트 통과?)
 - [ ] **추방/끊김 견고성**: 액션 대기 phase에서 주체 추방 시 정지 안 함 · 유령 참조 없음 · 투표는 접속 인원 기준? 회귀 테스트 추가했는가? (§4-B)
-- [ ] 게임 화면을 `GAME_SCREENS`(registry.tsx)에 등록했는가? (App.tsx 직접 분기 X)
+- [ ] 매니페스트를 만들고 `games/manifests.ts`에 넣었는가? (App.tsx 직접 분기 X, `assembly.test.ts` 통과)
 - [ ] `coming_soon`/`available` status를 의도대로 설정했는가? (available만 노출)
 - [ ] typecheck + 서버 테스트 + **클라이언트 빌드** 통과?
 - [ ] **2 테마 × 2 언어 + `/_states` + 모바일 폭** 확인?
@@ -554,7 +571,10 @@ blur or glow, crisp square pixels, no anti-aliasing, no gradients. Retro arcade 
 - 여정 e2e는 버튼 클릭 헬퍼만 재사용하지 말고 **Enter 경로·URL 대조·클립보드 읽기**를 섞는다. 같은 헬퍼만 돌리면 사각지대가 모든 스펙에 복제된다.
 - 여정 버그를 고치면 그 여정을 **e2e로 박제**한다(`e2e/tests/home-enter.spec.ts`, `lobby-copy.spec.ts`가 선례).
 - 방 수준 여정의 선례: `room-host.spec.ts`(나가기·방장 넘기기) · `room-spectators.spec.ts`(구경·시작 잠금·게임 중 입장) ·
-  `room-resume.spec.ts`(이어하기·옛 기기·재촉·건너뛰기). 공용 헬퍼는 `e2e/tests/helpers/room.ts`.
+  `room-resume.spec.ts`(이어하기·옛 기기·재촉·건너뛰기) · `room-network.spec.ts`(서버 재시작 → '끝난 방', 답 없는 매치메이크 → 35초 안에 포기, 끊긴 채 나가기, [한 판 더] 메시지 하나). 공용 헬퍼는 `e2e/tests/helpers/room.ts`
+  (`createRoom`·`joinRoom`·`openSeats`·`gameContext`(전체화면 끔)·`closeAll`·`pickGame`(좁은 화면의 옵션 시트까지)·`openRoomMenu`·`openGameMenu`·`duelRequest`·`joinAsSpectator`·`expectWatching`·`toast`) —
+  스펙에 사본을 만들지 않는다. 새 헬퍼는 두 스펙 이상이 쓸 때만 여기에 넣는다.
+- **소켓을 끊는 여정은 `context.routeWebSocket`으로 소켓을 쥐고 닫는다**(`room-network.spec.ts`의 `wireLink`). colyseus.js가 먼저 Node식 `new WebSocket(url, {headers})`를 시도하므로, 가로챈 소켓이 브라우저처럼 그 자리에서 던지게 감싼다(안 감싸면 입장이 조용히 멈춘다).
 - **"연결이 끊긴 사람"은 `page.goto("about:blank")`로 만든다.** `context.setOffline(true)`는 이미 열린 웹소켓을 끊지 않는다.
 - 시간 유예가 있는 여정(건너뛰기 10초, 재촉 60초)은 `test.setTimeout`을 늘리고 실제로 기다린다 — 서버 시계를 속이는 스위치는 없다.
 
@@ -784,10 +804,12 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 
 | 동작 | 메시지 | 자리 | 화면 |
 |---|---|---|---|
-| **방 나가기**(⋯ 메뉴, 결과 화면, 게임 틀) | `room:leave` → 서버가 `room:left` + 닫힘 코드 4009 | 없어진다(영구) | 홈, URL `/`, 토큰 삭제 |
+| **방 나가기**(⋯ 메뉴, 결과 화면, 게임 틀) | `room:leave` → 서버가 닫힘 코드 `left`(4104)로 닫는다(이벤트 없음) | 없어진다(영구) | 홈, URL `/`, 토큰 삭제 |
 | **기다리지 않고 홈으로**(재연결 배너) · 탭 닫기 · 네트워크 끊김 | 소켓만 닫힘 | 남는다(끊김 상태) | 같은 이름으로 **이어하기** 가능 |
 
 - 스토어는 `leaveRoom()`(영구)과 `leave()`(소켓만)로 나뉜다. 헷갈리게 섞지 않는다.
+- **연결이 끊긴 채로 [방 나가기]**(확인 창을 연 채 끊겼거나, 1.5초 안에 `left`로 안 닫힘): 화면은 바로 홈으로 가고, 토큰을 `localStorage`의 `oneshot.pendingLeave`에 남긴 뒤
+  입장 옵션 `{ roomCode, reconnectToken, leave: true }`로 방에 알린다 — 지금 한 번, 그리고 **켤 때마다** 방이 받거나 방이 없어질 때까지. 서버는 그 자리를 접속시키지 않고 바로 내보낸다(알림은 `player_left` 하나, 토큰은 그 뒤 무효).
 - 방장이 나가면 **들어온 순서로 다음 사람**이 방장이 된다(`successorOf()`). 확인 창이 "진행은 ○○에게 넘어가요"라고 미리 말한다.
 - 마지막 사람이 나가면 방이 닫힌다.
 
@@ -809,9 +831,13 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
   "타일은 8명까지 · 지금 11명 / 3명이 구경해야 시작돼요" + `구경 n / 3명` + [이번 판은 구경] 토글.
 - 구경 중인 사람은 로비 좌석에 눈 표시가 붙고(좌석 배치가 바뀌어 상태 글자가 안 보여도 남는다), 참가자 제목 옆에 "구경 중 n명"이 뜬다.
 - 1:1 게임(체스·오목)은 3명 이상이어도 **시작이 잠기지 않는다**: 아무도 안 골랐으면 방장 + 먼저 들어온 사람이 두고 나머지는 자동 관전이다
-  (서버 `tableFor`). 고르기 목록에는 "2명 대국 · n명 관전"으로 뜬다. 방장은 로비 카드의 멤버 칩으로 두 사람을 바꾼다(`games/chess/duel.tsx`의 `LobbySetupCard`, 같은 `room:sitOut`).
-- 로비 설정 카드(스도쿠·체스·오목)는 **게스트에게도 읽기 전용으로 보인다.** 고른 옵션은 방 상태 `selectedGameOptions`에 있고,
+  (서버 `tableFor`). 고르기 목록에는 "2명 대국 · n명 관전"으로 뜬다. 방장은 로비 카드의 멤버 칩으로 두 사람을 바꾼다(`games/duel/DuelLobby.tsx`의 `DuelLobbyCard`, 같은 `room:sitOut`).
+- 로비 설정 카드(스도쿠·루프·체스·오목)는 껍데기 하나(`games/lobbySetup.tsx`의 `LobbySetupCard`, e2e는 `.ls-card[data-game=<id>]`·`.ls-card__edit`·`.ls-card__chips`, 방장 시트 `.ls-sheet`)이고 **게스트에게도 읽기 전용으로 보인다.** 고른 옵션은 방 상태 `selectedGameOptions`에 있고,
   카드는 방 값과 다를 때만 `room:selectGame`을 보낸다(마운트할 때마다 보내면 [한 판 더] 직후 `GAME_ALREADY_RUNNING` 토스트가 뜬다 — 실제로 그랬다).
+  **고를 때 이 탭이 기억하는 옵션을 같이 싣는다**: `room:selectGame`은 `games/registry.tsx`의 `selectGameMessage(gameId)`로 만든다(로비 고르기, 홈에서 게임을 열고 방 만들기). 새 로비 옵션 게임은 `GAME_REMEMBERED_OPTIONS`에 한 줄 넣는다.
+- **새 방은 아무 게임도 고르지 않은 채 시작한다**(`selectedGameId: null`). 로비 카드는 '게임 미선택' + 방장에게 [게임 고르기](1차, 폰·태블릿 — 넓은 화면은 옆 목록), 시작은 "게임 선택 필요"로 잠기고 참가자는 "방장 게임 선택 중"을 본다.
+  `selectedGameId`를 읽는 곳은 `null`을 견뎌야 한다(결과 화면·참여 미리보기 포함).
+- **오래 끊긴 사람은 자동으로 구경한다**: 게임을 시작할 때 60초 이상 끊겨 있던 멤버(`LONG_DISCONNECTED_MS`)는 이번 판을 쉰다. 그 때문에 최소 인원이 모자라면 아무도 쉬게 하지 않는다. 게임이 끝나면 다른 구경처럼 풀린다.
 
 ### 9-4b. 기권 (`room:forfeit`)
 
@@ -836,19 +862,22 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 - 홈·참여의 1차 버튼은 비워 둔 채로 **잠그지 않는다**: 누르면 이유("닉네임 필요")를 보여 주고 그 칸에 포커스를 준다(Enter도 같다).
 - **친 이름이 끊긴 자리와 같으면**(`resumeCandidate`) 카드가 묻는다: [이어하기](1차, Enter) / [새로 참여](2차, "새로 들어오면 민수2로 앉아요").
   이어하기는 `join`에 `resume: true`를 붙인다. 홈의 코드 칸으로 들어와도 같은 이름이면 참여 화면으로 보내 같은 질문을 한다.
-- 이어받으면 **옛 기기의 토큰은 보통 재접속에는 무효**가 된다. 옛 기기는 `room:takenOver` 이벤트(소켓이 살아 있을 때) 또는 재접속 거절(닫힘 코드 4008)로
+- 이어받으면 **옛 기기의 토큰은 보통 재접속에는 무효**가 된다. 옛 기기는 닫힘 코드 `takenOver` 4103(소켓이 살아 있을 때도, 재접속이 거절될 때도 같다)으로
   `SEAT_TAKEN_OVER` 상태 페이지('다른 기기에서 이어하고 있어요')에 떨어진다. 자리를 되뺏는 재연결 루프를 돌리지 않는다.
 - **되찾기(reclaim)**: 밀려난 토큰은 그 멤버가 방에 있는 동안 **되찾기 토큰**으로만 살아 있다. 입장 옵션 `{ roomCode, reconnectToken, reclaim: true }`로 들어오면
-  자리를 돌려받고, 나중 기기는 `room:takenOver` + 4008로 닫힌다. **되찾을 수 있는 건 그 자리의 원래 토큰(`reclaimHashes[0]`)뿐이다** — 이어받았다가 다시 밀려난 토큰은
+  자리를 돌려받고, 나중 기기는 `takenOver` 4103으로 닫힌다. **되찾을 수 있는 건 그 자리의 원래 토큰(`reclaimHashes[0]`)뿐이다** — 이어받았다가 다시 밀려난 토큰은
   절대 못 되찾는다(이름을 가로챈 사람이 탭을 닫은 뒤 주인이 새 폰으로 이어받으면, 가로챈 사람은 그 폰에서 자리를 못 뺏는다). 원래 토큰이 되찾으면 그 뒤의 토큰은 전부 죽는다.
   `reclaim` 없는 보통 재접속은 여전히 `SEAT_TAKEN_OVER`다. 되찾으면 전원에게 `seat_reclaimed` 알림. 추방·나가기로 멤버가 사라지면 되찾기도 사라진다.
-- **한 방의 멤버는 40명까지**(`MAX_ROOM_MEMBERS`) — 새 입장만 막고(`ROOM_FULL`, 닫힘 4000) 이어하기·재접속은 막지 않는다.
+- **한 방의 멤버는 40명까지**(`MAX_ROOM_MEMBERS`) — 새 입장만 막고(`ROOM_FULL`, 닫힘 `joinRejected` 4100) 이어하기·재접속은 막지 않는다.
+  꽉 찬 방에 새 사람이 오면 **그때만** 판에 앉아 있지 않은 멤버 중 가장 오래 끊긴 한 명을 내보내고(`player_left`) 자리를 준다. 끊긴 사람이 없으면 `ROOM_FULL`. 40명 미만에서는 끊긴 자리를 지우지 않는다.
 - **⚠️ 서버가 `onJoin`에서 거절한 입장은 오류 이벤트가 클라이언트에 도착하지 않는다**(핸드셰이크가 끝나기 전에 닫힌다).
-  닫힘 코드만 온다 → `ColyseusRoomTransport.joinOrExplain`이 코드(4000·4008)를 오류 이벤트로 되돌린다. 새 거절 사유를 만들면 닫힘 코드도 같이 만든다.
+  닫힘 코드만 온다 → 서버는 `joinRejected` 4100의 닫힘 이유에 `ErrorCode`를 싣고, 클라이언트는 `transport/closeCodes.ts`의 `refusalFor`로 `JoinRefusedError(code)`를 만든다. 새 거절 사유를 만들면 `NAMED_REFUSALS`에도 넣는다.
 
 ### 9-6. 결과 화면 버튼
 
 - **방장만** 다음 행동을 고른다: [다른 게임] + **[한 판 더](1차)**, 그 아래 [고르지 않고 로비로]. [한 판 더]는 `startBlock`이 있으면 잠긴다.
+- **[한 판 더]는 메시지 하나다: `room:replay`**(결과 단계·방장만, 아니면 `STALE_ACTION`·`HOST_ONLY`). 서버가 한 번에 로비를 거쳐 같은 게임을 시작하고, 시작이 막히면 결과 화면에 남은 채 이유를 보낸다.
+  1:1 대국의 흑백 바꾸기도 서버가 한다(`server/src/games/rematch.ts`: 체스 지정 색, 오목 `black` host↔guest). 클라이언트는 옵션을 고쳐 보내지 않는다.
 - 참가자는 "방장 선택 중" 한 줄 + [방 나가기]. ⋯ 메뉴는 로비와 같다(`RoomMenu`).
 - 루프(퍼즐 루프 방식)도 스도쿠와 같은 경쟁이다: 같은 문제(시드로 만든, 답이 하나뿐인 문제 — 보통은 추리만으로, 어려움은 가정이 필요)를 각자 판에서 풀고, 선이 답과 같아지는 순간 서버가 완성으로 친다. 진행 중에는 공개 상태에 "푸는 중/완성"만 있다(맞은 선 수를 보이면 한 줄씩 떠볼 수 있다). 투표로 끝나면 못 푼 사람은 맞은 선 − 틀린 선 순.
 - **경주 게임(스도쿠·루프)의 종료 방식**은 방장이 로비 옵션에서 고른다(`finish`: `"all"` 모두 끝날 때(기본) · `"first"` 1등이 나올 때, `shared/src/games/race.ts`).
@@ -865,15 +894,15 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 ### 9-7. 재촉·건너뛰기 (`roomState.turnWait`)
 
 - 서버가 "지금 누구를 기다리는지"를 준다: `actorId` · `since` · `disconnectedSince` · `timed` · `skipAllowedAt` · `nudgeAllowedAt`.
-- **차례 시간이 도는 대기(`timed`)에는 방장 버튼이 없다** — 시간이 지나면 서버가 알아서 넘긴다. 무제한 설정과 왕게임만 해당한다.
+- **차례 시간이 도는 대기(`timed`)에는 방장 버튼이 없다** — 시간이 지나면 서버가 알아서 넘긴다. 무제한 설정만 해당한다(왕게임은 자기 ⋯ [건너뛰기]가 바로 넘긴다 — 틀은 `hostWait={false}`).
 - 유예: 끊긴 사람은 10초 뒤 건너뛰기, 접속 중인데 가만히 있는 사람은 60초 뒤 재촉·건너뛰기(`SKIP_*_GRACE_MS`, 서버 강제).
 - 틀이 방장에게만 그린다: 상태 줄에 "민수 끊김" + `끊김 0:07` 시계 → 유예가 지나면 [건너뛰기], 접속 중이면 [재촉하기](+[건너뛰기]).
   좌석 메뉴에는 두 버튼이 **잠긴 채로 남은 시간과 함께** 먼저 보인다("건너뛰기 · 0:42") — 왜 지금 못 누르는지 말한다(§7-5).
 - 재촉(`room:nudge`)은 그 사람에게만 간다: 진동 + 토스트 "내 차례예요 · 방장이 기다려요". 건너뛰면 전원에게 `turn_auto` 알림이 간다.
 
-### 9-7b. 프로토콜 3 — ack·버전·이유
+### 9-7b. 프로토콜 4 — ack·버전·이유
 
-- **`ROOM_PROTOCOL_VERSION = 3`.** 입장 옵션의 `protocol`이 3보다 작거나 없으면 서버가 좌석을 잡기 전에 거절한다(`client.join`이 코드 **4010**·메시지 `CLIENT_OUTDATED`로 실패). 클라이언트는 이걸 "새 버전" 상태로 보여 준다.
+- **`ROOM_PROTOCOL_VERSION = 4`**(닫힘 코드 표·`room:replay`·`leave: true`, 끝은 이벤트 대신 닫힘 코드로). 입장 옵션(shared `RoomJoinOptions`)의 `protocol`이 4보다 작거나 없으면 서버가 좌석을 잡기 전에 거절한다(`client.join`이 코드 **4010**·메시지 `CLIENT_OUTDATED`로 실패). 클라이언트는 이걸 "새 버전" 상태로 보여 준다.
 - **`game:ack` `{ clientActionId, actionSeq }`**: 받아들여진 게임 액션(그리고 `room:forfeit`)마다 보낸 사람에게, **그 액션이 만든 `room:state` 다음에** 간다.
   `privateOnly` 액션(스도쿠 메모 등)도 ack를 받되 `actionSeq`는 그대로다. 거절·STALE에는 ack가 없다(오류 이벤트가 같은 `clientActionId`로 간다).
 - `game_canceled` 알림에 `reason: "vote" | "notEnoughPlayers" | "forfeit"`가 붙는다(`"forfeit"`이면 `playerId` = 기권한 사람).
@@ -884,8 +913,8 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 ### 9-8. 늦은 탭은 조용히 삼킨다 (`STALE_ACTION`)
 
 - 서버가 시간 초과로 대신 처리한 직후의 내 탭, 같은 `clientActionId`의 두 번째 전송은 `STALE_ACTION`으로 돌아온다.
-- **관전자의 게임 액션도 `STALE_ACTION`이다**(기권한 사람의 늦은 탭, 관전자 화면의 체스 `flag`·오목 `timeout`·룰렛 `reveal` 같은 시계 신호, 관전 중인 방장의 좌석 전용 동작).
-  클라이언트도 시계 신호는 색을 가진 사람·진행 중인 방장만, 룰렛 공개는 좌석이나 방장만 보낸다 — 방 시계(틱)가 어차피 처리한다.
+- **관전자의 게임 액션도 `STALE_ACTION`이다**(기권한 사람의 늦은 탭, 관전자의 룰렛 `reveal`·끝내기 투표, 관전 중인 방장의 좌석 전용 동작).
+  룰렛 공개는 좌석이나 방장만 보낸다 — 방 시계(틱)가 어차피 처리한다. 체스·오목의 시간 초과는 방 시계만 처리한다(클라이언트가 보내지 않는다).
   **토스트도 오류 화면도 없다.** 다만 그 id의 전송 중 잠금은 풀리고 `rejectSeq`가 올라간다(§7-5, §9-8b).
 - 액션에 `basedOnSeq: roomState.activeGame.actionSeq`를 실어 보내면 서버가 "옛 상태를 보고 누른 탭"을 가려낸다.
 - 설정 단계의 [시작]·업스테이지 [이 순서로 시작]을 두 번(또는 두 사람이 동시에) 눌러도 두 번째는 `STALE_ACTION`이다(`server/tests/DuplicateStart.test.ts`).
@@ -899,8 +928,15 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
   - `track` (기본 true) — 스토어의 `pendingActions`에 id를 올려 둔다. ack·같은 id의 오류·5초 중 먼저 오는 것이 내린다. 연타 입력(경주 칸, 룰렛 공개)은 `track: false`.
   - 화면: 버튼 잠금은 `const { busy, run } = useActionLock(); run("dice:roll", undefined, { gated: true })`. 낙관적 표시(체스·오목의 둔 수)는 id를 들고 `useActionPending(id)`로 본다.
     거절로 되돌릴 낙관적 층(스도쿠·루프·스톱워치 시계)은 `rejectSeq`(id가 있는 오류마다 증가)를 지켜본다. 옛 `errorSeq`·`useLockRelease`는 없다.
-- **종료 투표는 틀의 `useEndVote({ vote, cooldownUntil, seated, open, lockedReason, proposeType, voteType, currentPlayerId })`**가 ⋯ 항목(`menu`)과 밴드(`endVote`)를 같이 만든다.
-  찬성 수·정족수는 서버의 `agreeCount / connectedCount / needed`를 그대로 쓴다(화면이 roomState로 다시 세지 않는다). 투표가 열려 있으면 메뉴 항목은 숨고, 재제안 대기는 항목 아래 남은 초로 보인다.
+    낙관적 층은 **실제로 보낸 것만**(`sendGameAction`이 `null`이면 아무것도 안 얹는다) 얹고, **칸·선마다 따로 늙는다**(스도쿠 숫자 5초·메모 2.5초, 루프 선 5초 —
+    하나의 타이머를 다시 거는 방식은 계속 입력하는 동안 잃어버린 입력을 영원히 남겼다). 루프는 연결이 끊기면 층을 비우고 판을 잠근다(`loop/overlay.ts`).
+  - **서버 시각과 이 기기 시계는 다르다.** 스토어가 방 상태가 올 때마다 `updatedAt`으로 차이를 재고(최근 16개 중 최솟값, 재접속 때 초기화 — `app/serverClock.ts`),
+    `useServerSkew()`가 그 값(ms, 이 기기 − 서버)을 준다. 서버 시각(마감·`since`·쿨다운·룰렛 시작)을 `Date.now()`와 비교하기 전에 더한다.
+    틀은 `status.timerUntil`과 `turnWait`의 시각에 스스로 더한다 — 게임은 서버 시각을 그대로 넘기고, 이 기기 시계로 잰 값(왕게임 공개 대기)은 `- skew`로 넘긴다.
+- **방 메시지 중 ack를 받는 것**(`room:forfeit`·`room:proposeEnd`·`room:voteEnd`)은 `sendRoomAction(message)`로 보낸다 — 게임 액션처럼 `clientActionId`를 붙이고 `pendingActions`에 올린다.
+- **종료 투표는 틀의 `useEndVote({ roomState, currentPlayerId, open, lockedReason? })`**가 ⋯ 항목(`menu`)과 밴드(`endVote`)를 같이 만든다.
+  방 상태의 `activeGame.endVote`·`endVoteCooldownUntil`을 읽고 `room:proposeEnd`/`room:voteEnd`를 보낸다. 표를 낼 수 있는지는 "그 판의 좌석인가"(`roomState.players`)다.
+  찬성 수·정족수는 서버의 `agreeCount / connectedCount / needed`를 그대로 쓴다(화면이 다시 세지 않는다). 투표가 열려 있으면 메뉴 항목은 숨고, 재제안 대기는 항목 아래 남은 초로 보인다.
 - **기권은 틀이 단다.** 카탈로그 `forfeit`이 `"none"`이 아니고 내가 그 판의 좌석이면 ⋯ 메뉴에 `[data-item="forfeit"]` + 확인 창(`frame.forfeit.*`) → `room:forfeit`.
   게임은 `forfeit={{ available, inMenu?, label?, title?, body?, confirmLabel?, cancelLabel? }}`로 언제 되는지와 문구만 정한다(스도쿠·루프=`race.giveUp.*`, 체스·오목=`duel.resign.*`).
   넓은 화면의 대국 패널은 `DuelActions`가 같은 확인 창을 연다(`useFrame().openForfeit`). 게임이 기권 메뉴·확인 창을 따로 만들지 않는다.
@@ -913,12 +949,25 @@ UI를 갈아엎으면 옛 셀렉터·옛 라벨을 검증하던 스펙이 무더
 - **새 버전(4010 `CLIENT_OUTDATED`)**: 스토어가 재연결을 멈추고 한 번 새로고침한다(`app/freshBuild.ts`, 1분에 한 번, sessionStorage `oneshot.chunkReloadAt`).
   그래도 거절되면 `states.tsx`의 `outdated` 페이지("새 버전 준비됨" + [새로고침]). 재접속 토큰은 남겨서 새로고침하면 같은 자리로 돌아간다.
   자리가 없는 새 만들기·참여에서 거절되면 `outdatedNew`("새로고침 후 다시 시도") — 같은 자리로 돌아간다고 말하지 않는다.
-- **청크 받기 실패로 새로고침하는 건 지금 화면에 필요한 청크뿐이다**(`useGameScreen` → `loadNeededChunk`: 한 번 더 받아 보고 또 실패하면 `reloadForFreshBuild`).
+- **청크 받기 실패로 새로고침하는 건 지금 화면에 필요한 청크뿐이다**(`useLoaded` → `loadNeededChunk`: 한 번 더 받아 보고 또 실패하면 `reloadForFreshBuild`).
   방에 들어올 때 전부 미리 받는 `preloadGameScreens`와 테마 굵은 글꼴 CSS의 실패는 조용히 넘긴다. 전역 `vite:preloadError` 리스너는 두지 않는다(멀쩡한 화면에서 쫓겨난다).
-- **처음 켤 때의 재접속도 재시도한다**: 입장이 확인되기 전에 소켓이 끊기거나 요청이 실패하면 2초 간격으로 4번 더 해 보고, 그래도 안 되면 토큰을 버린다(방이 없으면 바로).
+- **자리 되찾기는 루프 하나다**(`app/seatLoop.ts`의 `runSeatLoop`, 켤 때 10초·끊겼을 때 30초에서 포기):
+  - 시도는 **한 번에 하나**(루프가 바뀌어도 앞 시도가 끝나야 다음이 나간다) — 같은 토큰의 소켓 두 개가 서로를 '이어받음'으로 닫는 일을 막는다.
+  - 시도마다 시간 제한이 있다: 매치메이크 요청 8초(XHR timeout으로 끊음) · 소켓이 `room:joined`를 받기까지 8초(소켓을 닫음). colyseus.js `join()`은 시간 제한도 취소도 없어서 쓰지 않는다.
+  - 포기한 뒤(또는 다른 입장이 시작된 뒤)에 늦게 앉은 시도는 조용히 나간다(`leaving` 표시) — 자리를 가져가지 않는다.
+  - 방이 없으면 바로 멈춘다(켤 때는 그 경로의 화면, 끊겼을 때는 `roomGone` '끝난 방' 페이지 + [새 방 만들기]/[홈으로]). 거절은 바로 최종이다.
+  - 429는 자리에 대한 판정이 아니다: 토큰을 남기고 10초 쉬었다 다시. 그 밖의 실패는 2초 뒤 다시.
+  - 포기해도 토큰을 남긴다: 켤 때는 연결 실패 토스트, 끊겼을 때는 `reconnectFailed` 페이지(그 [다시 시도]가 같은 토큰으로 다시 붙는다).
+- **앱이 다시 보일 때(`visibilitychange`)·`online` 때** 소켓에 `hello`를 보내 5초 안에 아무 답이 없으면 죽은 링크로 보고 되찾기 루프로 간다.
 - 방 만들기·참여가 HTTP 429(`RATE_LIMITED`)로 막히면 `error.RATE_LIMITED` 토스트("요청이 너무 잦음 · 잠시 뒤 다시 시도")를 띄우고 입력한 폼을 그대로 둔다.
-- **재시도를 멈추는 닫힘 코드는 최종 코드뿐이다**(4000 거절·4006 추방·4007 닫힘·4008 이어받음·4009 나감·4010 새 버전). 그 밖의 코드로 닫히면 스토어가 다시 붙는다.
-  입장 거절(4000)은 닫힘 이유에 `ErrorCode`를 싣는다(`ROOM_FULL`·`ROOM_NOT_FOUND`·`INVALID_NICKNAME`…) — 클라이언트가 그걸로 맞는 상태 페이지를 고른다.
+- **닫힘 코드는 shared `CLOSE_CODES` 한 표다**: `joinRejected` 4100 · `kicked` 4101 · `roomClosed` 4102 · `takenOver` 4103 · `left` 4104 · `serverRestart` 4105 · `createRefused` 4110 · `codeRequired` 4111 · `outdated` **4010**(옛 클라이언트도 알아들어야 해서 그대로).
+  영구적인 끝은 **닫힘 코드로만** 알린다(옛 `room:left`·`room:takenOver`·`ROOM_CLOSED` 이벤트는 없다). 클라이언트는 `transport/closeCodes.ts`의 `endForCloseCode`로 읽는다:
+  `kicked`·`roomClosed`·`left`·`takenOver`·`outdated`만 최종이고, `serverRestart`·Colyseus 4000·1006·모르는 코드는 전부 되찾기 루프로 간다.
+  4000은 서버 종료 때와 **내가 나갈 때** 둘 다 오므로, 전송은 내가 `leave()`를 부른 뒤의 닫힘을 `leaving` 표시로 걸러 보고하지 않는다.
+  입장 거절(4100)은 닫힘 이유에 `ErrorCode`를 싣는다(`ROOM_FULL`·`ROOM_NOT_FOUND`·`INVALID_NICKNAME`…) — 클라이언트가 그걸로 맞는 상태 페이지를 고른다.
+- 서버 이벤트는 스토어의 이벤트 표(`ServerEvent["type"]` 전부를 키로 가진 객체)로, 알림 문구는 `noticeText`의 빠짐없는 `switch`로 처리한다 — 새 이벤트·알림 종류를 만들면 타입 검사가 그 자리를 가리킨다.
+- 주소창은 스토어가 `room:state`를 받을 때 한 곳에서 맞춘다(`syncRoomUrl`). 방에서 나가는 길은 전부 `exitRoom` 하나를 지난다.
+- 오류 이벤트에는 `retryable`이 없다. 옛 `room:updateNickname`·`ROOM_EXPIRED`·`ERROR_MESSAGES`·`COLYSEUS_RECONNECT_WINDOW_SECONDS`는 지워졌다. 429 본문은 어디서나 `{ code: 429, error: "RATE_LIMITED" }`(shared `RATE_LIMITED_BODY`).
 - 게임이 바뀌면(`gameId:startedAt`) 스토어가 이전 비밀 상태를 지운다 — 새 게임 화면이 옛 판의 손패를 한 프레임도 받지 않는다.
 - 알림 토스트: `seat_reclaimed` "{name} 원래 기기로 복귀" · `player_forfeited` "{name} 기권"(본인에게는 안 뜸) · `game_canceled`의 `reason: "notEnoughPlayers"`는 "인원 부족으로 게임 종료", `"forfeit"`는 본인 "내 기권으로 게임 종료" / 다른 사람 "{name} 기권 · 인원 부족으로 게임 종료".
 - 연결이 끊기면 기권 확인 창은 저절로 닫힌다(⋯ 항목은 잠긴 채 남는다) — 눌러도 아무 일 없는 확인 버튼을 두지 않는다.

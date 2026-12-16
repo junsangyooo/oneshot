@@ -34,11 +34,11 @@ import {
   sudokuRow,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
-import type { ActionResult, GameEvent, GameModule } from "../GameModule";
-import { EndVote, type EndVoteOutcome } from "../endVote";
+import type { ActionResult, GameModule } from "../GameModule";
+import { type EndVoteHooks, voteRefusal } from "../endVote";
 import { generateSudoku } from "./sudokuGenerator";
 
-const ok = (events?: GameEvent[]): ActionResult => (events ? { ok: true, events } : { ok: true });
+const ok = (): ActionResult => ({ ok: true });
 // Pencil notes are private: only the sender's private state changes, so the
 // room answers the sender alone instead of re-broadcasting the whole board.
 const okPrivate = (): ActionResult => ({ ok: true, privateOnly: true });
@@ -93,7 +93,6 @@ type Board = {
 // is the way out, and finished players are still seated and can vote.
 export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState, SudokuPrivateState> {
   readonly id = "sudoku" as const;
-  readonly minPlayers = 1;
 
   private players: PublicPlayerState[] = [];
   private randomizer = new Randomizer("sudoku");
@@ -117,16 +116,9 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
 
   private result: GameResult | null = null;
 
-  // "Stop here" vote. The base is the CONNECTED players only (AGENTS §4-B):
-  // a dropped player cannot vote and must not deadlock it.
-  private readonly endVote = new EndVote(() => this.connectedIds());
-  private disconnected = new Set<string>();
   private stopped = false;
 
   start(input: { players: PublicPlayerState[]; options: SudokuOptions; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`Sudoku requires at least ${this.minPlayers} player`);
-    }
     // Options arrive from the client (merged over catalog defaults) — sanitize.
     const raw = (input.options ?? {}) as Partial<Record<keyof SudokuOptions, unknown>>;
     this.difficulty = SUDOKU_DIFFICULTIES.includes(raw.difficulty as SudokuDifficulty)
@@ -151,8 +143,6 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     this.finishers = 0;
     this.seq = 0;
     this.result = null;
-    this.endVote.reset();
-    this.disconnected = new Set();
     this.stopped = false;
   }
 
@@ -181,10 +171,6 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     // A late input that crossed the end of the game: stale, not an error.
     if (this.phase !== "play") return fail("STALE_ACTION", "이미 끝난 게임");
     switch (action.type) {
-      case SUDOKU_ACTIONS.proposeEnd:
-        return this.proposeEnd(playerId);
-      case SUDOKU_ACTIONS.voteEnd:
-        return this.voteEnd(playerId, action.payload);
       default:
     }
     // My board is finished (completed, knocked out, gave up): a late tap is stale.
@@ -235,13 +221,13 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
         board.finishedAt = Date.now();
         this.checkAllFinished();
       }
-      return ok([{ type: "sudoku:mistake", payload: { playerId, row, col, value, mistakes: board.mistakes } }]);
+      return ok();
     }
 
     board.placed += 1;
     this.fill(board, index, false);
     this.feedback(board, "placed", index, value);
-    return ok([{ type: "sudoku:placed", payload: { playerId, row, col, value } }]);
+    return ok();
   }
 
   // ---- private pencil notes ----
@@ -281,36 +267,19 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     const value = this.solution[index] ?? 0;
     this.fill(board, index, true);
     this.feedback(board, "hint", index, value);
-    return ok([{ type: "sudoku:hint", payload: { playerId, row: sudokuRow(index), col: sudokuCol(index), value } }]);
-  }
-
-  // ---- anyone seated: vote to stop when someone takes too long ----
-  private proposeEnd(playerId: string): ActionResult {
-    const refusal = this.endVote.proposeRefusal();
-    if (refusal) return refusal;
-    this.applyVote(this.endVote.propose(playerId));
     return ok();
   }
 
-  private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
-    const agree = (payload as { agree?: unknown } | null | undefined)?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.applyVote(this.endVote.vote(playerId, agree));
-    return ok();
-  }
-
-  private connectedIds(): string[] {
-    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
-  }
-
-  // A passed vote stops the game: everyone still solving is ranked as they stand.
-  private applyVote(outcome: EndVoteOutcome): void {
-    if (outcome === "passed" && this.phase === "play") {
+  // ---- the room's end vote: anyone seated (finished racers too) while the
+  // race runs. A passed vote stops it: everyone still solving is ranked as
+  // they stand. ----
+  readonly endVote: EndVoteHooks = {
+    canPropose: () => (this.phase === "play" ? null : voteRefusal("이미 끝난 게임")),
+    finish: () => {
       this.stopped = true;
       this.finish();
-    }
-  }
+    },
+  };
 
   /** Write the correct digit into my cell and clear my notes it makes pointless. */
   private fill(board: Board, index: number, hint: boolean): void {
@@ -348,7 +317,6 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
 
   private finish(): void {
     this.phase = "over";
-    this.endVote.close();
     this.endedAt = Date.now();
     this.result = this.buildResult();
   }
@@ -429,8 +397,6 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
       }),
       // Secret while playing — revealed only once the game is over.
       solution: this.phase === "play" ? null : [...this.solution],
-      endVote: this.endVote.view(),
-      endVoteCooldownUntil: this.endVote.cooldownView(),
       stopped: this.stopped,
     };
   }
@@ -479,26 +445,17 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
     return this.phase === "play" ? { watch: this.watchView() } : undefined;
   }
 
-  // Nobody's action is awaited; a temporary drop only changes who can vote,
-  // so an open vote is re-counted against the connected players.
-  onPlayerLeave(playerId: string): void {
-    this.disconnected.add(playerId);
-    this.applyVote(this.endVote.recount());
-  }
+  // Nobody's action is awaited; a drop only changes who can vote (the room's
+  // end vote re-counts itself).
+  onPlayerLeave(_playerId: string): void {}
 
-  onPlayerReturn(playerId: string): void {
-    this.disconnected.delete(playerId);
-    this.applyVote(this.endVote.recount());
-  }
+  onPlayerReturn(_playerId: string): void {}
 
   // Permanent removal: their board goes with them, no id is left behind, and
   // if they were the last one still solving the game ends now.
   onPlayerRemoved(playerId: string): void {
     this.players = this.players.filter((p) => p.id !== playerId);
     this.boards.delete(playerId);
-    this.disconnected.delete(playerId);
-    // (a removed proposer closes the vote: no ghost id behind the proposal)
-    this.applyVote(this.endVote.removePlayer(playerId));
     this.checkAllFinished();
     // A finished game's ranking must not list the removed player either.
     if (this.result) this.result = this.buildResult();

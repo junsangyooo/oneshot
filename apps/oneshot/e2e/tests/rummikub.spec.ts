@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
+import { createRoom, gameContext, joinRoom, pickGame } from "./helpers/room";
 
 // The tile game is hidden from the picker (catalog status "coming_soon") until
 // its drag lag and UI are reworked; these journeys come back with it.
@@ -18,50 +19,6 @@ test.skip(true, "tile game hidden: coming_soon until the UI rework");
    actions .rk-main(.is-commit) + .rk-mainsub · .rk-undo · .rk-sort · .rk-zoombtn
    The desktop project runs the immersive layout (rail · board · action column);
    the phone project runs the folded one behind the rotate offer. */
-
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-// Games auto-fullscreen on touch devices; a fullscreen window can't be resized,
-// which would break the viewport assertions below. Opt every test context out.
-const gameContext = async (browser: Browser) => {
-  const ctx = await browser.newContext();
-  await ctx.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-  return ctx;
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
 
 // A portrait phone legitimately gets the rotate prompt; take its escape hatch so
 // the specs can drive the board. (A desktop window must never see it at all —

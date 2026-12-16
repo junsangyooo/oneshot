@@ -2,39 +2,23 @@ import type { ChessMinutes } from "@oneshot/shared";
 import { CHESS_MAX_INCREMENT_SECONDS, CHESS_MINUTES } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Avatar, Chip, Segmented, Stepper } from "../../ui/kit";
+import { DuelLobbyCard, useSeated } from "../duel/DuelLobby";
+import { SetupGroup, SetupLine, useLobbyOptions } from "../lobbySetup";
+import type { LobbySetupProps } from "../lobbySetup";
 import { ChessPieceArt } from "./ChessPieces";
-import { LobbySetupCard, SetupGroup, useLobbyOptions, useSeated } from "./duel";
-import type { LobbySetupProps } from "./duel";
-
-type Choice = { mode: "random" | "pick"; whiteId: string | null; blackId: string | null; minutes: ChessMinutes; increment: number };
-/* kept for the session so a trip through the picker keeps the host's choices */
-let remembered: Choice = { mode: "random", whiteId: null, blackId: null, minutes: 0, increment: 0 };
-
-/** the room's stored options → the card's choice (null = not chess options) */
-const parseChoice = (raw: Record<string, unknown>): Choice | null => {
-  if (!CHESS_MINUTES.includes(raw.minutes as ChessMinutes)) return null;
-  const white = typeof raw.whitePlayerId === "string" ? raw.whitePlayerId : null;
-  const black = typeof raw.blackPlayerId === "string" ? raw.blackPlayerId : null;
-  const increment = typeof raw.incrementSeconds === "number" ? raw.incrementSeconds : 0;
-  return { mode: white && black ? "pick" : "random", whiteId: white, blackId: black, minutes: raw.minutes as ChessMinutes, increment };
-};
-
-/** "한 판 더" with picked colours: the two swap sides (null = nothing to change) */
-export const chessRematchOptions = (raw: Record<string, unknown> | undefined): Record<string, unknown> | null => {
-  const choice = raw ? parseChoice(raw) : null;
-  if (!choice || choice.mode !== "pick") return null;
-  return { ...raw, whitePlayerId: choice.blackId, blackPlayerId: choice.whiteId };
-};
+import { parseChessChoice, rememberChessChoice, rememberedChessChoice } from "./options";
+import type { ChessChoice } from "./options";
 
 /* Lobby card: who plays which colour, and the clock. The host edits it;
    everyone else sees the same chips read-only. */
 export const ChessLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: LobbySetupProps) => {
   const t = useT();
   const { seated } = useSeated();
-  const [choice, setChoice] = useLobbyOptions<Choice>("chess", parseChoice, () => remembered);
-  const patch = (part: Partial<Choice>) => {
-    remembered = { ...choice, ...part };
-    setChoice(remembered);
+  const [choice, setChoice] = useLobbyOptions<ChessChoice>("chess", parseChessChoice, rememberedChessChoice);
+  const patch = (part: Partial<ChessChoice>) => {
+    const next = { ...choice, ...part };
+    rememberChessChoice(next);
+    setChoice(next);
   };
   const { mode, minutes } = choice;
   const increment = minutes === 0 ? 0 : choice.increment;
@@ -75,7 +59,7 @@ export const ChessLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: Lo
         : fmt(t("chess.setup.min"), { n: minutes });
 
   return (
-    <LobbySetupCard
+    <DuelLobbyCard
       gameId="chess"
       readOnly={readOnly}
       autoOpen={autoOpen}
@@ -127,11 +111,7 @@ export const ChessLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: Lo
             label: m === 0 ? t("duel.setup.none") : fmt(t("chess.setup.min"), { n: m }),
           }))}
         />
-        <div className={`du-setrow${minutes === 0 ? " is-off" : ""}`}>
-          <span>
-            {t("chess.setup.increment")}
-            {minutes === 0 ? <small>{t("chess.setup.increment.off")}</small> : null}
-          </span>
+        <SetupLine label={t("chess.setup.increment")} off={minutes === 0 ? t("chess.setup.increment.off") : null}>
           <Stepper
             label={t("chess.setup.increment")}
             value={increment}
@@ -141,8 +121,8 @@ export const ChessLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: Lo
             decreaseLabel={t("stepper.decrease")}
             increaseLabel={t("stepper.increase")}
           />
-        </div>
+        </SetupLine>
       </SetupGroup>
-    </LobbySetupCard>
+    </DuelLobbyCard>
   );
 };

@@ -1,6 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
-import type { GameId, PartyRoomState } from "@oneshot/shared";
+import type { GameId, PartyRoomState, TurnWait } from "@oneshot/shared";
 import { gameCatalog } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
 import { ADULT_GAMES } from "../../design/games";
@@ -22,6 +22,7 @@ import {
   useSizeBand,
 } from "./layout";
 import type { FrameSeat, PlayerVariant, SizeBand } from "./layout";
+import { useServerSkew } from "./useServerSkew";
 import { PlayerDisplay, Seat } from "./PlayerDisplay";
 import type { SeatPress, SeatProps } from "./PlayerDisplay";
 
@@ -163,10 +164,6 @@ export type GameFrameProps = {
   adult?: boolean;
   /** this viewer is watching, not seated */
   spectator?: boolean;
-  /** host seat menu: "skip" for a seat the game is waiting on */
-  onSkipSeat?: ((playerId: string) => void) | null;
-  /** seats the host may skip right now */
-  skippable?: string[];
   /** one line under the leave question when leaving loses something */
   leaveNote?: string;
   /** a pending offer between players (draw, takeback …): non-blocking chips
@@ -208,6 +205,15 @@ const FrameContext = createContext<FrameContextValue>({
 export const useFrame = (): FrameContextValue => useContext(FrameContext);
 
 /* ---------- small parts (exported for games that compose their own) ---------- */
+
+/** the room's wait with its server times moved onto this device's clock (skew: useServerSkew) */
+const toLocalWait = (wait: TurnWait, skew: number): TurnWait => ({
+  ...wait,
+  since: wait.since + skew,
+  disconnectedSince: wait.disconnectedSince == null ? null : wait.disconnectedSince + skew,
+  skipAllowedAt: wait.skipAllowedAt == null ? null : wait.skipAllowedAt + skew,
+  nudgeAllowedAt: wait.nudgeAllowedAt == null ? null : wait.nudgeAllowedAt + skew,
+});
 
 /** 0:42 */
 const clock = (seconds: number): string =>
@@ -398,8 +404,6 @@ export const GameFrame = ({
   rules,
   adult,
   spectator = false,
-  onSkipSeat,
-  skippable,
   leaveNote,
   offer,
   side,
@@ -460,7 +464,10 @@ export const GameFrame = ({
   const openForfeit = useCallback(() => setForfeitOpen(true), []);
 
   /* who the game is waiting on, and what the host may do about it */
-  const wait = hostWait ? (roomState.turnWait ?? null) : null;
+  // the wait's times are the server's clock: shifted onto this device's once, here
+  const skew = useServerSkew();
+  const serverWait = hostWait ? (roomState.turnWait ?? null) : null;
+  const wait = serverWait ? toLocalWait(serverWait, skew) : null;
   const waitFor = wait && isHost && !wait.timed && wait.actorId !== currentPlayerId ? wait : null;
   // each flips once; the countdowns themselves tick in leaves (LabelUntil, GoneFor)
   const skipReached = useReached(waitFor?.skipAllowedAt ?? null);
@@ -469,9 +476,7 @@ export const GameFrame = ({
   const canNudgeNow = !!waitFor && waitFor.nudgeAllowedAt != null && nudgeReached;
   const waitName = waitFor ? (roomState.players[waitFor.actorId]?.nickname ?? "") : "";
   const skipActor = () => {
-    if (!waitFor) return;
-    if (onSkipSeat && skippable?.includes(waitFor.actorId)) onSkipSeat(waitFor.actorId);
-    else send({ type: "room:skipTurn" });
+    if (waitFor) send({ type: "room:skipTurn" });
   };
   const seats = normalizeSeats(players?.seats ?? seatsFromRoom(roomState, currentPlayerId));
   const display = players?.display ?? "auto";
@@ -581,11 +586,14 @@ export const GameFrame = ({
           status.end
         ),
       };
+  // `timerUntil` is the server's clock (a turn deadline): shown on this device's
   const shownStatus: FrameStatus = linkLost
     ? { title: t("frame.reconnect.title"), detail: t("frame.reconnect.detail") }
     : loading
       ? { title: t("frame.loading") }
-      : waitStatus;
+      : waitStatus.timerUntil
+        ? { ...waitStatus, timerUntil: waitStatus.timerUntil + skew }
+        : waitStatus;
   const statusInBar = band === "landscape";
   const voteInBar = band === "wide";
   const voteBand = endVote ? <VoteBand vote={endVote} /> : null;
@@ -941,18 +949,6 @@ export const GameFrame = ({
                 </Button>
               ) : null}
             </>
-          ) : seatMenuSeat && onSkipSeat && skippable?.includes(seatMenuSeat.id) ? (
-            <Button
-              size="lg"
-              block
-              className="gf-seatmenu__skip"
-              onClick={() => {
-                onSkipSeat(seatMenuSeat.id);
-                setSeatMenuId(null);
-              }}
-            >
-              {t("frame.seatMenu.skip")}
-            </Button>
           ) : null}
           <Button
             kind="danger"
@@ -973,7 +969,7 @@ export const GameFrame = ({
         <ConfirmDialog
           open={forfeitOpen}
           onClose={() => setForfeitOpen(false)}
-          onConfirm={() => void useRoomStore.getState().forfeit()}
+          onConfirm={() => void useRoomStore.getState().sendRoomAction({ type: "room:forfeit" })}
           title={forfeit?.title ?? t("frame.forfeit.title")}
           body={forfeit?.body ?? t("frame.forfeit.body")}
           confirmLabel={forfeit?.confirmLabel ?? t("frame.forfeit.confirm")}

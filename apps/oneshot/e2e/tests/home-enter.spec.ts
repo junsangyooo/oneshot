@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { nicknameInput } from "./helpers/room";
 
 /* Enter on the home form must follow intent (HOME.enter): ANY character in the
    code field means JOIN — a short code is a validation error under the field,
    never a room creation. Only a completely empty code field creates a room. */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
 const codeInput = (page: Page) => page.getByLabel("방 코드", { exact: true });
 const roomCode = async (page: Page) => (await page.locator(".room-code").first().innerText()).trim();
 

@@ -7,7 +7,7 @@
    caller then shows its page with a manual reload button.
 
    Only a chunk the CURRENT screen needs may reload the page (games/registry
-   `useGameScreen` via `loadNeededChunk`). Background work — preloading every
+   `useLoaded` via `loadNeededChunk`). Background work — preloading every
    game screen on entering a room, the theme's bold font stylesheet — fails
    silently: a reload there would throw the player out of a screen that works. */
 const RELOAD_KEY = "oneshot.chunkReloadAt";

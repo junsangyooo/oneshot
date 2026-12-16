@@ -22,7 +22,7 @@ export type GameId =
 export const AVATAR_IDS: readonly string[] = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"];
 
 export type RoomPhase = "lobby" | "game" | "results";
-export type ConnectionStatus = "online" | "reconnecting" | "offline";
+export type ConnectionStatus = "online" | "reconnecting";
 
 export type PublicPlayerState = {
   id: PlayerId;
@@ -108,6 +108,11 @@ export type ActiveGameState = {
   /** Results screen: members of the ranking who are no longer in the room
    * (kicked / left after the game ended) — their row keeps a name and face. */
   departed?: Record<PlayerId, { nickname: string; avatarKey: string }>;
+  /** Games with an early-end vote (room:proposeEnd / room:voteEnd), while
+   * the game runs: the open vote (null = none). Absent for games without one. */
+  endVote?: EndVoteView | null;
+  /** Re-propose blocked until (epoch ms) after a rejected vote (null = none). */
+  endVoteCooldownUntil?: number | null;
 };
 
 /** Why the host cannot start the selected game right now (null = can start). */
@@ -134,7 +139,9 @@ export type PartyRoomState = {
   phase: RoomPhase;
   hostPlayerId: string;
   temporaryHostPlayerId: string | null;
-  selectedGameId: GameId;
+  /** The game the host picked for the next start. null in a new room until
+   * the host picks one (the lobby shows "게임 선택" and locks [게임 시작]). */
+  selectedGameId: GameId | null;
   players: Record<PlayerId, PublicPlayerState>;
   activeGame: ActiveGameState | null;
   /** The constant game catalog. Only sent to clients that did not announce
@@ -181,8 +188,7 @@ export type EndVoteTally = {
   needed: number; // agrees required to pass (strict majority of connectedCount)
 };
 
-/** The open early-end vote of any game (public state `endVote`). One shape
- * for every game; the per-game XxxEndVote names are aliases of it. */
+/** The open early-end vote of the running game (ActiveGameState.endVote). */
 export type EndVoteView = {
   proposedBy: string; // always a seated player (a kicked proposer closes the vote)
   votes: Record<string, boolean>; // playerId -> agree

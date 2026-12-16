@@ -3,16 +3,19 @@ import { HomeScreen } from "../lobby/HomeScreen";
 import { JoinScreen } from "../lobby/JoinScreen";
 import { RoomScreen } from "../room/RoomScreen";
 import { ResultsScreen } from "../room/ResultsScreen";
-import { GAME_RESULT_SCREENS, GAME_SCREENS, preloadGameScreens, useGameScreen } from "../games/registry";
-import { FrameGallery } from "../games/frame/FrameGallery";
+import { manifestOf } from "../games/manifests";
+import { preloadGameScreens, useLoaded } from "../games/registry";
 import { Toast } from "../ui/kit";
 import { useKeyboardInset } from "../ui/useKeyboardInset";
 import { useWakeLock } from "../ui/useWakeLock";
 import { useTheme } from "../theme";
 import { loadBoldFonts } from "../theme/fonts";
 import { StateScreen, StatesGallery, kindForCode } from "../ui/states";
+import { useIdentity } from "./identity";
 import { storage } from "./storage";
 import { useRoomStore } from "./useRoomStore";
+
+const loadFrameGallery = () => import("../games/frame/FrameGallery").then((m) => m.FrameGallery);
 
 export const App = () => {
   const roomState = useRoomStore((state) => state.roomState);
@@ -29,15 +32,8 @@ export const App = () => {
     void reconnect();
   }, [reconnect]);
 
-  // Keep the address bar in sync with the room actually joined. Creating a room
-  // while sitting on someone else's invite URL (/r/OLD) must not keep the stale
-  // code around — shares/refreshes would land in the wrong room.
+  // (the address bar follows the room in the store, on every room:state)
   const currentRoomCode = roomState?.roomCode ?? null;
-  useEffect(() => {
-    if (!currentRoomCode) return;
-    const want = `/r/${currentRoomCode}`;
-    if (window.location.pathname !== want) window.history.replaceState(window.history.state, "", want);
-  }, [currentRoomCode]);
 
   // Back / Forward change the address without a reload: re-read the route.
   const [, setHistoryTick] = useState(0);
@@ -60,9 +56,12 @@ export const App = () => {
     if (inRoom) loadBoldFonts(useTheme.getState().theme);
   }, [inRoom]);
   const activeGameId = roomState?.activeGame?.gameId;
-  const GameScreen = useGameScreen(activeGameId ? GAME_SCREENS[activeGameId] : undefined);
-  const ownResultLoader = activeGameId ? GAME_RESULT_SCREENS[activeGameId] : undefined;
-  const OwnResult = useGameScreen(ownResultLoader);
+  const screenLoader = manifestOf(activeGameId)?.screen;
+  const GameScreen = useLoaded(screenLoader);
+  const ownResultLoader = manifestOf(activeGameId)?.resultScreen;
+  const OwnResult = useLoaded(ownResultLoader);
+  // the frame preview (/_frame) is a dev page: its code never rides with the app
+  const Gallery = useLoaded(window.location.pathname === "/_frame" ? loadFrameGallery : undefined);
   // shown for the moment a screen's chunk is still on its way
   const loadingScreen = <main className="scr" aria-busy="true" />;
 
@@ -90,7 +89,7 @@ export const App = () => {
   if (isStatesRoute) {
     screen = <StatesGallery />;
   } else if (isFrameRoute) {
-    screen = <FrameGallery />;
+    screen = Gallery ? <Gallery /> : <main className="scr" aria-busy="true" />;
   } else if (!roomState && screenError) {
     const kind = kindForCode(screenError.code);
     screen = (
@@ -114,7 +113,18 @@ export const App = () => {
             void reconnect({ force: true, reclaim: true });
           } else if (kind === "takenOver") goHome();
           else if (kind === "outdated" || kind === "outdatedNew") window.location.reload();
-          else clearScreenError();
+          // the seat was kept (no answer in time): try it again
+          else if (kind === "reconnectFailed" && storage.getReconnectToken()) void reconnect({ force: true });
+          // the room ended while away: [새 방 만들기] opens a new one under the same name
+          else if (kind === "roomGone") {
+            const { nickname, avatarId } = useIdentity.getState();
+            clearScreenError();
+            if (nickname.trim()) {
+              void useRoomStore
+                .getState()
+                .createRoom(nickname.trim(), { avatarKey: avatarId, themeId: useTheme.getState().theme });
+            } else goHome();
+          } else clearScreenError();
         }}
       />
     );
@@ -134,7 +144,8 @@ export const App = () => {
           currentPlayerId={joinResult?.playerId ?? null}
         />
       );
-    } else if (GAME_SCREENS[roomState.activeGame.gameId]) {
+    } else {
+      // its chunk is on the way (every listed game has a screen: games/assembly.test.ts)
       screen = loadingScreen;
     }
   } else if (roomState?.phase === "results") {

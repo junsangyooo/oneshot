@@ -37,6 +37,7 @@ import {
   playChessMove,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
+import { DuelOffers } from "../duelOffers";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -52,7 +53,7 @@ const REASON_LABEL: Record<ChessEndReason, string> = {
   checkmate: "체크메이트",
   resign: "기권",
   timeout: "시간 초과",
-  abandoned: "상대 퇴장",
+  kicked: "상대 퇴장",
   disconnect: "상대 접속 끊김",
   stalemate: "스테일메이트",
   threefold: "3회 동형 반복",
@@ -66,11 +67,10 @@ const REASON_LABEL: Record<ChessEndReason, string> = {
 // public state (nothing in chess is secret).
 //
 // Clocks are authoritative timestamps. The room clock (tick) flags a clock
-// that ran out by itself; every action and every hook also checks first, and
-// clients may still send an idempotent `chess:flag` when they see it happen.
+// that ran out by itself; every action and every hook also checks first. No
+// client reports it.
 export class ChessModule implements GameModule<ChessOptions, ChessPublicState, ChessPrivateState> {
   readonly id = "chess" as const;
-  readonly minPlayers = 2;
 
   private seats: Record<ChessColor, string | null> = { w: null, b: null };
   /** positions[i] = position after i plies; positions.length = records.length + 1. */
@@ -82,14 +82,9 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
   private incrementSeconds = 0;
   private clocks: ChessClockState | null = null;
 
-  private drawOffer: ChessColor | null = null;
-  private takebackRequest: { by: ChessColor; plies: 1 | 2 } | null = null;
-  /** Ply count at each side's last offer/request — one per position, so a
-   * declined offer cannot be spammed back without a move in between. */
-  private lastDrawOfferPly: Record<ChessColor, number> = { w: -1, b: -1 };
-  private lastTakebackPly: Record<ChessColor, number> = { w: -1, b: -1 };
-
-  private disconnectedSince: Record<ChessColor, number | null> = { w: null, b: null };
+  /** Draw offers, takeback requests (`plies` half-moves undone on accept),
+   * the claim after a long disconnect — shared with gomoku. */
+  private readonly offers = new DuelOffers<ChessColor, { plies: 1 | 2 }>(["w", "b"], CHESS_CLAIM_AFTER_MS);
 
   // ------------------------------- lifecycle -------------------------------
 
@@ -128,14 +123,10 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     this.positions = [chessStartPosition()];
     this.records = [];
     this.result = null;
-    this.drawOffer = null;
-    this.takebackRequest = null;
-    this.lastDrawOfferPly = { w: -1, b: -1 };
-    this.lastTakebackPly = { w: -1, b: -1 };
-    this.disconnectedSince = { w: null, b: null };
+    this.offers.reset();
     for (const color of ["w", "b"] as const) {
       const player = players.find((p) => p.id === this.seats[color]);
-      if (player && player.connectionStatus !== "online") this.disconnectedSince[color] = Date.now();
+      if (player && player.connectionStatus !== "online") this.offers.left(color, Date.now());
     }
 
     if (this.minutes > 0) {
@@ -164,13 +155,13 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     const color = this.colorOf(playerId);
     // The clock (if any) keeps running; we only remember when they dropped so
     // the opponent can claim a clockless game after CHESS_CLAIM_AFTER_MS.
-    if (color && this.disconnectedSince[color] === null) this.disconnectedSince[color] = Date.now();
+    if (color) this.offers.left(color, Date.now());
   }
 
   onPlayerReturn(playerId: string): void {
     this.checkFlag();
     const color = this.colorOf(playerId);
-    if (color) this.disconnectedSince[color] = null;
+    if (color) this.offers.back(color);
   }
 
   onPlayerRemoved(playerId: string): void {
@@ -178,12 +169,12 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     if (!color) return; // a spectator — the game is untouched
     this.checkFlag();
     this.seats[color] = null;
-    this.disconnectedSince[color] = null;
+    this.offers.back(color);
     // A kick is permanent: the game ends right here for the other side, so
     // there is never a turn waiting on someone who cannot come back.
     if (!this.result) {
       const other = chessOpponent(color);
-      this.finish(this.seats[other] ? other : null, "abandoned");
+      this.finish(this.seats[other] ? other : null, "kicked");
     }
   }
 
@@ -194,13 +185,6 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
     const type = action.type;
     if (!(Object.values(CHESS_ACTIONS) as string[]).includes(type)) {
       return fail("INVALID_ACTION", "지원하지 않는 동작");
-    }
-
-    // `flag` is a pure nudge from any client (spectators too): settle the
-    // clock. When nothing fell it is a no-op → STALE_ACTION, so the room
-    // neither broadcasts nor bumps actionSeq (every client sends it).
-    if (type === CHESS_ACTIONS.flag) {
-      return !this.result && this.checkFlag() ? ok() : fail("STALE_ACTION", "시간이 남아 있음");
     }
 
     // A late input that crossed the end of the game: stale, not an error.
@@ -220,22 +204,20 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
         return ok();
       case CHESS_ACTIONS.offerDraw:
         return this.offerDraw(color);
-      case CHESS_ACTIONS.acceptDraw:
-        if (this.drawOffer !== chessOpponent(color)) return fail("INVALID_ACTION", "받은 무승부 제안 없음", { key: "duel.noDrawOffer" });
+      case CHESS_ACTIONS.acceptDraw: {
+        const refusal = this.offers.acceptDraw(color);
+        if (refusal) return refusal;
         this.finish(null, "agreement");
         return ok();
+      }
       case CHESS_ACTIONS.declineDraw:
-        if (!this.drawOffer) return fail("INVALID_ACTION", "무승부 제안 없음", { key: "duel.noDrawOffer" });
-        this.drawOffer = null;
-        return ok();
+        return this.offers.declineDraw() ?? ok();
       case CHESS_ACTIONS.requestTakeback:
         return this.requestTakeback(color);
       case CHESS_ACTIONS.acceptTakeback:
         return this.acceptTakeback(color);
       case CHESS_ACTIONS.declineTakeback:
-        if (!this.takebackRequest) return fail("INVALID_ACTION", "무르기 요청 없음", { key: "duel.noTakeback" });
-        this.takebackRequest = null;
-        return ok();
+        return this.offers.declineTakeback() ?? ok();
       case CHESS_ACTIONS.claimWin:
         return this.claimWin(color);
       default:
@@ -273,10 +255,9 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
       captured: played.move.captured,
       promotion: played.move.promotion,
     });
-    // Moving answers the opponent's open draw offer with "no", and makes any
-    // open takeback request stale (its ply count no longer matches).
-    if (this.drawOffer === chessOpponent(color)) this.drawOffer = null;
-    this.takebackRequest = null;
+    // Moving answers the opponent's open draw offer with "no" (my own offer
+    // stands: offer, then move), and makes any open takeback request stale.
+    this.offers.afterMove(color, true);
 
     this.settleBoard();
     return ok();
@@ -297,49 +278,27 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
   }
 
   private offerDraw(color: ChessColor): ActionResult {
-    if (this.drawOffer === color) return fail("INVALID_ACTION", "이미 무승부 제안함", { key: "duel.drawOpen" });
-    if (this.drawOffer === chessOpponent(color)) {
-      // Both sides want it — that is an agreement.
-      this.finish(null, "agreement");
-      return ok();
-    }
-    if (this.lastDrawOfferPly[color] === this.records.length) {
-      return fail("INVALID_ACTION", "한 수 둔 뒤 다시 제안 가능", { key: "duel.drawOnce" });
-    }
-    this.drawOffer = color;
-    this.lastDrawOfferPly[color] = this.records.length;
-    return ok();
+    const answer = this.offers.offerDraw(color, this.records.length);
+    if (answer === "agreed") this.finish(null, "agreement");
+    return typeof answer === "string" ? ok() : answer;
   }
 
   private requestTakeback(color: ChessColor): ActionResult {
-    if (this.takebackRequest) return fail("INVALID_ACTION", "이미 무르기 요청 있음", { key: "duel.takebackOpen" });
     // Back to the requester's own last move: one ply if they just moved, two
     // if the opponent has already replied.
     const last = this.records[this.records.length - 1];
     const plies: 1 | 2 = last?.color === color ? 1 : 2;
-    if (this.records.length < plies) return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
-    if (this.lastTakebackPly[color] === this.records.length) {
-      return fail("INVALID_ACTION", "한 수 둔 뒤 다시 요청 가능", { key: "duel.takebackOnce" });
-    }
-    this.takebackRequest = { by: color, plies };
-    this.lastTakebackPly[color] = this.records.length;
-    return ok();
+    return this.offers.requestTakeback(color, this.records.length, this.records.length >= plies, { plies }) ?? ok();
   }
 
   private acceptTakeback(color: ChessColor): ActionResult {
-    const request = this.takebackRequest;
-    if (!request || request.by === color) return fail("INVALID_ACTION", "받은 무르기 요청 없음", { key: "duel.noTakeback" });
-    if (this.records.length < request.plies) {
-      this.takebackRequest = null;
-      return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
-    }
+    const request = this.offers.acceptTakeback(color);
+    if ("ok" in request) return request;
+    if (this.records.length < request.plies) return fail("INVALID_ACTION", "무를 수 없음", { key: "duel.nothingToTakeBack" });
     this.records.length -= request.plies;
     this.positions.length -= request.plies;
-    this.takebackRequest = null;
-    this.drawOffer = null;
     // The move list is shorter now, so "one per position" trackers restart.
-    this.lastDrawOfferPly = { w: -1, b: -1 };
-    this.lastTakebackPly = { w: -1, b: -1 };
+    this.offers.forgetAsked();
     // Time already spent stays spent (no refund); the clock just switches to
     // whoever is to move in the restored position.
     if (this.clocks && this.clocks.running) {
@@ -354,18 +313,12 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
 
   private claimWin(color: ChessColor): ActionResult {
     if (this.clocks) return fail("INVALID_ACTION", "시간제 대국은 시간 초과로 종료", { key: "duel.claimTimed" });
-    const since = this.disconnectedSince[chessOpponent(color)];
-    if (since === null) return fail("INVALID_ACTION", "상대 접속 중", { key: "duel.opponentOnline" });
-    const left = CHESS_CLAIM_AFTER_MS - (Date.now() - since);
-    if (left > 0) {
-      return fail("INVALID_ACTION", `${Math.ceil(left / 1000)}초 뒤 승리 선언 가능`, {
-        key: "claimWait",
-        params: { seconds: Math.ceil(left / 1000) },
-      });
-    }
+    const refusal = this.offers.claimRefusal(color, Date.now());
+    if (refusal) return refusal;
     this.finish(color, "disconnect");
     return ok();
   }
+
 
   // ------------------------------- clock / end -------------------------------
 
@@ -388,8 +341,7 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
   private finish(winner: ChessColor | null, reason: ChessEndReason): void {
     if (this.result) return;
     this.result = { winner, reason };
-    this.drawOffer = null;
-    this.takebackRequest = null;
+    this.offers.closeAll();
     if (this.clocks) {
       // Freeze the clocks at their final values.
       const { running, runningSince } = this.clocks;
@@ -437,13 +389,10 @@ export class ChessModule implements GameModule<ChessOptions, ChessPublicState, C
       capturedBy,
       timeControl: { minutes: this.minutes, incrementSeconds: this.incrementSeconds },
       clocks: this.clocks ? { ...this.clocks, remainingMs: { ...this.clocks.remainingMs } } : null,
-      drawOffer: this.drawOffer,
-      takebackRequest: this.takebackRequest ? { ...this.takebackRequest } : null,
-      asked: {
-        takeback: (["w", "b"] as const).filter((c) => this.lastTakebackPly[c] === this.records.length),
-        draw: (["w", "b"] as const).filter((c) => this.lastDrawOfferPly[c] === this.records.length),
-      },
-      disconnectedSince: { ...this.disconnectedSince },
+      drawOffer: this.offers.drawOffer ? { ...this.offers.drawOffer } : null,
+      takebackRequest: this.offers.takebackRequest ? { ...this.offers.takebackRequest } : null,
+      asked: this.offers.asked(this.records.length),
+      disconnectedSince: this.offers.disconnectedSince(),
       result: this.result ? { ...this.result } : null,
     };
   }

@@ -44,7 +44,20 @@ const ICONS = {
   home: ["fill/house-fill", "home"],
   lock: ["fill/lock-fill", "lock"],
 };
-const GAMES = ["kinggame", "upstage", "liar", "fool-liar", "allout", "dice", "roulette", "rummikub", "sudoku"];
+// Game glyphs follow the shared catalog (read as text — it is TypeScript): every
+// "available" game must have both glyph files; a game not out yet is included
+// when its files exist (so its art is ready the day it ships).
+const catalogFile = path.resolve(here, "../../shared/src/games/catalog.ts");
+const catalog = [...readFileSync(catalogFile, "utf8").matchAll(/\bid:\s*"([^"]+)"[\s\S]*?\bstatus:\s*"([^"]+)"/g)].map(
+  ([, id, status]) => ({ id, status }),
+);
+if (catalog.length === 0) throw new Error(`no games found in ${catalogFile}`);
+const glyphFiles = (id) => ["pop", "arcade"].map((theme) => path.join(glyphDir, `${id}-glyph-${theme}.svg`));
+const missing = catalog.filter((g) => g.status === "available" && !glyphFiles(g.id).every(existsSync)).map((g) => g.id);
+if (missing.length > 0) {
+  throw new Error(`available games without both glyph files (${glyphDir}/<id>-glyph-{pop,arcade}.svg): ${missing.join(", ")}`);
+}
+const GAMES = catalog.filter((g) => glyphFiles(g.id).every(existsSync)).map((g) => g.id);
 
 const parse = (file) => {
   if (!existsSync(file)) throw new Error(`missing icon source: ${file}`);

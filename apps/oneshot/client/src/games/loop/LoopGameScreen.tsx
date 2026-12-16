@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { rowFace } from "../../room/members";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from "react";
 import type { LoopPrivateState, LoopPublicState, LoopWatch } from "@oneshot/shared";
 import {
@@ -17,10 +18,12 @@ import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, useT } from "../../i18n";
 import { Button, Chip } from "../../ui/kit";
 import { useInkCenter } from "../../ui/useInkCenter";
-import { ActionDock, GameFrame, WatchView, seatsFromRoom, useEndVote, useSendGameAction } from "../frame";
+import { useLatest } from "../../ui/useLatest";
+import { ActionDock, ElapsedChip, GameFrame, WatchView, formatElapsed, seatsFromRoom, useEndVote, useSendGameAction } from "../frame";
 import type { FrameStatus, WatchEntry } from "../frame";
-import type { GameScreenProps } from "../registry";
-import { formatElapsed } from "../sudoku/options";
+import type { GameScreenProps } from "../manifest";
+import { expireLines, overlayMarks, withStroke } from "./overlay";
+import type { LineOverlay } from "./overlay";
 
 /* Loop(루프) — draw one closed loop on your own board.
    Input: tap a side to cycle line → ✕ → empty; drag from dot to dot to draw
@@ -32,6 +35,8 @@ import { formatElapsed } from "../sudoku/options";
 type Change = { e: number; v: number };
 type Stroke = { changes: Change[]; before: Change[] };
 
+const LINE_MAX_MS = 5000; // a stroke the server never answered gives its line back
+const LINE_TICK_MS = 500; // how often unanswered lines are checked for age
 const DRAG_START = 0.25; // cell units the pointer moves before a press becomes a drag
 const DOT_SNAP = 0.38; // how close to a dot a drag must come to reach it
 const EDGE_REACH = 0.5; // a tap farther than this from every side hits nothing
@@ -83,19 +88,6 @@ const straightPath = (n: number, a: number, b: number): number[] | null => {
     if (r === br && c === bc) break;
   }
   return out;
-};
-
-const Elapsed = ({ from }: { from: number }) => {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <Chip kind="timer" icon="clock" className="lp-timer">
-      {formatElapsed(now - from)}
-    </Chip>
-  );
 };
 
 type BoardProps = {
@@ -343,18 +335,13 @@ const loopStandings = (
       rank = done.length + rest.indexOf(p) + 1;
       previous = progress(p.playerId);
     }
-    const member = roomState.players[p.playerId];
     return {
-      id: p.playerId,
+      ...rowFace(roomState, p.playerId, currentPlayerId),
       rank,
-      nickname: member?.nickname ?? "",
-      avatarKey: member?.avatarKey ?? null,
-      me: p.playerId === currentPlayerId,
       first: p.status === "done" && p.place === 1,
-      offline: member?.connectionStatus === "offline",
       value: p.status === "done" && p.finishedAt ? formatElapsed(p.finishedAt - pub.startedAt) : `${progress(p.playerId)}%`,
       sub: p.status === "done" ? null : p.status === "gaveUp" ? t("race.seat.gaveUp") : t("race.seat.solving"),
-      short: p.status === "done" ? fmt(t("loop.seat.done"), { n: p.place ?? 0 }) : `${progress(p.playerId)}%`,
+      short: p.status === "done" ? fmt(t("race.seat.done"), { n: p.place ?? 0 }) : `${progress(p.playerId)}%`,
     };
   });
 };
@@ -366,13 +353,9 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const rejectSeq = useRoomStore((s) => s.rejectSeq);
   const pub = roomState.activeGame?.publicState as LoopPublicState | undefined;
   const vote = useEndVote({
-    vote: pub?.phase === "play" ? pub.endVote : null,
-    cooldownUntil: pub?.endVoteCooldownUntil ?? null,
-    seated: Array.isArray(pub?.players) && pub.players.some((p) => p.playerId === currentPlayerId),
-    open: pub?.phase === "play",
-    proposeType: LOOP_ACTIONS.proposeEnd,
-    voteType: LOOP_ACTIONS.voteEnd,
+    roomState,
     currentPlayerId,
+    open: pub?.phase === "play",
   });
   const frame = { gameId: "loop" as const, roomState, currentPlayerId, className: "scr--loop" };
 
@@ -384,43 +367,71 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   // the table's boards — only once I am no longer solving, or as a spectator
   const watch = priv?.watch && typeof priv.watch.boards === "object" ? priv.watch : null;
 
-  /* optimistic layer: my strokes show at once; the server's echo replaces
-     them once it has seen every stroke I sent (or rejected one) */
-  const [local, setLocal] = useState<number[] | null>(null);
+  /* optimistic layer (loop/overlay.ts): my strokes show at once; the server's
+     echo replaces them once it has seen every stroke I sent, or refused one.
+     Only strokes that actually went out are laid on; each line ages on its
+     own (a lost message gives its line back); a lost link drops them all —
+     the board is locked until the room is back, then the server's copy rules. */
+  const linkLost = useRoomStore((s) => s.linkLost);
+  const [overlay, setOverlay] = useState<LineOverlay>({});
   const expected = useRef(0);
   const undo = useRef<Stroke[]>([]);
+  const expiry = useRef<number | undefined>(undefined);
   const game = `${pub?.startedAt ?? 0}:${n}`;
+  const clearOverlay = useCallback(() => {
+    setOverlay({});
+    window.clearTimeout(expiry.current);
+    expiry.current = undefined;
+  }, []);
   useEffect(() => {
-    setLocal(null);
+    clearOverlay();
     expected.current = 0;
     undo.current = [];
-  }, [game]);
+  }, [game, clearOverlay]);
   useEffect(() => {
     if (serverSeq >= expected.current) {
       expected.current = serverSeq;
-      setLocal(null);
+      clearOverlay();
     }
-  }, [serverSeq]);
+  }, [serverSeq, clearOverlay]);
   const seenReject = useRef(rejectSeq);
   useEffect(() => {
     if (seenReject.current === rejectSeq) return;
     seenReject.current = rejectSeq;
     expected.current = serverSeq;
-    setLocal(null);
-  }, [rejectSeq, serverSeq]);
+    clearOverlay();
+  }, [rejectSeq, serverSeq, clearOverlay]);
+  // the link dropped: what was in flight may never be answered
+  useEffect(() => {
+    if (!linkLost) return;
+    expected.current = serverSeq;
+    clearOverlay();
+  }, [linkLost, serverSeq, clearOverlay]);
+  const liveOverlay = useLatest(overlay);
+  const liveSeq = useLatest(serverSeq);
+  const expireTick = useCallback(() => {
+    expiry.current = undefined;
+    setOverlay((prev) => {
+      const next = expireLines(prev, Date.now(), LINE_MAX_MS);
+      if (Object.keys(next).length === 0) expected.current = Math.min(expected.current, liveSeq.current);
+      return next;
+    });
+    if (Object.keys(liveOverlay.current).length > 0) expiry.current = window.setTimeout(expireTick, LINE_TICK_MS);
+  }, [liveOverlay, liveSeq]);
+  useEffect(() => () => window.clearTimeout(expiry.current), []);
 
   if (!pub || !Array.isArray(pub.clues) || !Array.isArray(pub.players) || n === 0) {
     return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
   }
 
   const empty = Array<number>(E).fill(LOOP_EMPTY);
-  const marks = local ?? serverMarks ?? empty;
+  const marks = overlayMarks(serverMarks ?? empty, overlay);
   const tally = new Map(pub.players.map((p) => [p.playerId, p]));
   const me = currentPlayerId ? tally.get(currentPlayerId) : undefined;
   const seated = !!me && !!serverMarks;
   const done = me?.status === "done";
   const gaveUp = me?.status === "gaveUp";
-  const readOnly = !seated || done || gaveUp || pub.phase !== "play";
+  const readOnly = !seated || done || gaveUp || pub.phase !== "play" || linkLost;
   const watching = !!watch && pub.phase === "play" && (!seated || done || gaveUp);
   const solving = pub.players.filter((p) => p.status === "playing").length;
 
@@ -430,12 +441,12 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const apply = (changes: Change[], record: boolean) => {
     if (changes.length === 0) return;
     const before = changes.map(({ e }) => ({ e, v: marks[e] ?? LOOP_EMPTY }));
+    // nothing went out (link lost): nothing to show or undo
+    if (act(LOOP_ACTIONS.set, { changes }) === null) return;
     if (record) undo.current.push({ changes, before });
-    const next = [...marks];
-    for (const { e, v } of changes) next[e] = v;
-    setLocal(next);
+    setOverlay((prev) => withStroke(prev, changes, Date.now()));
     expected.current = Math.max(expected.current, serverSeq) + 1;
-    act(LOOP_ACTIONS.set, { changes });
+    if (expiry.current === undefined) expiry.current = window.setTimeout(expireTick, LINE_MAX_MS);
   };
   const onUndo = () => {
     const last = undo.current.pop();
@@ -445,8 +456,8 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const lines = marks.filter((v) => v === LOOP_LINE).length;
   const status: FrameStatus = done
     ? {
-        title: fmt(t("loop.status.done"), { n: me?.place ?? 0 }),
-        detail: solving > 0 ? fmt(t("loop.status.waiting"), { n: solving }) : undefined,
+        title: fmt(t("race.status.done"), { n: me?.place ?? 0 }),
+        detail: solving > 0 ? fmt(t("race.status.waiting"), { n: solving }) : undefined,
         end: me?.finishedAt ? (
           <Chip kind="timer" icon="clock" className="lp-timer">
             {formatElapsed(me.finishedAt - pub.startedAt)}
@@ -456,21 +467,21 @@ export const LoopGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     : gaveUp
       ? {
           title: t("race.status.gaveUp"),
-          detail: solving > 0 ? fmt(t("loop.status.waiting"), { n: solving }) : undefined,
+          detail: solving > 0 ? fmt(t("race.status.waiting"), { n: solving }) : undefined,
         }
       : seated
       ? {
           title: fmt(t("loop.status.lines"), { n: lines }),
-          detail: fmt(t("loop.status.waiting"), { n: solving }),
-          end: <Elapsed from={pub.startedAt} />,
+          detail: fmt(t("race.status.waiting"), { n: solving }),
+          end: <ElapsedChip from={pub.startedAt} className="lp-timer" />,
         }
-      : { title: fmt(t("loop.status.waiting"), { n: solving }), end: <Elapsed from={pub.startedAt} /> };
+      : { title: fmt(t("race.status.waiting"), { n: solving }), end: <ElapsedChip from={pub.startedAt} className="lp-timer" /> };
 
   const seatCount = (id: string): string => {
     const p = tally.get(id);
     if (!p) return "";
-    if (p.status === "done") return fmt(t("loop.seat.done"), { n: p.place ?? 0 });
-    return p.status === "gaveUp" ? t("race.seat.gaveUp") : t("loop.seat.solving");
+    if (p.status === "done") return fmt(t("race.seat.done"), { n: p.place ?? 0 });
+    return p.status === "gaveUp" ? t("race.seat.gaveUp") : t("race.seat.solving");
   };
 
   return (

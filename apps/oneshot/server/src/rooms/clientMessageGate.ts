@@ -1,5 +1,4 @@
 import type { ClientToServerMessage, ErrorCode, ErrorDetail, ServerEvent } from "@oneshot/shared";
-import { ERROR_MESSAGES, RETRYABLE_ERRORS } from "@oneshot/shared";
 import { parseClientMessage, peekClientActionId } from "./clientMessageSchema";
 import type { MessageRateLimiter } from "./MessageRateLimiter";
 
@@ -42,7 +41,7 @@ export const receiveClientMessage = (input: GateInput): void => {
         "",
         message.type === "game:action"
           ? message.action.clientActionId
-          : message.type === "room:forfeit"
+          : "clientActionId" in message
             ? message.clientActionId
             : undefined,
       );
@@ -53,9 +52,10 @@ export const receiveClientMessage = (input: GateInput): void => {
   }
 };
 
-/** The error event a client receives. The specific reason (a game's own
- * message) wins; the generic line for the code is only the fallback. Clients
- * localize by `detail`, then `code`. */
+/** The error event a client receives. `message` is the server's own Korean
+ * reason (a game's short label, used by Korean clients for game actions) —
+ * the code itself when there is none. Clients localize by `detail`, then
+ * `code`. */
 export const buildErrorEvent = (
   code: ErrorCode,
   devMessage: string,
@@ -64,8 +64,7 @@ export const buildErrorEvent = (
 ): Extract<ServerEvent, { type: "error" }> => ({
   type: "error",
   code,
-  message: devMessage.trim().length > 0 ? devMessage : ERROR_MESSAGES[code],
-  retryable: RETRYABLE_ERRORS.has(code),
+  message: devMessage.trim().length > 0 ? devMessage : code,
   ...(clientActionId !== undefined ? { clientActionId } : {}),
   ...(detail !== undefined ? { detail } : {}),
 });

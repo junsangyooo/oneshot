@@ -1,24 +1,40 @@
 import { create } from "zustand";
 import type {
   ClientToServerMessage,
+  ErrorCode,
   JoinResult,
   PartyRoomState,
   PlayerProfileInput,
+  RoomJoinOptions,
   RoomNotice,
   ServerEvent,
 } from "@oneshot/shared";
+import { CLOSE_CODES, readRoomCodeFromReconnectToken } from "@oneshot/shared";
 import { ColyseusRoomTransport, JoinRefusedError } from "../transport/ColyseusRoomTransport";
-import { bootReconnectStep, isRateLimited, isRoomGone } from "../transport/joinErrors";
+import type { RoomEnd } from "../transport/closeCodes";
+import { attemptFailure, isRateLimited, isRoomGone } from "../transport/joinErrors";
 import { fmt, lookup, useLangStore } from "../i18n";
 import { errorText } from "./errorText";
 import { reloadForFreshBuild } from "./freshBuild";
 import { createPendingActions } from "./pendingActions";
+import { createServerClock } from "./serverClock";
 import type { PendingIds } from "./pendingActions";
 import { reclaimOfferFor } from "./reclaimOffer";
 import { createSeatClaims, shouldYieldSeat, yielded } from "./seatClaims";
+import { exclusive, runSeatLoop } from "./seatLoop";
+import type { AttemptOutcome, SeatLoop, SeatLoopResult } from "./seatLoop";
 import { storage } from "./storage";
 
 type ConnectionState = "idle" | "connecting" | "connected" | "failed";
+
+/** A full-screen state page (ui/states.tsx kindForCode). */
+export type ScreenError = { code: string };
+
+/** The room messages a screen waits on like a game action (sendRoomAction). */
+export type TrackedRoomMessage =
+  | { type: "room:forfeit" }
+  | { type: "room:proposeEnd" }
+  | { type: "room:voteEnd"; agree: boolean };
 
 type RoomStore = {
   connectionState: ConnectionState;
@@ -38,7 +54,8 @@ type RoomStore = {
   roomState: PartyRoomState | null;
   privateGameState: unknown;
   toast: string | null;
-  /** clientActionIds of game actions (and room:forfeit) sent and not answered
+  /** clientActionIds of game actions (and the tracked room messages: forfeit,
+      end vote) sent and not answered
       yet — see sendGameAction. `id in pendingActions` = still waiting. */
   pendingActions: PendingIds;
   /** Bumps whenever the server refuses one of MY game actions (an error that
@@ -47,7 +64,11 @@ type RoomStore = {
   rejectSeq: number;
   // Bumps when the host nudges this player (room:nudge) — screens may pulse.
   nudgeSeq: number;
-  screenError: { code?: string; message: string; retryable: boolean } | null;
+  /** This device's clock minus the server's (ms), from the room broadcasts
+      (app/serverClock.ts). Add it to a server time to get a local one:
+      deadlines, clocks, "since". Read it with games/frame useServerSkew. */
+  skewMs: number;
+  screenError: ScreenError | null;
   // The socket dropped mid-room and the store is trying to get the seat back
   // with the reconnect token. The game frame shows its reconnect banner and
   // locks input while this is true; the last room state stays on screen.
@@ -58,8 +79,10 @@ type RoomStore = {
     nickname: string,
     profile?: PlayerProfileInput & { resume?: boolean },
   ) => Promise<void>;
-  /** Give the seat up for good (room:leave) and go home. ≠ `leave`, which only
-      drops this device's socket and keeps the seat for a later resume. */
+  /** Give the seat up for good and go home. ≠ `leave`, which only drops this
+      device's socket and keeps the seat for a later resume by name. While the
+      link is down the leave is made with the token (join `leave: true`) — now,
+      and on every boot until it goes through or the room is gone. */
   leaveRoom: () => void;
   /** Boot-time token reconnect. `force` = the user asked to continue HERE
       after this tab had given the seat to another tab / device. `reclaim` =
@@ -80,325 +103,587 @@ type RoomStore = {
     payload?: unknown,
     options?: { gated?: boolean; track?: boolean },
   ) => string | null;
-  /** room:forfeit (기권). Tracked like a game action. */
-  forfeit: () => string | null;
+  /** A room message about the running game — room:forfeit (기권),
+      room:proposeEnd / room:voteEnd (the room's end vote). Tracked like a game
+      action (clientActionId → pendingActions, answered by game:ack or its
+      error). */
+  sendRoomAction: (message: TrackedRoomMessage) => string | null;
+  /** Home without waiting for the link (the reconnect banner): this socket
+      goes, the seat stays disconnected in the room. */
   leave: () => Promise<void>;
   clearToast: () => void;
   clearScreenError: () => void;
 };
 
-let transport = new ColyseusRoomTransport();
-let unsubscribeTransport: (() => void) | null = null;
-// a reconnect({ reclaim }) is in flight: its refusal gets a line of its own
-let reclaimAttempt = false;
-// bumps per boot-time reconnect (its retry loop stops when a newer one starts)
-let bootRun = 0;
-// bumps whenever a relink loop must stop (success, give up, leave)
-let relinkRun = 0;
+// boot: the screen says "reconnecting" until this, then the route's own page
+const BOOT_GIVE_UP_MS = 10_000;
+// relink: the last room stays on screen under the reconnect banner
+const RELINK_GIVE_UP_MS = 30_000;
+// a link that answers no hello in this long after the app comes back is dead
+const PROBE_TIMEOUT_MS = 5000;
+// room:leave sent: the server closes with CLOSE_CODES.left; nothing by then = bad link
+const LEAVE_ANSWER_MS = 1500;
+
+/** The socket the screen talks through (null while there is none). */
+let live: ColyseusRoomTransport | null = null;
+/** The seat loop that is running (boot or relink). */
+let loop: SeatLoop | null = null;
+/** Bumps per create / join: only the newest may take the seat. */
+let joinRun = 0;
 
 // one id per tab (page load), so a tab can tell its own seat claim from another tab's
 const TAB_ID = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 const seatClaims = createSeatClaims(TAB_ID);
-
-const RELINK_EVERY_MS = 2000;
-const RELINK_GIVE_UP_MS = 30_000;
-// boot-time reconnect: a socket that drops before the join is confirmed (or a
-// matchmake request that fails on the way) is tried this many times more,
-// RELINK_EVERY_MS apart, before the token is given up (C4)
-const BOOT_RETRIES = 4;
+const serverClock = createServerClock();
 
 type SetStore = (partial: Partial<RoomStore>) => void;
 type GetStore = () => RoomStore;
 
-const bindTransport = (emit: (event: ServerEvent) => void, onDrop?: () => void): void => {
-  unsubscribeTransport?.();
-  const offEvent = transport.onEvent(emit);
-  const offDrop = onDrop ? transport.onDrop(onDrop) : null;
-  unsubscribeTransport = () => {
-    offEvent();
-    offDrop?.();
+export const useRoomStore = create<RoomStore>((set, get) => {
+  /* ---------- sockets ---------- */
+
+  /** A new socket whose events reach the store once it holds the seat. It
+      takes the seat the moment room:joined arrives — if still `wanted()`. */
+  const openSocket = (wanted: () => boolean): ColyseusRoomTransport => {
+    const socket: ColyseusRoomTransport = new ColyseusRoomTransport({
+      onJoined: (result) => {
+        if (wanted()) adopt(socket, result);
+      },
+      onEvent: (event) => {
+        if (socket === live) handleServerEvent(event);
+      },
+      onEnd: (end) => {
+        if (socket === live) onRoomEnd(end);
+      },
+    });
+    return socket;
   };
-};
 
-/* The socket dropped: keep the screen, retry the token reconnect every 2s,
-   and give up after 30s with the "couldn't reconnect" page. */
-const startRelink = (set: SetStore, get: GetStore): void => {
-  const run = ++relinkRun;
-  const startedAt = Date.now();
-  set({ linkLost: true, toast: null });
-  const attempt = async (): Promise<void> => {
-    if (run !== relinkRun) return;
-    // the seat THIS tab holds — another tab may have stored a different room's token since
-    const reconnectToken = get().joinResult?.reconnectToken ?? storage.getReconnectToken();
-    if (!reconnectToken) return;
-    const next = new ColyseusRoomTransport();
-    try {
-      transport = next;
-      bindTransport((event) => handleServerEvent(event, set, get), () => startRelink(set, get));
-      const result = await next.reconnect({ reconnectToken });
-      if (run !== relinkRun) {
-        // the user stopped waiting while this attempt was in flight
-        void next.leave().catch(() => undefined);
-        return;
-      }
-      relinkRun += 1;
-      seated(result);
-      // whatever was in flight died with the old socket; the state is fresh
-      pending.clear();
-      set({ linkLost: false, connectionState: "connected", joinResult: result });
-    } catch (error) {
-      if (run !== relinkRun) return;
-      // refused outright (taken over, token void): the error event set the page
-      if (error instanceof JoinRefusedError) return;
-      if (Date.now() - startedAt >= RELINK_GIVE_UP_MS) {
-        relinkRun += 1;
-        storage.clearReconnectToken();
-        set({
-          linkLost: false,
-          connectionState: "failed",
-          joinResult: null,
-          roomState: null,
-          privateGameState: null,
-          screenError: { code: "RECONNECT_FAILED", message: "", retryable: true },
-        });
-        return;
-      }
-      setTimeout(() => void attempt(), RELINK_EVERY_MS);
-    }
-  };
-  void attempt();
-};
-
-export const useRoomStore = create<RoomStore>((set, get) => ({
-  connectionState: "idle",
-  reconnecting: false,
-  leaveAsk: false,
-  setLeaveAsk(open: boolean) {
-    set({ leaveAsk: open });
-  },
-  pickerRequested: false,
-  setPickerRequested(requested: boolean) {
-    set({ pickerRequested: requested });
-  },
-  joinResult: null,
-  roomState: null,
-  privateGameState: null,
-  toast: null,
-  pendingActions: {},
-  rejectSeq: 0,
-  nudgeSeq: 0,
-  screenError: null,
-  linkLost: false,
-
-  async createRoom(nickname: string, profile?: PlayerProfileInput) {
-    storage.setNickname(nickname);
-    set({ connectionState: "connecting", toast: null, screenError: null });
-    try {
-      transport = new ColyseusRoomTransport();
-      bindTransport((event) => handleServerEvent(event, set, get), () => startRelink(set, get));
-      const result = await transport.createRoom({ nickname, ...profile });
-      seated(result);
-      set({ connectionState: "connected", joinResult: result });
-    } catch (error) {
-      if (error instanceof JoinRefusedError) return; // the error event already chose what to show
-      // Rate limit / server trouble: say why in a toast and keep the form as typed.
-      console.error("createRoom failed", error);
-      set({ connectionState: "idle", toast: isRateLimited(error) ? rateLimitedText() : connectFailedText() });
-    }
-  },
-
-  async joinRoom(roomCode: string, nickname: string, profile?: PlayerProfileInput & { resume?: boolean }) {
-    storage.setNickname(nickname);
-    set({ connectionState: "connecting", toast: null, screenError: null });
-    try {
-      transport = new ColyseusRoomTransport();
-      bindTransport((event) => handleServerEvent(event, set, get), () => startRelink(set, get));
-      const result = await transport.joinByCode({ roomCode, nickname, ...profile });
-      seated(result);
-      set({ connectionState: "connected", joinResult: result });
-    } catch (error) {
-      if (error instanceof JoinRefusedError) return; // the error event already chose what to show
-      if (isRateLimited(error)) {
-        // too many tries from this address: say so, keep the form as typed
-        set({ connectionState: "idle", toast: rateLimitedText() });
-        return;
-      }
-      set({
-        connectionState: "failed",
-        screenError: { code: joinErrorCode(error), message: userMessage(error), retryable: true },
-      });
-    }
-  },
-
-  leaveRoom() {
-    if (get().linkLost || !get().joinResult) {
-      goHomeUrl();
-      void get().leave();
-      return;
-    }
-    try {
-      transport.send({ type: "room:leave" });
-    } catch {
-      goHomeUrl();
-      void get().leave();
-      return;
-    }
-    // the server answers with room:left; if that never arrives, leave anyway
-    const room = get().joinResult;
-    setTimeout(() => {
-      if (get().joinResult === room && room) {
-        goHomeUrl();
-        void get().leave();
-      }
-    }, 1500);
-  },
-
-  async reconnect(options?: { force?: boolean; reclaim?: boolean }) {
-    const reclaim = options?.reclaim === true;
-    const reconnectToken = (reclaim ? storage.getReclaimToken() : null) ?? storage.getReconnectToken();
-    if (get().connectionState === "connected") return;
-    if (!reconnectToken) {
-      // Boot with no seat but a token a resume pushed out: bring the
-      // "continuing elsewhere" page back (its button reclaims; never by itself).
-      if (!options && reclaimOfferFor(storage.getReclaimToken(), window.location.pathname)) {
-        set({
-          connectionState: "failed",
-          reconnecting: false,
-          screenError: { code: "SEAT_TAKEN_OVER", message: "", retryable: false },
-        });
-      }
-      return;
-    }
-    // This tab handed the seat to another tab: a refresh must not grab it back.
-    if (!options?.force && yielded.has(reconnectToken)) {
-      return;
-    }
-    const run = ++bootRun;
-    set({ connectionState: "connecting", reconnecting: true, toast: null, screenError: null });
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        transport = new ColyseusRoomTransport();
-        bindTransport((event) => handleServerEvent(event, set, get), () => startRelink(set, get));
-        reclaimAttempt = reclaim;
-        const result = await transport.reconnect({ reconnectToken, ...(reclaim ? { reclaim: true } : {}) });
-        reclaimAttempt = false;
-        if (run !== bootRun || !get().reconnecting) {
-          // the user stopped waiting (home) while this attempt was in flight
-          void transport.leave().catch(() => undefined);
-          return;
-        }
-        seated(result);
-        set({ connectionState: "connected", reconnecting: false, joinResult: result });
-        return;
-      } catch (error) {
-        reclaimAttempt = false;
-        if (error instanceof JoinRefusedError) return; // the error event chose the page
-        if (run !== bootRun || !get().reconnecting) return;
-        // a drop before the join was confirmed, a failed request: like a
-        // mid-session drop, try again a few times — a room that is gone is final
-        const step = bootReconnectStep(error, attempt, BOOT_RETRIES);
-        if (step === "retry") {
-          await new Promise((resolve) => setTimeout(resolve, RELINK_EVERY_MS));
-          if (run !== bootRun || !get().reconnecting) return;
-          continue;
-        }
-        if (step === "keep") {
-          // too many requests from this address is no verdict on the seat: keep the token
-          set({ connectionState: "idle", reconnecting: false, toast: rateLimitedText() });
-          return;
-        }
-        if (reclaim) {
-          // [여기서 이어하기] could not get through: the page stays, so does its token
-          set({
-            connectionState: "failed",
-            reconnecting: false,
-            toast: connectFailedText(),
-            screenError: { code: "SEAT_TAKEN_OVER", message: "", retryable: false },
-          });
-          return;
-        }
-        storage.clearReconnectToken();
-        set({ connectionState: "idle", reconnecting: false, joinResult: null, roomState: null, privateGameState: null });
-        return;
-      }
-    }
-  },
-
-  send(message: ClientToServerMessage) {
-    // nothing can be sent while the seat is being recovered
-    if (get().linkLost) return;
-    try {
-      transport.send(message);
-    } catch (error) {
-      set({ toast: userMessage(error) });
-    }
-  },
-
-  sendGameAction(type, payload, options) {
-    if (get().linkLost) return null;
-    const clientActionId = newActionId();
-    const basedOnSeq = options?.gated ? get().roomState?.activeGame?.actionSeq : undefined;
-    try {
-      transport.send({
-        type: "game:action",
-        action: {
-          type,
-          ...(payload !== undefined ? { payload } : {}),
-          clientActionId,
-          ...(typeof basedOnSeq === "number" ? { basedOnSeq } : {}),
-        },
-      });
-    } catch (error) {
-      set({ toast: userMessage(error) });
-      return null;
-    }
-    if (options?.track !== false) pending.add(clientActionId);
-    return clientActionId;
-  },
-
-  forfeit() {
-    if (get().linkLost) return null;
-    const clientActionId = newActionId();
-    try {
-      transport.send({ type: "room:forfeit", clientActionId });
-    } catch (error) {
-      set({ toast: userMessage(error) });
-      return null;
-    }
-    pending.add(clientActionId);
-    return clientActionId;
-  },
-
-  async leave() {
-    relinkRun += 1;
-    unsubscribeTransport?.();
-    unsubscribeTransport = null;
-    try {
-      await transport.leave();
-    } catch (error) {
-      console.error("leave failed", error);
-    }
-    storage.clearReconnectToken();
+  /** This socket now holds the seat: the one place a join is stored. */
+  const adopt = (socket: ColyseusRoomTransport, result: JoinResult): void => {
+    const previous = live;
+    live = socket;
+    if (previous && previous !== socket) void previous.leave().catch(() => undefined);
+    storage.setReconnectToken(result.reconnectToken);
+    // a seat is held again: an older pushed-out token has nothing left to reclaim
+    storage.clearReclaimToken();
+    yielded.clear();
+    seatClaims.announce(result.reconnectToken);
+    // whatever was in flight died with the old socket; the state is fresh
     pending.clear();
+    // a new socket: its broadcasts measure the clock afresh
+    serverClock.reset();
     set({
-      connectionState: "idle",
+      joinResult: result,
+      connectionState: "connected",
+      reconnecting: false,
+      linkLost: false,
+      screenError: null,
+    });
+  };
+
+  /** Out of the room — every way out goes through here. */
+  const exitRoom = (
+    next: { page?: string; toast?: string | null; connection?: ConnectionState },
+    options: { keepToken?: boolean; homeUrl?: boolean } = {},
+  ): void => {
+    loop?.cancel();
+    loop = null;
+    joinRun += 1;
+    const socket = live;
+    live = null;
+    void socket?.leave().catch(() => undefined);
+    pending.clear();
+    if (!options.keepToken) storage.clearReconnectToken();
+    // the address must stop naming the room, or "home" and a refresh land back on its join page
+    if (options.homeUrl) goHomeUrl();
+    set({
+      connectionState: next.connection ?? (next.page ? "failed" : "idle"),
+      reconnecting: false,
+      linkLost: false,
       joinResult: null,
       roomState: null,
       privateGameState: null,
-      toast: null,
-      screenError: null,
-      linkLost: false,
+      toast: next.toast ?? null,
+      screenError: next.page ? { code: next.page } : null,
     });
-  },
+  };
 
-  clearToast() {
-    set({ toast: null });
-  },
+  /** This bundle is older than the server: reload into the new one. The
+      token is kept, so the reload lands back in the same seat — unless this
+      was a fresh create / join: then there is no seat to promise. */
+  const outdated = (hadSeat: boolean): void => {
+    exitRoom({ page: hadSeat ? "CLIENT_OUTDATED" : "CLIENT_OUTDATED_NEW" }, { keepToken: true });
+    reloadForFreshBuild();
+  };
 
-  clearScreenError() {
-    set({ screenError: null, connectionState: "idle", reconnecting: false });
-  },
-}));
+  /* The seat moved to another tab / device while this one was sitting in it.
+     Stop for good — no relink, no retry — and show the "continuing elsewhere"
+     page. The stored token is left alone: in the same browser it is the OTHER
+     tab's token too; a token that really is dead gets cleared when the server
+     refuses it. */
+  const yieldSeat = (by: "server" | "tab"): void => {
+    const token = storage.getReconnectToken();
+    if (token) {
+      yielded.mark(token);
+      // pushed out by a resume elsewhere? this token may take the seat back.
+      // (Another tab of this browser holds the very same live token: nothing to reclaim.)
+      if (by === "server") storage.setReclaimToken(token);
+    }
+    exitRoom({ page: "SEAT_TAKEN_OVER" }, { keepToken: true, homeUrl: true });
+  };
+
+  /** The joined socket closed without our asking. */
+  const onRoomEnd = (end: RoomEnd): void => {
+    switch (end) {
+      case "drop": {
+        // a lost network, a server restart: get the seat back, screen kept
+        const token = get().joinResult?.reconnectToken ?? storage.getReconnectToken();
+        live = null;
+        if (token) void startSeatLoop("relink", token);
+        else exitRoom({}, { homeUrl: true });
+        return;
+      }
+      case "left":
+        // my own room:leave went through
+        exitRoom({}, { homeUrl: true });
+        return;
+      case "kicked":
+        exitRoom({ page: "KICKED" }, { homeUrl: true });
+        return;
+      case "closed":
+        exitRoom({ page: "ROOM_CLOSED" }, { homeUrl: true });
+        return;
+      case "takenOver":
+        // this seat now lives on another tab / device: this one is done with the room
+        yieldSeat("server");
+        return;
+      case "outdated":
+        outdated(true);
+        return;
+    }
+  };
+
+  /* ---------- the seat loop: boot and relink ---------- */
+
+  /** One reconnect with the token, over a new socket. */
+  const seatAttempt = async (
+    token: string,
+    reclaim: boolean,
+    wanted: () => boolean,
+  ): Promise<AttemptOutcome> => {
+    const roomCode = readRoomCodeFromReconnectToken(token);
+    if (!roomCode) return { kind: "refused", code: "RECONNECT_FAILED" };
+    const socket = openSocket(wanted);
+    try {
+      const result = await socket.join(
+        { roomCode, reconnectToken: token, ...(reclaim ? { reclaim: true } : {}) },
+        "RECONNECT_FAILED",
+      );
+      // won after the loop was over: it must not keep the seat from whatever came next
+      if (!wanted()) void socket.leave().catch(() => undefined);
+      return { kind: "seated", result };
+    } catch (error) {
+      void socket.leave().catch(() => undefined);
+      if (error instanceof JoinRefusedError) return { kind: "refused", code: error.code };
+      return { kind: attemptFailure(error) };
+    }
+  };
+
+  const startSeatLoop = (mode: "boot" | "relink", token: string, reclaim = false): Promise<void> => {
+    loop?.cancel();
+    const thisLoop: SeatLoop = runSeatLoop(
+      {
+        attempt: () => seatAttempt(token, reclaim, () => loop === thisLoop && !thisLoop.isOver()),
+        onLateSeat: () => {
+          /* seatAttempt already left it */
+        },
+      },
+      { giveUpMs: mode === "boot" ? BOOT_GIVE_UP_MS : RELINK_GIVE_UP_MS },
+    );
+    loop = thisLoop;
+    set(
+      mode === "boot"
+        ? { connectionState: "connecting", reconnecting: true, toast: null, screenError: null }
+        : { linkLost: true, toast: null },
+    );
+    return thisLoop.done.then((result) => {
+      if (loop !== thisLoop) return; // replaced, or the room was left meanwhile
+      loop = null;
+      afterSeatLoop(mode, token, reclaim, result);
+    });
+  };
+
+  const afterSeatLoop = (mode: "boot" | "relink", token: string, reclaim: boolean, result: SeatLoopResult): void => {
+    const boot = mode === "boot";
+    switch (result.kind) {
+      case "seated":
+      case "canceled":
+        return;
+      case "refused":
+        if (result.code === "CLIENT_OUTDATED") {
+          outdated(true);
+          return;
+        }
+        if (result.code === "SEAT_TAKEN_OVER") {
+          if (reclaim) {
+            // [여기서 이어하기] refused: this token can never take the seat back
+            storage.clearReclaimToken();
+            exitRoom({ page: "SEAT_TAKEN_OVER", toast: tr("state.takenOver.reclaimFailed") }, { homeUrl: true });
+            return;
+          }
+          // a resume elsewhere pushed this token out: it may still reclaim
+          storage.setReclaimToken(token);
+          exitRoom({ page: "SEAT_TAKEN_OVER" }, { homeUrl: true });
+          return;
+        }
+        // the seat (or the token) is gone
+        if (reclaim) storage.clearReclaimToken();
+        if (boot) exitRoom({});
+        else exitRoom({ page: "RECONNECT_FAILED" }, { homeUrl: true });
+        return;
+      case "gone":
+        if (reclaim) storage.clearReclaimToken();
+        // boot: the route decides (an invite link shows "no such room");
+        // relink: the room ended while this screen was on it (a deploy)
+        if (boot) exitRoom({});
+        else exitRoom({ page: "ROOM_GONE" }, { homeUrl: true });
+        return;
+      case "gaveUp": {
+        // no verdict on the seat: the token stays (a refresh, [다시 시도] try again)
+        const toast = result.limited ? rateLimitedText() : connectFailedText();
+        if (reclaim) {
+          // [여기서 이어하기] could not get through: the page stays, so does its token
+          exitRoom({ page: "SEAT_TAKEN_OVER", toast }, { keepToken: true });
+          return;
+        }
+        if (boot) exitRoom({ toast }, { keepToken: true });
+        else exitRoom({ page: "RECONNECT_FAILED" }, { keepToken: true, homeUrl: true });
+        return;
+      }
+    }
+  };
+
+  /* ---------- leaving while the link is down ---------- */
+
+  let flushingLeave = false;
+  /** The pending leave (a [방 나가기] made without a link), sent with the
+      token. Kept until the room took it or is gone. */
+  const flushPendingLeave = async (): Promise<void> => {
+    const token = storage.getPendingLeave();
+    const roomCode = token ? readRoomCodeFromReconnectToken(token) : null;
+    if (!token || flushingLeave) return;
+    if (!roomCode) {
+      storage.clearPendingLeave();
+      return;
+    }
+    flushingLeave = true;
+    try {
+      const done = await exclusive(async () => {
+        const socket = new ColyseusRoomTransport({ onJoined: () => {}, onEvent: () => {}, onEnd: () => {} });
+        const options: Omit<RoomJoinOptions, "protocol"> = { roomCode, reconnectToken: token, leave: true };
+        try {
+          await socket.join(options, "RECONNECT_FAILED");
+          return false; // (never: the room closes a leave instead of seating it)
+        } catch (error) {
+          // the room's answer (left, or the seat / token is gone) and a vanished room are final
+          if (error instanceof JoinRefusedError) return true;
+          if ((error as { code?: unknown } | null)?.code === CLOSE_CODES.left) return true;
+          return isRoomGone(error);
+        } finally {
+          void socket.leave().catch(() => undefined);
+        }
+      });
+      if (done && storage.getPendingLeave() === token) storage.clearPendingLeave();
+    } finally {
+      flushingLeave = false;
+    }
+  };
+
+  const leaveByToken = (seat: JoinResult): void => {
+    storage.setPendingLeave(seat.reconnectToken);
+    exitRoom({}, { homeUrl: true });
+    void flushPendingLeave();
+  };
+
+  /* ---------- fresh create / join ---------- */
+
+  const freshJoin = async (options: Omit<RoomJoinOptions, "protocol">, refusedAs: ErrorCode, run: number): Promise<void> => {
+    const socket = openSocket(() => run === joinRun);
+    try {
+      await socket.join(options, refusedAs);
+      if (run !== joinRun) void socket.leave().catch(() => undefined);
+    } catch (error) {
+      void socket.leave().catch(() => undefined);
+      throw error;
+    }
+  };
+
+  const freshJoinFailed = (error: unknown, kind: "create" | "join"): void => {
+    if (error instanceof JoinRefusedError) {
+      if (error.code === "CLIENT_OUTDATED") {
+        outdated(false);
+        return;
+      }
+      if (error.code === "INVALID_NICKNAME" || error.code === "RESUME_UNAVAILABLE") {
+        // the form is still on screen: say why and let them try again
+        set({ connectionState: "idle", toast: errorText(useLangStore.getState().lang, { code: error.code, message: "" }) });
+        return;
+      }
+      set({ connectionState: "failed", screenError: { code: error.code } });
+      return;
+    }
+    if (isRateLimited(error)) {
+      // too many tries from this address: say so, keep the form as typed
+      set({ connectionState: "idle", toast: rateLimitedText() });
+      return;
+    }
+    if (kind === "create") {
+      console.error("createRoom failed", error);
+      set({ connectionState: "idle", toast: connectFailedText() });
+      return;
+    }
+    set({ connectionState: "failed", screenError: { code: isRoomGone(error) ? "ROOM_NOT_FOUND" : "SERVER_ERROR" } });
+  };
+
+  /* ---------- server events ---------- */
+
+  type Handlers = { [K in ServerEvent["type"]]: (event: Extract<ServerEvent, { type: K }>) => void };
+  const handlers: Handlers = {
+    // the transport answers the join with it (TransportHandlers.onJoined → adopt)
+    "room:joined": () => {},
+    "room:state": (event) => {
+      syncRoomUrl(event.state.roomCode);
+      // someone walked in while the game runs: the table would otherwise only
+      // find out at the next setup
+      const before = get().roomState;
+      const meId = get().joinResult?.playerId ?? null;
+      let arrived: string | null = null;
+      if (meId && before?.phase === "game" && event.state.phase === "game") {
+        for (const [id, watcher] of Object.entries(event.state.spectators ?? {})) {
+          if (id !== meId && !(id in before.players) && !(id in (before.spectators ?? {}))) arrived = watcher.nickname;
+        }
+      }
+      serverClock.sample(event.state.updatedAt, Date.now());
+      const skewMs = serverClock.skew();
+      set({
+        roomState: event.state,
+        connectionState: "connected",
+        ...(skewMs !== get().skewMs ? { skewMs } : {}),
+        ...(gameKey(before) !== gameKey(event.state) ? { privateGameState: null } : {}),
+        ...(arrived ? { toast: tr("notice.watching", { name: arrived }) } : {}),
+      });
+    },
+    "game:privateState": (event) => {
+      set({ privateGameState: event.state });
+    },
+    "game:ack": (event) => {
+      pending.settle(event.clientActionId);
+    },
+    "room:notice": (event) => {
+      const text = noticeText(event.notice, get);
+      if (text) set({ toast: text });
+    },
+    "room:nudge": () => {
+      // the host is waiting on me: buzz (where the device can) and say so
+      try {
+        globalThis.navigator?.vibrate?.([200, 100, 200]);
+      } catch {
+        /* vibration is best-effort */
+      }
+      set({ toast: tr("notice.nudged"), nudgeSeq: get().nudgeSeq + 1 });
+    },
+    error: (event) => {
+      // the answer to one of my game actions: release whatever waits on it
+      if (event.clientActionId !== undefined) {
+        pending.settle(event.clientActionId);
+        set({ rejectSeq: get().rejectSeq + 1 });
+      }
+      // A late or duplicate tap: the state it aimed at is gone. Nothing to say.
+      if (event.code === "STALE_ACTION") return;
+      set({ toast: errorText(useLangStore.getState().lang, event) });
+    },
+  };
+  const handleServerEvent = (event: ServerEvent): void => {
+    (handlers[event.type] as (event: ServerEvent) => void)(event);
+  };
+
+  /* ---------- a link that may have died while the app slept ---------- */
+
+  const probeLink = async (): Promise<void> => {
+    const socket = live;
+    if (!socket || get().linkLost) return;
+    if (!(await socket.probe(PROBE_TIMEOUT_MS)) && live === socket) socket.dropLink();
+  };
+  if (typeof document !== "undefined" && typeof window !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") void probeLink();
+    });
+    window.addEventListener("online", () => void probeLink());
+  }
+
+  /* Another tab of this browser took the seat this tab sits in (same token). */
+  seatClaims.listen((claim) => {
+    if (shouldYieldSeat(claim, { tabId: TAB_ID, token: get().joinResult?.reconnectToken ?? null })) {
+      yieldSeat("tab");
+    }
+  });
+
+  return {
+    connectionState: "idle",
+    reconnecting: false,
+    leaveAsk: false,
+    setLeaveAsk(open: boolean) {
+      set({ leaveAsk: open });
+    },
+    pickerRequested: false,
+    setPickerRequested(requested: boolean) {
+      set({ pickerRequested: requested });
+    },
+    joinResult: null,
+    roomState: null,
+    privateGameState: null,
+    toast: null,
+    pendingActions: {},
+    rejectSeq: 0,
+    nudgeSeq: 0,
+    skewMs: 0,
+    screenError: null,
+    linkLost: false,
+
+    async createRoom(nickname: string, profile?: PlayerProfileInput) {
+      storage.setNickname(nickname);
+      loop?.cancel();
+      loop = null;
+      const run = ++joinRun;
+      set({ connectionState: "connecting", toast: null, screenError: null });
+      try {
+        const roomCode = await ColyseusRoomTransport.createRoomCode();
+        await freshJoin({ roomCode, nickname, ...profile }, "INVALID_NICKNAME", run);
+      } catch (error) {
+        if (run === joinRun) freshJoinFailed(error, "create");
+      }
+    },
+
+    async joinRoom(roomCode: string, nickname: string, profile?: PlayerProfileInput & { resume?: boolean }) {
+      storage.setNickname(nickname);
+      loop?.cancel();
+      loop = null;
+      const run = ++joinRun;
+      set({ connectionState: "connecting", toast: null, screenError: null });
+      const { resume, ...rest } = profile ?? {};
+      try {
+        await freshJoin(
+          { roomCode, nickname, ...rest, ...(resume ? { resume: true } : {}) },
+          resume ? "RESUME_UNAVAILABLE" : "INVALID_NICKNAME",
+          run,
+        );
+      } catch (error) {
+        if (run === joinRun) freshJoinFailed(error, "join");
+      }
+    },
+
+    leaveRoom() {
+      const seat = get().joinResult;
+      if (!seat) {
+        exitRoom({}, { homeUrl: true });
+        return;
+      }
+      const socket = live;
+      if (socket && !get().linkLost) {
+        try {
+          socket.send({ type: "room:leave" });
+          // the server closes with CLOSE_CODES.left; if that never comes, the link is bad
+          setTimeout(() => {
+            if (live === socket && get().joinResult === seat) leaveByToken(seat);
+          }, LEAVE_ANSWER_MS);
+          return;
+        } catch {
+          /* no socket after all: leave with the token */
+        }
+      }
+      leaveByToken(seat);
+    },
+
+    async reconnect(options?: { force?: boolean; reclaim?: boolean }) {
+      void flushPendingLeave();
+      const reclaim = options?.reclaim === true;
+      const token = (reclaim ? storage.getReclaimToken() : null) ?? storage.getReconnectToken();
+      if (get().connectionState === "connected" || (loop && !options)) return;
+      if (!token) {
+        // Boot with no seat but a token a resume pushed out: bring the
+        // "continuing elsewhere" page back (its button reclaims; never by itself).
+        if (!options && reclaimOfferFor(storage.getReclaimToken(), window.location.pathname)) {
+          set({ connectionState: "failed", reconnecting: false, screenError: { code: "SEAT_TAKEN_OVER" } });
+        }
+        return;
+      }
+      // left for good while offline: that seat is not ours to sit in
+      if (token === storage.getPendingLeave()) return;
+      // This tab handed the seat to another tab: a refresh must not grab it back.
+      if (!options?.force && yielded.has(token)) return;
+      await startSeatLoop("boot", token, reclaim);
+    },
+
+    send(message: ClientToServerMessage) {
+      // nothing can be sent while the seat is being recovered
+      if (get().linkLost || !live) return;
+      try {
+        live.send(message);
+      } catch {
+        set({ toast: connectFailedText() });
+      }
+    },
+
+    sendGameAction(type, payload, options) {
+      if (get().linkLost || !live) return null;
+      const clientActionId = newActionId();
+      const basedOnSeq = options?.gated ? get().roomState?.activeGame?.actionSeq : undefined;
+      try {
+        live.send({
+          type: "game:action",
+          action: {
+            type,
+            ...(payload !== undefined ? { payload } : {}),
+            clientActionId,
+            ...(typeof basedOnSeq === "number" ? { basedOnSeq } : {}),
+          },
+        });
+      } catch {
+        set({ toast: connectFailedText() });
+        return null;
+      }
+      if (options?.track !== false) pending.add(clientActionId);
+      return clientActionId;
+    },
+
+    sendRoomAction(message) {
+      if (get().linkLost || !live) return null;
+      const clientActionId = newActionId();
+      try {
+        live.send({ ...message, clientActionId });
+      } catch {
+        set({ toast: connectFailedText() });
+        return null;
+      }
+      pending.add(clientActionId);
+      return clientActionId;
+    },
+
+    leave() {
+      exitRoom({});
+      return Promise.resolve();
+    },
+
+    clearToast() {
+      set({ toast: null });
+    },
+
+    clearScreenError() {
+      set({ screenError: null, connectionState: "idle", reconnecting: false });
+    },
+  };
+});
 
 const pending = createPendingActions((ids) => useRoomStore.setState({ pendingActions: ids }));
 
@@ -415,50 +700,11 @@ const goHomeUrl = (): void => {
 };
 
 /* Address bar == the room this tab sits in, set the moment the state arrives
-   (before the room screen mounts and arms its Back guard on that entry). */
+   (before the room screen mounts and arms its Back guard on that entry). The
+   one place the URL follows the room. */
 const syncRoomUrl = (roomCode: string): void => {
   const want = `/r/${roomCode}`;
   if (window.location.pathname !== want) window.history.replaceState(window.history.state, "", want);
-};
-
-/* This tab now holds the seat: remember the token and tell the other tabs. */
-const seated = (result: JoinResult): void => {
-  storage.setReconnectToken(result.reconnectToken);
-  // a seat is held again: an older pushed-out token has nothing left to reclaim
-  storage.clearReclaimToken();
-  yielded.clear();
-  seatClaims.announce(result.reconnectToken);
-};
-
-/* The seat moved to another tab / device while this one was sitting in it.
-   Stop for good — no relink, no retry — and show the "continuing elsewhere"
-   page. The stored token is left alone: in the same browser it is the OTHER
-   tab's token too; a token that really is dead gets cleared when the server
-   refuses it. */
-const yieldSeat = (set: SetStore, by: "server" | "tab" = "server"): void => {
-  relinkRun += 1;
-  unsubscribeTransport?.();
-  unsubscribeTransport = null;
-  const token = storage.getReconnectToken();
-  if (token) {
-    yielded.mark(token);
-    // pushed out by a resume elsewhere? this token may take the seat back.
-    // (Another tab of this browser holds the very same live token: nothing to reclaim.)
-    if (by === "server") storage.setReclaimToken(token);
-  }
-  pending.clear();
-  void transport.leave().catch(() => undefined);
-  goHomeUrl();
-  set({
-    connectionState: "failed",
-    reconnecting: false,
-    linkLost: false,
-    joinResult: null,
-    roomState: null,
-    privateGameState: null,
-    toast: null,
-    screenError: { code: "SEAT_TAKEN_OVER", message: "", retryable: false },
-  });
 };
 
 const tr = (key: string, vars: Record<string, string | number> = {}): string =>
@@ -472,7 +718,7 @@ const noticeText = (notice: RoomNotice, get: GetStore): string | null => {
   // still (re)joining: whatever this says is about my own arrival
   if (!meId || !room) return null;
   const nameOf = (id: string | null): string =>
-    (id ? (room?.players[id]?.nickname ?? room?.spectators?.[id]?.nickname) : null) ?? "";
+    (id ? (room.players[id]?.nickname ?? room.spectators?.[id]?.nickname) : null) ?? "";
   switch (notice.kind) {
     case "game_canceled":
       if (notice.reason === "forfeit") {
@@ -498,216 +744,27 @@ const noticeText = (notice: RoomNotice, get: GetStore): string | null => {
       const prev = nameOf(notice.previousHostPlayerId);
       const mine = notice.hostPlayerId === meId;
       if (notice.reason === "disconnected" && notice.temporary) {
-        return mine
-          ? tr("notice.host.temp.me", { prev })
-          : tr("notice.host.temp", { prev, host: host });
+        return mine ? tr("notice.host.temp.me", { prev }) : tr("notice.host.temp", { prev, host });
       }
-      if (notice.reason === "returned") return mine ? tr("notice.host.back.me") : tr("notice.host.back", { host: host });
+      if (notice.reason === "returned") return mine ? tr("notice.host.back.me") : tr("notice.host.back", { host });
       if (mine) return tr("notice.host.me");
-      return tr("notice.host.now", { host: host });
+      return tr("notice.host.now", { host });
     }
-    default:
-      return null;
+    default: {
+      // every notice kind is said above (a new kind must be added here)
+      const unknown: never = notice;
+      return unknown;
+    }
   }
 };
 
-const handleServerEvent = (event: ServerEvent, set: SetStore, get: GetStore): void => {
-  if (event.type === "room:joined") {
-    storage.setReconnectToken(event.result.reconnectToken);
-    set({ joinResult: event.result, connectionState: "connected" });
-    return;
-  }
-  if (event.type === "room:state") {
-    syncRoomUrl(event.state.roomCode);
-    // someone walked in while the game runs: the table would otherwise only
-    // find out at the next setup
-    const before = get().roomState;
-    const meId = get().joinResult?.playerId ?? null;
-    let arrived: string | null = null;
-    if (meId && before?.phase === "game" && event.state.phase === "game") {
-      for (const [id, watcher] of Object.entries(event.state.spectators ?? {})) {
-        if (id !== meId && !(id in before.players) && !(id in (before.spectators ?? {}))) arrived = watcher.nickname;
-      }
-    }
-    set({
-      roomState: event.state,
-      connectionState: "connected",
-      ...(gameKey(before) !== gameKey(event.state) ? { privateGameState: null } : {}),
-      ...(arrived ? { toast: tr("notice.watching", { name: arrived }) } : {}),
-    });
-    return;
-  }
-  if (event.type === "game:ack") {
-    pending.settle(event.clientActionId);
-    return;
-  }
-  if (event.type === "game:privateState") {
-    set({ privateGameState: event.state });
-    return;
-  }
-  if (event.type === "room:notice") {
-    const text = noticeText(event.notice, get);
-    if (text) set({ toast: text });
-    return;
-  }
-  if (event.type === "room:nudge") {
-    // the host is waiting on me: buzz (where the device can) and say so
-    try {
-      globalThis.navigator?.vibrate?.([200, 100, 200]);
-    } catch {
-      /* vibration is best-effort */
-    }
-    set({ toast: tr("notice.nudged"), nudgeSeq: get().nudgeSeq + 1 });
-    return;
-  }
-  if (event.type === "room:takenOver") {
-    // this seat now lives on another tab / device: this one is done with the room
-    yieldSeat(set);
-    return;
-  }
-  if (event.type === "room:left") {
-    // my own room:leave went through
-    relinkRun += 1;
-    storage.clearReconnectToken();
-    pending.clear();
-    goHomeUrl();
-    set({
-      connectionState: "idle",
-      reconnecting: false,
-      linkLost: false,
-      joinResult: null,
-      roomState: null,
-      privateGameState: null,
-      toast: null,
-      screenError: null,
-    });
-    return;
-  }
-  if (event.type === "error") {
-    // the answer to one of my game actions: release whatever waits on it
-    const mine = event.clientActionId !== undefined;
-    if (mine) {
-      pending.settle(event.clientActionId!);
-      set({ rejectSeq: get().rejectSeq + 1 });
-    }
-    // A late or duplicate tap: the state it aimed at is gone. Nothing to say.
-    if (event.code === "STALE_ACTION") return;
-    if (event.code === "CLIENT_OUTDATED") {
-      // this bundle is older than the server: reload into the new one (the
-      // reconnect token is kept, so the reload lands back in the same seat —
-      // unless this was a fresh create / join: then there is no seat to promise)
-      const hadSeat = !!get().joinResult || get().reconnecting || get().linkLost;
-      relinkRun += 1;
-      pending.clear();
-      set({
-        connectionState: "failed",
-        reconnecting: false,
-        linkLost: false,
-        joinResult: null,
-        roomState: null,
-        privateGameState: null,
-        toast: null,
-        screenError: { code: hadSeat ? event.code : "CLIENT_OUTDATED_NEW", message: "", retryable: true },
-      });
-      reloadForFreshBuild();
-      return;
-    }
-    if (event.code === "SEAT_TAKEN_OVER" && get().joinResult && !get().linkLost) {
-      // told by the error alone (the room:takenOver event was lost)
-      yieldSeat(set);
-      return;
-    }
-    if (event.code === "SEAT_TAKEN_OVER" && reclaimAttempt) {
-      // [여기서 이어하기] refused: this token can never take the seat back
-      storage.clearReclaimToken();
-    } else if (event.code === "SEAT_TAKEN_OVER") {
-      // refused with a token a resume pushed out: keep it, it can still reclaim
-      const token = get().joinResult?.reconnectToken ?? storage.getReconnectToken();
-      if (token) storage.setReclaimToken(token);
-    }
-    if (event.code === "RECONNECT_FAILED" && reclaimAttempt) {
-      // the seat (or the room) is gone: nothing left to reclaim
-      storage.clearReclaimToken();
-    }
-    const terminal =
-      event.code === "KICKED" ||
-      event.code === "ROOM_CLOSED" ||
-      event.code === "SEAT_TAKEN_OVER" ||
-      // the seat is gone while we were trying to win it back
-      (event.code === "RECONNECT_FAILED" && get().linkLost);
-    // refused before a seat existed (dead token, name problem, no seat to resume)
-    const refusedJoin = !get().joinResult && !get().roomState;
-    if (refusedJoin && (event.code === "RESUME_UNAVAILABLE" || event.code === "INVALID_NICKNAME")) {
-      // the form is still on screen: say why and let them try again
-      set({ connectionState: "idle", toast: errorText(useLangStore.getState().lang, event) });
-      return;
-    }
-    if (terminal || (refusedJoin && event.code === "RECONNECT_FAILED")) {
-      relinkRun += 1;
-      pending.clear();
-      storage.clearReconnectToken();
-    }
-    // Out of the room for good: the address must stop naming it, or "home"
-    // and a refresh land right back on its join page.
-    if (event.code === "KICKED" || event.code === "ROOM_CLOSED" || event.code === "ROOM_EXPIRED" || event.code === "SEAT_TAKEN_OVER") {
-      goHomeUrl();
-    }
-    if (refusedJoin && event.code === "RECONNECT_FAILED" && get().reconnecting) {
-      // boot-time reconnect with a token the room no longer knows: just land on the page
-      set({ connectionState: "idle", reconnecting: false });
-      return;
-    }
-    // "continue here" could not take the seat back: the other device holds it for good
-    const reclaimRefused = reclaimAttempt && event.code === "SEAT_TAKEN_OVER";
-    set({
-      ...(terminal || refusedJoin
-        ? {
-            connectionState: "failed" as const,
-            reconnecting: false,
-            linkLost: false,
-            joinResult: null,
-            roomState: null,
-            privateGameState: null,
-          }
-        : {}),
-      toast: reclaimRefused
-        ? tr("state.takenOver.reclaimFailed")
-        : terminal || refusedJoin
-          ? null
-          : errorText(useLangStore.getState().lang, event),
-      screenError: { code: event.code, message: event.message, retryable: event.retryable },
-    });
-  }
-};
-
-/* A thrown transport error carries internal English/Korean wording; the user
-   only ever gets our own localized line. */
-const userMessage = (_error: unknown): string => connectFailedText();
-
-const connectFailedText = (): string =>
-  lookup(useLangStore.getState().lang, "toast.connectFailed") ?? "";
+const connectFailedText = (): string => lookup(useLangStore.getState().lang, "toast.connectFailed") ?? "";
 
 const rateLimitedText = (): string => lookup(useLangStore.getState().lang, "error.RATE_LIMITED") ?? "";
-
-/* Colyseus matchmake failures arrive as plain Error messages (English,
-   internal wording). Map the known ones onto our ErrorCodes so the state
-   screen shows a proper localized page instead of the raw string. */
-const joinErrorCode = (error: unknown): string | undefined => {
-  const msg = error instanceof Error ? error.message : "";
-  if (isRoomGone(error)) return "ROOM_NOT_FOUND";
-  if (/is full|locked|max.*clients/i.test(msg)) return "ROOM_FULL";
-  return undefined;
-};
-
-/* Another tab of this browser took the seat this tab sits in (same token). */
-seatClaims.listen((claim) => {
-  const { joinResult } = useRoomStore.getState();
-  if (shouldYieldSeat(claim, { tabId: TAB_ID, token: joinResult?.reconnectToken ?? null })) {
-    yieldSeat((partial) => useRoomStore.setState(partial), "tab");
-  }
-});
 
 // out of the room (left, kicked, closed): no "leave?" question may outlive it
 useRoomStore.subscribe((state) => {
   if (!state.roomState && state.leaveAsk) useRoomStore.setState({ leaveAsk: false });
 });
+
+export type { SetStore };

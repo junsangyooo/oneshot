@@ -19,7 +19,6 @@ import {
   missionsBySpice,
   parseMissionTemplate,
 } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, lookup, useLangStore, useT } from "../../i18n";
 import type { Lang } from "../../i18n";
 import { canShare, useInviteActions } from "../../room/Invite";
@@ -30,15 +29,17 @@ import {
   ChoiceGroup,
   FitBox,
   GameFrame,
-  SetupStage,
+  SetupFrame,
   seatsFromRoom,
   useFrame,
+  notify,
   useRevealHold,
+  useServerSkew,
   useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameStatus } from "../frame";
 import { useActionLock, useSendGameAction } from "../frame/useGameAction";
-import type { GameScreenProps } from "../registry";
+import type { GameScreenProps } from "../manifest";
 import { OpenCard, SecretCard } from "../secret/SecretCard";
 import { readSetupMemory, useSetupMemory, writeSetupMemory } from "../frame/useSetupMemory";
 
@@ -219,7 +220,7 @@ const KingComposer = ({
   }, []);
 
   const used = new Set(composer.assigned.filter((n): n is number => n != null));
-  const sayUsed = () => useRoomStore.setState({ toast: t("king.used") });
+  const sayUsed = () => notify(t("king.used"));
   const slotAt = (x: number, y: number): number | null => {
     const el = document.elementFromPoint(x, y)?.closest("[data-slot]");
     return el ? Number(el.getAttribute("data-slot")) : null;
@@ -554,12 +555,16 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   }
   const holdUntil = seenReveal?.at === revealAt ? seenReveal.until : 0;
   const holdOver = useRevealHold(holdUntil);
+  const skew = useServerSkew();
 
   const sendGameAction = useSendGameAction();
   const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
   const act = (type: string, payload?: unknown) => run(type, payload, { gated: true });
 
-  const frame = { gameId: "kinggame" as const, roomState, currentPlayerId, className: "scr--king" };
+  // hostWait off: the host's skip is the game's own menu item, immediate (no
+  // room grace) — the frame must not add the room's "끊김 0:07" clock and a
+  // delayed [건너뛰기] next to it
+  const frame = { gameId: "kinggame" as const, roomState, currentPlayerId, className: "scr--king", hostWait: false };
   if (!pub) return <GameFrame {...frame} adult={false} status={{ title: t("frame.loading") }} loading />;
 
   const endConfirm = (
@@ -585,9 +590,9 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     const needsSolo = playerCount <= 2 && !pool.some((entry) => entryInfo(entry, lang).slots === 1);
     const customReady = pool.length > 0 && !needsSolo;
     const canStart = mode != null && (mode !== "custom" || customReady);
-    const status: FrameStatus = !isHost
-      ? { title: t("frame.setup.hostSetting") }
-      : mode == null
+    // the host's line (guests read "방장 설정 중": SetupFrame)
+    const status: FrameStatus =
+      mode == null
         ? { title: t("king.setup.pick") }
         : mode !== "custom"
           ? { title: t("frame.setup.title") }
@@ -601,62 +606,50 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
                     ? t("king.custom.hasAdult")
                     : null,
               };
-    const start = () => {
-      if (!canStart || mode == null) return;
-      act(KING_ACTIONS.configure, mode === "custom" ? { mode, customMissions: pool } : { mode });
-    };
     return (
       <>
-        <GameFrame
+        <SetupFrame
           {...frame}
-          subtitle={t("frame.setup.sub")}
           adult={isHost && (mode === "spicy" || (mode === "custom" && poolAdult))}
-          status={status}
           menu={endItem}
-          dock={
-            isHost ? (
-              <ActionDock>
-                <Button kind="primary" size="lg" className="kg-start" disabled={!canStart} loading={busy} onClick={start}>
-                  {t("frame.setup.start")}
-                </Button>
-              </ActionDock>
-            ) : null
-          }
+          isHost={isHost}
+          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: playerCount }) }]}
+          hostStatus={status}
+          start={{
+            type: KING_ACTIONS.configure,
+            payload: () => (mode === "custom" ? { mode, customMissions: pool } : { mode }),
+            disabled: !canStart,
+            className: "kg-start",
+          }}
         >
-          <SetupStage
-            gameId="kinggame"
-            isHost={isHost}
-            summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: playerCount }) }]}
-          >
-            {mode === "custom" ? (
-              <>
-                <Segmented
-                  label={t("king.setup.mode")}
-                  options={MODES.map((m) => ({ value: m, label: t(`king.mode.${m}`) }))}
-                  value={mode}
-                  onChange={setMode}
-                />
-                <CustomBuilder pool={pool} onChange={setPool} />
-              </>
-            ) : (
-              <>
-                <h3 className="kg-label">{t("king.setup.mode")}</h3>
-                <ChoiceGroup label={t("king.setup.mode")}>
-                  {MODES.map((m) => (
-                    <ChoiceCard
-                      key={m}
-                      title={t(`king.mode.${m}`)}
-                      sub={t(`king.mode.${m}.desc`)}
-                      adult={m === "spicy"}
-                      selected={mode === m}
-                      onSelect={() => setMode(m)}
-                    />
-                  ))}
-                </ChoiceGroup>
-              </>
-            )}
-          </SetupStage>
-        </GameFrame>
+          {mode === "custom" ? (
+            <>
+              <Segmented
+                label={t("king.setup.mode")}
+                options={MODES.map((m) => ({ value: m, label: t(`king.mode.${m}`) }))}
+                value={mode}
+                onChange={setMode}
+              />
+              <CustomBuilder pool={pool} onChange={setPool} />
+            </>
+          ) : (
+            <>
+              <h3 className="kg-label">{t("king.setup.mode")}</h3>
+              <ChoiceGroup label={t("king.setup.mode")}>
+                {MODES.map((m) => (
+                  <ChoiceCard
+                    key={m}
+                    title={t(`king.mode.${m}`)}
+                    sub={t(`king.mode.${m}.desc`)}
+                    adult={m === "spicy"}
+                    selected={mode === m}
+                    onSelect={() => setMode(m)}
+                  />
+                ))}
+              </ChoiceGroup>
+            </>
+          )}
+        </SetupFrame>
         {endConfirm}
       </>
     );
@@ -767,7 +760,8 @@ export const KingGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
     );
     const canNext = isKing || isHost;
     status = holding
-      ? { title: fmt(t("king.status.who"), { nums: nums.join("·") }), timerUntil: holdUntil }
+      ? // holdUntil is this device's clock; the frame reads timerUntil as the server's
+        { title: fmt(t("king.status.who"), { nums: nums.join("·") }), timerUntil: holdUntil - skew }
       : {
           title: amTarget
             ? t("king.status.mine")

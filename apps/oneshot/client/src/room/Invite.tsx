@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import QRCode from "qrcode";
 import { clientConfig } from "../config/env";
 import { useRoomStore } from "../app/useRoomStore";
 import { fmt, useT } from "../i18n";
@@ -23,7 +22,9 @@ const QrCode = ({ value, className }: { value: string; className?: string }) => 
   const [url, setUrl] = useState("");
   useEffect(() => {
     let cancelled = false;
-    void QRCode.toDataURL(value, { margin: 1, width: 480, color: { dark: QR_DARK, light: QR_LIGHT } })
+    // the encoder is its own chunk: only the invite sheet ever draws a code
+    void import("qrcode")
+      .then((QRCode) => QRCode.toDataURL(value, { margin: 1, width: 480, color: { dark: QR_DARK, light: QR_LIGHT } }))
       .then((d) => !cancelled && setUrl(d))
       .catch(() => !cancelled && setUrl(""));
     return () => {

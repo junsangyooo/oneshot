@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PublicPlayerState, StopwatchSettings } from "@oneshot/shared";
+import type { StopwatchSettings } from "@oneshot/shared";
 import {
   STOPWATCH_ACTIONS,
   STOPWATCH_TOLERANCE_MS,
@@ -10,30 +10,18 @@ import {
   stopwatchScore,
 } from "@oneshot/shared";
 import { getGameModule } from "../src/games/registry";
+import { tableVote } from "./helpers/vote";
 import { StopwatchModule } from "../src/games/stopwatch/StopwatchModule";
+import { actAs, makePlayers } from "./helpers/players";
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `p${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: "01",
-    themeId: "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (m: StopwatchModule, playerId: string, type: string, payload?: unknown, isHost = playerId === "p1") =>
-  m.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
+const act = actAs("p1");
 
 /** a module on a fake clock, configured and in play */
 const setup = (count: number, settings: Partial<StopwatchSettings> = {}) => {
   const m = new StopwatchModule();
   let clock = 1_000_000;
   m.now = () => clock;
-  m.start({ players: makePlayers(count), options: defaultStopwatchOptions, randomSeed: "s" });
+  m.start({ players: makePlayers(count, "p"), options: defaultStopwatchOptions, randomSeed: "s" });
   const configured = act(m, "p1", STOPWATCH_ACTIONS.configure, { mode: "sum", targetS: 10, clock: "hide3", ...settings });
   expect(configured.ok).toBe(true);
   /** one run: start, wait `ms` on the server clock, stop claiming `claimed` (default: exact) */
@@ -42,7 +30,8 @@ const setup = (count: number, settings: Partial<StopwatchSettings> = {}) => {
     clock += ms;
     return act(m, id, STOPWATCH_ACTIONS.stop, claimed === undefined ? {} : { elapsedMs: claimed });
   };
-  return { m, run, tick: (ms: number) => (clock += ms) };
+  const vote = tableVote(m, makePlayers(count, "p").map((p) => p.id));
+  return { m, run, vote, tick: (ms: number) => (clock += ms) };
 };
 const pub = (m: StopwatchModule, id: string) => m.getPublicState().players.find((p) => p.playerId === id)!;
 
@@ -68,9 +57,9 @@ describe("StopwatchModule", () => {
 
   it("only the host configures, once, with valid settings", () => {
     const m = new StopwatchModule();
-    m.start({ players: makePlayers(2), options: defaultStopwatchOptions, randomSeed: "s" });
+    m.start({ players: makePlayers(2, "p"), options: defaultStopwatchOptions, randomSeed: "s" });
     expect(m.getPublicState().phase).toBe("setup");
-    expect(act(m, "p2", STOPWATCH_ACTIONS.configure, { mode: "sum", targetS: 10, clock: "show" }, false)).toMatchObject({ code: "HOST_ONLY" });
+    expect(act(m, "p2", STOPWATCH_ACTIONS.configure, { mode: "sum", targetS: 10, clock: "show" })).toMatchObject({ code: "HOST_ONLY" });
     for (const bad of [null, {}, { mode: "x", targetS: 10, clock: "show" }, { mode: "target", targetS: 7, clock: "show" }, { mode: "target", targetS: 10, clock: "peek" }]) {
       expect(act(m, "p1", STOPWATCH_ACTIONS.configure, bad).ok).toBe(false);
     }
@@ -176,31 +165,31 @@ describe("StopwatchModule", () => {
   });
 
   it("the end vote stops the game; the unfinished rank last; nobody finished = canceled", () => {
-    const { m, run } = setup(3);
+    const { m, run, vote } = setup(3);
     run("p1", 1009); run("p1", 1009);
-    act(m, "p2", STOPWATCH_ACTIONS.proposeEnd);
-    expect(m.getPublicState().endVote).toMatchObject({ agreeCount: 1, needed: 2 });
-    act(m, "p1", STOPWATCH_ACTIONS.voteEnd, { agree: true });
+    vote.propose("p2");
+    expect(vote.state().endVote).toMatchObject({ agreeCount: 1, needed: 2 });
+    vote.vote("p1", true);
     expect(m.getPublicState()).toMatchObject({ phase: "over", stopped: true });
     const result = m.isOver()!;
     expect(result.ranking.map((r) => [r.playerId, r.rank])).toEqual([["p1", 1], ["p2", 2], ["p3", 2]]);
     expect(result.canceled).toBe(false);
 
     const empty = setup(2);
-    act(empty.m, "p1", STOPWATCH_ACTIONS.proposeEnd);
-    act(empty.m, "p2", STOPWATCH_ACTIONS.voteEnd, { agree: true });
+    empty.vote.propose("p1");
+    empty.vote.vote("p2", true);
     expect(empty.m.isOver()).toMatchObject({ canceled: true, winnerPlayerIds: [] });
   });
 
   it("a disconnected voter does not deadlock the vote; a rejected vote cools down", () => {
-    const { m } = setup(3);
-    m.onPlayerLeave("p3");
-    act(m, "p1", STOPWATCH_ACTIONS.proposeEnd);
-    expect(m.getPublicState().endVote).toMatchObject({ connectedCount: 2, needed: 2 });
-    act(m, "p2", STOPWATCH_ACTIONS.voteEnd, { agree: false });
-    expect(m.getPublicState().endVote).toBeNull();
-    expect(m.getPublicState().endVoteCooldownUntil).not.toBeNull();
-    expect(act(m, "p1", STOPWATCH_ACTIONS.proposeEnd)).toMatchObject({ detail: { key: "voteCooldown" } });
+    const { vote } = setup(3);
+    vote.drop("p3");
+    vote.propose("p1");
+    expect(vote.state().endVote).toMatchObject({ connectedCount: 2, needed: 2 });
+    vote.vote("p2", false);
+    expect(vote.state().endVote).toBeNull();
+    expect(vote.state().endVoteCooldownUntil).not.toBeNull();
+    expect(vote.propose("p1")).toMatchObject({ detail: { key: "voteCooldown" } });
   });
 
   it("kick: no ghost id, and kicking the last one we waited on ends the game", () => {

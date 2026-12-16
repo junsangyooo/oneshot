@@ -14,7 +14,6 @@
 // validator is the whole game. It lives here so client (live highlight) and
 // server (authority) run the SAME code.
 
-import type { EndVoteView } from "../schema/domain";
 
 export type TileColor = "red" | "blue" | "orange" | "black";
 
@@ -196,7 +195,6 @@ export type RummikubLastEvent = {
   seq: number; // bumps every event so the client can key animations
 };
 
-export type RummikubEndVote = EndVoteView;
 
 export type RummikubPublicState = {
   phase: RummikubPhase;
@@ -210,8 +208,6 @@ export type RummikubPublicState = {
   turnNumber: number;
   turnDeadline: number | null; // epoch ms; null when unlimited
   lastEvent: RummikubLastEvent | null;
-  endVote: RummikubEndVote | null;
-  endVoteCooldownUntil: number | null;
 };
 
 export type RummikubPrivateState = {
@@ -226,14 +222,9 @@ export type RummikubPrivateState = {
 export type RummikubConfigurePayload = { turnSeconds: TurnSeconds };
 export type RummikubCommitPayload = { board: Meld[] }; // the whole proposed board
 export type RummikubTimeoutPayload = { turnNumber: number };
-export type RummikubVoteEndPayload = { agree: boolean };
 
 export const RUMMIKUB_ACTIONS = {
   configure: "rummikub:configure",
   commit: "rummikub:commit",
   draw: "rummikub:draw",
-  timeout: "rummikub:timeout",
-  skipTurn: "rummikub:skipTurn",
-  proposeEnd: "rummikub:proposeEnd",
-  voteEnd: "rummikub:voteEnd",
 } as const;

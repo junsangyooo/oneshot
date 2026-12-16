@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { closeAll, openGameMenu, openSeats, pickGame } from "./helpers/room";
 
 /* Dice(주사위) flows (ko locale, default pop theme).
    Requires the dev servers (client :5173 + server :2567) to be running.
@@ -8,56 +9,6 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    status line `.gf-status__title`, dock `.gf-dock`, ⋯ menu (role=menu),
    end-vote band `.gf-vote`, round result rows `.gf-result .result-row`.
    Players are merged into the stage as a grid of `.dc-cell`. */
-
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
-const openThreeSeats = async (browser: Browser, contextOptions: Parameters<Browser["newContext"]>[0] = {}) => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < 3; i += 1) {
-    const context = await browser.newContext(contextOptions);
-    contexts.push(context);
-    pages.push(await context.newPage());
-  }
-  const code = await createRoom(pages[0]!, "호스트");
-  await joinRoom(pages[1]!, code, "지영");
-  await joinRoom(pages[2]!, code, "민수");
-  return { contexts, pages, code };
-};
 
 /* host: pick the dice module in the lobby and launch it with N rounds */
 const startDice = async (host: Page, rounds: number) => {
@@ -80,11 +31,6 @@ const rollAll = async (pages: Page[]) => {
   }
 };
 
-/* the end-vote entry lives in the frame's ⋯ menu */
-const openMenu = async (page: Page) => {
-  await page.getByRole("button", { name: "메뉴", exact: true }).click();
-  await expect(page.getByRole("menu")).toBeVisible();
-};
 const endVoteItem = (page: Page) => page.getByRole("menuitem", { name: /끝내기 투표/ });
 const closeMenu = async (page: Page) => {
   await page.keyboard.press("Escape");
@@ -92,9 +38,8 @@ const closeMenu = async (page: Page) => {
 };
 
 test("a solo player can start dice alone and finish a game", async ({ browser }) => {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await createRoom(page, "혼자");
+  const { contexts, pages } = await openSeats(browser, ["혼자"]);
+  const page = pages[0]!;
 
   await startDice(page, 1);
   await expect(rollButton(page)).toBeVisible({ timeout: 10_000 });
@@ -106,11 +51,11 @@ test("a solo player can start dice alone and finish a game", async ({ browser })
   await page.getByRole("button", { name: "최종 결과 보기" }).click();
   await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
 
-  await context.close();
+  await closeAll(contexts);
 });
 
 test("three players play a full 2-round dice game to the results screen", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1] = pages as [Page, Page, Page];
 
   await startDice(host, 2);
@@ -123,7 +68,7 @@ test("three players play a full 2-round dice game to the results screen", async 
     await expect(page.locator(".scr--dice .gf-progress")).toContainText("0/3");
   }
   // the end vote is locked during round 1 — and says why
-  await openMenu(host);
+  await openGameMenu(host);
   await expect(endVoteItem(host)).toBeDisabled();
   await expect(endVoteItem(host)).toContainText("2라운드부터");
   await closeMenu(host);
@@ -147,7 +92,7 @@ test("three players play a full 2-round dice game to the results screen", async 
   // round 2: the end vote unlocks for everyone
   for (const page of [host, guest1]) {
     await expect(rollButton(page)).toBeVisible({ timeout: 10_000 });
-    await openMenu(page);
+    await openGameMenu(page);
     await expect(endVoteItem(page)).toBeEnabled();
     await closeMenu(page);
   }
@@ -163,11 +108,11 @@ test("three players play a full 2-round dice game to the results screen", async 
   for (const page of pages) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   }
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("host end vote from round 2 ends on the results (scores so far), and 한 판 더 keeps the rounds", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1, guest2] = pages as [Page, Page, Page];
 
   await startDice(host, 3);
@@ -176,7 +121,7 @@ test("host end vote from round 2 ends on the results (scores so far), and 한 �
   await host.getByRole("button", { name: "다음 라운드" }).click();
 
   await expect(rollButton(host)).toBeVisible({ timeout: 10_000 });
-  await openMenu(host);
+  await openGameMenu(host);
   await endVoteItem(host).click();
 
   // proposer auto-voted yes: the band shows the tally against CONNECTED seats
@@ -215,11 +160,11 @@ test("host end vote from round 2 ends on the results (scores so far), and 한 �
   await expect(rollButton(host)).toBeVisible({ timeout: 10_000 });
   await host.waitForTimeout(600);
   await expect(host.locator(".ui-toast")).toHaveCount(0);
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("a guest-proposed vote that gets rejected locks re-proposals with a countdown", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1, guest2] = pages as [Page, Page, Page];
 
   await startDice(host, 3);
@@ -229,7 +174,7 @@ test("a guest-proposed vote that gets rejected locks re-proposals with a countdo
 
   // a GUEST opens the vote (auto-yes), the other two reject it
   await expect(rollButton(guest1)).toBeVisible({ timeout: 10_000 });
-  await openMenu(guest1);
+  await openGameMenu(guest1);
   await endVoteItem(guest1).click();
   await expect(host.getByRole("button", { name: "반대", exact: true })).toBeVisible({ timeout: 10_000 });
   await host.getByRole("button", { name: "반대", exact: true }).click();
@@ -239,7 +184,7 @@ test("a guest-proposed vote that gets rejected locks re-proposals with a countdo
   // rejected → the band is gone and every seat's menu entry is locked with a countdown
   for (const page of pages) {
     await expect(page.locator(".gf-vote")).toHaveCount(0, { timeout: 10_000 });
-    await openMenu(page);
+    await openGameMenu(page);
     await expect(endVoteItem(page)).toBeDisabled();
     await expect(endVoteItem(page)).toContainText(/\d+초 뒤 다시/);
     await closeMenu(page);
@@ -247,11 +192,11 @@ test("a guest-proposed vote that gets rejected locks re-proposals with a countdo
   // and the game itself continues (round 2 keeps rolling)
   await expect(rollButton(host)).toBeVisible({ timeout: 10_000 });
 
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 test("a disconnected player is auto-rolled so the round never stalls", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1] = pages as [Page, Page, Page];
 
   await startDice(host, 1);
@@ -276,10 +221,8 @@ test("a disconnected player is auto-rolled so the round never stalls", async ({ 
 test("product mode: the host picks 곱, every throw shows d1 × d2, the results name the mode, 한 판 더 keeps it", async ({
   browser,
 }) => {
-  const context = await browser.newContext();
-  await context.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-  const page = await context.newPage();
-  await createRoom(page, "혼자");
+  const { contexts, pages } = await openSeats(browser, ["혼자"]);
+  const page = pages[0]!;
   await pickGame(page, "주사위");
   await page.locator(".lobby-start").click();
   await expect(statusTitle(page)).toHaveText("게임 설정", { timeout: 10_000 });
@@ -301,11 +244,11 @@ test("product mode: the host picks 곱, every throw shows d1 × d2, the results 
   await page.locator(".results-replay").click();
   await expect(statusTitle(page)).toHaveText("게임 설정", { timeout: 10_000 });
   await expect(page.getByRole("radio", { name: "곱 ×" })).toHaveAttribute("aria-checked", "true");
-  await context.close();
+  await closeAll(contexts);
 });
 
 test("product mode: a cell's value is the product of its two dice, on every seat", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest] = pages as [Page, Page, Page];
   await pickGame(host, "주사위");
   await host.locator(".lobby-start").click();
@@ -327,13 +270,13 @@ test("product mode: a cell's value is the product of its two dice, on every seat
     expect(read.value).toBe(read.dice[0]! * read.dice[1]!);
     if (page === host) await expect(statusTitle(host)).toHaveText(`나는 ${read.value} · 2명 남음`);
   }
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });
 
 /* The setup card closes like a dialog: the host's ✕ goes back to the lobby
    with the game picker open; guests have no ✕. */
 test("setup ✕: the host closes the setup back to the lobby's picker; guests see no ✕", async ({ browser }) => {
-  const { contexts, pages } = await openThreeSeats(browser);
+  const { contexts, pages } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest] = pages as [Page, Page, Page];
   await pickGame(host, "주사위");
   await host.locator(".lobby-start").click();
@@ -351,5 +294,5 @@ test("setup ✕: the host closes the setup back to the lobby's picker; guests se
   // the host lands on the picker: inline from 1180px, a sheet below
   await expect(host.locator(".picker").first()).toBeVisible();
   await expect(guest.locator(".picker-sheet")).toHaveCount(0);
-  for (const context of contexts) await context.close();
+  await closeAll(contexts);
 });

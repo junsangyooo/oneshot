@@ -10,16 +10,16 @@ import { z } from "zod";
 
 const memberId = z.string().min(1).max(64);
 const shortText = z.string().max(200);
+const actionId = z.string().min(1).max(64);
 
 const gameAction = z.object({
   type: z.string().min(1).max(64),
   payload: z.unknown().optional(),
-  clientActionId: z.string().min(1).max(64),
+  clientActionId: actionId,
   basedOnSeq: z.number().finite().optional(),
 });
 
 const clientMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("room:updateNickname"), nickname: shortText }),
   z.object({
     type: z.literal("room:updateProfile"),
     nickname: shortText.optional(),
@@ -32,6 +32,7 @@ const clientMessageSchema = z.discriminatedUnion("type", [
     options: z.record(z.unknown()).optional(),
   }),
   z.object({ type: z.literal("room:startGame") }),
+  z.object({ type: z.literal("room:replay") }),
   z.object({ type: z.literal("room:returnToLobby") }),
   z.object({ type: z.literal("room:close") }),
   z.object({ type: z.literal("room:kickPlayer"), playerId: memberId }),
@@ -40,7 +41,9 @@ const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("room:sitOut"), sitOut: z.boolean(), playerId: memberId.optional() }),
   z.object({ type: z.literal("room:skipTurn") }),
   z.object({ type: z.literal("room:nudge") }),
-  z.object({ type: z.literal("room:forfeit"), clientActionId: z.string().min(1).max(64).optional() }),
+  z.object({ type: z.literal("room:forfeit"), clientActionId: actionId.optional() }),
+  z.object({ type: z.literal("room:proposeEnd"), clientActionId: actionId.optional() }),
+  z.object({ type: z.literal("room:voteEnd"), agree: z.boolean(), clientActionId: actionId.optional() }),
   z.object({ type: z.literal("game:action"), action: gameAction }),
 ]);
 
@@ -57,7 +60,7 @@ export const peekClientActionId = (raw: unknown): string | undefined => {
   if (typeof raw !== "object" || raw === null) {
     return undefined;
   }
-  // game:action carries it in `action`, room:forfeit at the top level
+  // game:action carries it in `action`, room:forfeit / room:*End at the top level
   const action: unknown = (raw as { action?: unknown }).action;
   const holder: unknown = typeof action === "object" && action !== null ? action : raw;
   const id: unknown = (holder as { clientActionId?: unknown }).clientActionId;

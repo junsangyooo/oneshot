@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   ChessColor,
   ChessMoveRecord,
@@ -20,30 +19,26 @@ import {
   playChessMove,
 } from "@oneshot/shared";
 import { useRoomStore } from "../../app/useRoomStore";
-import { isActingHost } from "../../room/members";
 import { useCountdown } from "../../ui/useCountdown";
 import { fmt, useT } from "../../i18n";
-import { Avatar, Button, Chip, Sheet } from "../../ui/kit";
-import { ActionDock, GameFrame, useSizeBand } from "../frame";
-import type { FrameMenuItem } from "../frame";
+import { Button, Sheet } from "../../ui/kit";
+import { ActionDock, GameFrame, useServerSkew, useSizeBand } from "../frame";
 import { useActionPending } from "../frame/useGameAction";
-import type { GameScreenProps } from "../registry";
+import type { GameScreenProps } from "../manifest";
 import { ChessBoard } from "./ChessBoard";
 import { ChessPieceArt } from "./ChessPieces";
 import {
-  ClaimChip,
-  NameTitle,
-  OfferChip,
-  Offers,
   DuelActions,
+  DuelPlayerBar,
+  NameTitle,
+  Offers,
   SpectatorCount,
   formatClock,
+  useDuelRequests,
   useGameAction,
-  useOfferAnswers,
-  useOnDeadline,
-  useServerSkew,
   watcherCount,
-} from "./duel";
+} from "../duel/duel";
+import { chessResultText } from "./results";
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 
@@ -56,20 +51,6 @@ const chessMaterial = (pieces: Record<ChessSquare, ChessPiece>): Record<ChessCol
   const sum = { w: 0, b: 0 };
   for (const piece of Object.values(pieces)) sum[piece.color] += VALUE[piece.type];
   return sum;
-};
-
-export const chessResultText = (
-  t: (key: string) => string,
-  pub: ChessPublicState,
-  roomState: PartyRoomState,
-): { headline: string; reason: string } => {
-  const result = pub.result;
-  if (!result) return { headline: "", reason: "" };
-  const reason = t(`chess.reason.${result.reason}`);
-  if (!result.winner) return { headline: t("duel.draw"), reason };
-  const id = pub.players[result.winner];
-  const name = (id && roomState.players[id]?.nickname) || t(`chess.color.${result.winner}`);
-  return { headline: fmt(t("duel.wins"), { name }), reason };
 };
 
 /* ---------- player bar: who, what they took, their clock ---------- */
@@ -94,34 +75,31 @@ const PlayerBar = ({
   clock: ClockFace | null;
 }) => {
   const t = useT();
-  const id = pub.players[color];
-  const player = id ? roomState.players[id] : null;
-  const offline = !!player && player.connectionStatus !== "online";
   const taken = [...pub.capturedBy[color]].sort((a, b) => TAKEN_ORDER.indexOf(a) - TAKEN_ORDER.indexOf(b));
   const other = chessOpponent(color);
   return (
-    <div className={cx("du-bar", `du-bar--${place}`, turn && "is-turn", isMe && "is-me")} data-color={color}>
-      <Avatar avatarKey={player?.avatarKey} size="sm" empty={!player} />
-      <div className="du-bar__id">
-        <span className="du-bar__who">
-          <span className="du-bar__side" title={t(`chess.color.${color}`)}>
-            <ChessPieceArt color={color} type="k" />
-          </span>
-          {isMe ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-          <span className="du-bar__name">{player?.nickname ?? t("duel.seat.empty")}</span>
-          {offline ? <span className="du-bar__off">{t("frame.seat.offline")}</span> : null}
-        </span>
-        {taken.length > 0 || lead > 0 ? (
+    <DuelPlayerBar
+      place={place}
+      side={color}
+      sideLabel={t(`chess.color.${color}`)}
+      token={<ChessPieceArt color={color} type="k" />}
+      roomState={roomState}
+      playerId={pub.players[color]}
+      isMe={isMe}
+      turn={turn}
+      below={
+        taken.length > 0 || lead > 0 ? (
           <span className="du-bar__taken" aria-label={fmt(t("chess.taken"), { n: taken.length })}>
             {taken.map((type, i) => (
               <ChessPieceArt key={i} color={other} type={type} />
             ))}
             {lead > 0 ? <b className="du-bar__lead">+{lead}</b> : null}
           </span>
-        ) : null}
-      </div>
+        ) : null
+      }
+    >
       {clock ? <ChessClock color={color} turn={turn} clock={clock} /> : null}
-    </div>
+    </DuelPlayerBar>
   );
 };
 
@@ -218,7 +196,7 @@ export const ChessGameScreen = ({
   const act = useGameAction();
   const band = useSizeBand();
   const linkLost = useRoomStore((s) => s.linkLost);
-  const skew = useServerSkew(roomState.updatedAt);
+  const skew = useServerSkew();
   const pub = roomState.activeGame?.publicState as ChessPublicState | undefined;
   // seats are public, so my colour does not depend on the private channel (results phase, reconnect)
   const myColor: ChessColor | null =
@@ -254,33 +232,26 @@ export const ChessGameScreen = ({
     return { remainingMs: Math.max(0, clocks.remainingMs[color]), deadline };
   };
 
-  // a clock I can see has run out: tell the server (it checks its own clock).
-  // Only a player or the acting host nudges — the room clock flags it anyway,
-  // and a watcher's send would only be answered STALE_ACTION.
-  const mayNudgeClock = !!myColor || isActingHost(roomState, currentPlayerId);
-  const flagAt = running && !linkLost && mayNudgeClock ? (clockOf(running)?.deadline ?? null) : null;
-  const flaggedAt = useRef(0);
-  useOnDeadline(flagAt, () => {
-    if (Date.now() - flaggedAt.current < 1500) return;
-    flaggedAt.current = Date.now();
-    act(CHESS_ACTIONS.flag);
-  });
+  // a clock that runs out is the room clock's to flag (nothing is sent from here)
 
-  const withdrew = useOfferAnswers({
-    takebackMine: !!myColor && pub?.takebackRequest?.by === myColor,
-    drawMine: !!myColor && pub?.drawOffer === myColor,
-    plies: pub?.moves.length ?? 0,
+  const nameOf = (color: ChessColor): string => {
+    const id = pub?.players[color];
+    return (id && roomState.players[id]?.nickname) || t(`chess.color.${color}`);
+  };
+  // takeback · draw (menu / side panel) and the offer chips; a claim only without a clock
+  const { menu: actions, offers } = useDuelRequests({
+    pub,
+    myColor,
+    opponentOf: chessOpponent,
     ended,
+    actions: CHESS_ACTIONS,
+    claimAfterMs: clocks ? null : CHESS_CLAIM_AFTER_MS,
+    nameOf,
   });
 
   const frame = { gameId: "chess" as const, roomState, currentPlayerId };
   if (!pub) return <GameFrame {...frame} className="scr--chess" status={{ title: "" }} loading />;
 
-  const nameOf = (color: ChessColor): string => {
-    const id = pub.players[color];
-    return (id && roomState.players[id]?.nickname) || t(`chess.color.${color}`);
-  };
-  const opp = myColor ? chessOpponent(myColor) : null;
   const bottom: ChessColor = myColor ?? "w";
   const top = chessOpponent(bottom);
   const myTurn = !ended && myColor === pub.turn;
@@ -313,102 +284,7 @@ export const ChessGameScreen = ({
     <NameTitle template={`${check ? `${t("chess.check")} · ` : ""}${t("duel.turn.other")}`} name={nameOf(pub.turn)} />
   );
 
-  /* requests */
-  const iMoved = !!myColor && pub.moves.some((m) => m.color === myColor);
-  const takebackBusy = pub.takebackRequest !== null;
-  const drawMine = !!myColor && pub.drawOffer === myColor;
-  const asked = (kind: "takeback" | "draw") => !!myColor && !!pub.asked?.[kind].includes(myColor);
-  const takebackWhy = !iMoved
-    ? t("duel.takeback.none")
-    : takebackBusy
-      ? t("duel.waiting")
-      : asked("takeback")
-        ? t("duel.afterMove")
-        : null;
-  const drawWhy = drawMine ? t("duel.waiting") : asked("draw") ? t("duel.afterMove") : null;
   const playing = !!myColor && !ended;
-  const actions: FrameMenuItem[] = playing
-    ? [
-        {
-          id: "takeback",
-          label: t("duel.takeback"),
-          icon: "replay",
-          disabled: takebackWhy !== null,
-          sub: takebackWhy ?? undefined,
-          onSelect: () => act(CHESS_ACTIONS.requestTakeback),
-        },
-        {
-          id: "draw",
-          label: t("duel.draw.offer"),
-          icon: "minus",
-          disabled: drawWhy !== null,
-          sub: drawWhy ?? undefined,
-          onSelect: () => act(CHESS_ACTIONS.offerDraw),
-        },
-      ]
-    : [];
-
-  const offers: ReactElement[] = [];
-  if (!ended && pub.drawOffer) {
-    const from = pub.drawOffer;
-    offers.push(
-      from === myColor ? (
-        <OfferChip
-          key="draw"
-          kind="draw"
-          text={t("duel.draw.sent")}
-          onCancel={() => {
-            withdrew("draw");
-            act(CHESS_ACTIONS.declineDraw);
-          }}
-        />
-      ) : (
-        <OfferChip
-          key="draw"
-          kind="draw"
-          text={fmt(t("duel.draw.from"), { name: nameOf(from) })}
-          onAccept={myColor ? () => act(CHESS_ACTIONS.acceptDraw) : undefined}
-          onDecline={myColor ? () => act(CHESS_ACTIONS.declineDraw) : undefined}
-        />
-      ),
-    );
-  }
-  if (!ended && pub.takebackRequest) {
-    const from = pub.takebackRequest.by;
-    offers.push(
-      from === myColor ? (
-        <OfferChip
-          key="takeback"
-          kind="takeback"
-          text={t("duel.takeback.sent")}
-          onCancel={() => {
-            withdrew("takeback");
-            act(CHESS_ACTIONS.declineTakeback);
-          }}
-        />
-      ) : (
-        <OfferChip
-          key="takeback"
-          kind="takeback"
-          text={fmt(t("duel.takeback.from"), { name: nameOf(from) })}
-          onAccept={myColor ? () => act(CHESS_ACTIONS.acceptTakeback) : undefined}
-          onDecline={myColor ? () => act(CHESS_ACTIONS.declineTakeback) : undefined}
-        />
-      ),
-    );
-  }
-  const oppGoneSince = opp ? pub.disconnectedSince[opp] : null;
-  if (playing && opp && !clocks && oppGoneSince !== null) {
-    offers.push(
-      <ClaimChip
-        key="claim"
-        name={nameOf(opp)}
-        since={oppGoneSince + skew}
-        afterMs={CHESS_CLAIM_AFTER_MS}
-        onClaim={() => act(CHESS_ACTIONS.claimWin)}
-      />,
-    );
-  }
 
   const bar = (place: "top" | "bottom", color: ChessColor) => (
     <PlayerBar

@@ -1,54 +1,39 @@
 import type { AlloutCard, AlloutColor, AlloutPublicState } from "@oneshot/shared";
+import { alloutColorOf, alloutHasLegalPlay, alloutIsColorless, alloutParseSet, alloutSameSet, alloutSetRefusal } from "@oneshot/shared";
 
-/* Client-side legality mirror — UI gating only; the server is authoritative. */
+/* Tap gating on top of the shared legality (@oneshot/shared alloutRules) —
+   the server decides with the very same functions. */
 
 type Top = AlloutPublicState["top"];
 
-const COLORLESS: AlloutCard["kind"][] = ["plus4", "plus7", "exchange", "reflect", "wild"];
-export const isColorless = (kind: AlloutCard["kind"]): boolean => COLORLESS.includes(kind);
+export const isColorless = alloutIsColorless;
 
 /** the colour a card is drawn in (colourless cards are "wild") */
-export const cardColor = (card: AlloutCard): AlloutColor | "wild" => ("color" in card ? card.color : "wild");
+export const cardColor = (card: AlloutCard): AlloutColor | "wild" => alloutColorOf(card) ?? "wild";
 
 /** Can `card` open a play on this table? */
 export const canStart = (card: AlloutCard, top: Top, activeColor: AlloutColor, pending: number): boolean => {
   if (!top) return false;
-  const k = card.kind;
-  const colorMatch = "color" in card && card.color === activeColor;
-  if (pending > 0) {
-    if (k === "plus4" || k === "plus7" || k === "reflect") return true;
-    if (k === "plus2") return top.card.kind === "plus2" || colorMatch;
-    if (k === "shield") return colorMatch;
-    return false;
-  }
-  if (k === "plus4" || k === "plus7" || k === "exchange" || k === "wild") return true;
-  if (k === "reflect" || k === "shield") return false;
-  if (k === "number") return (top.card.kind === "number" && top.card.value === card.value) || colorMatch;
-  return top.card.kind === k || colorMatch;
+  const set = alloutParseSet([card]);
+  return set.ok && alloutSetRefusal(set, [card], { top: top.card, activeColor, pendingAttack: pending }) === null;
 };
 
 /** Can `card` join a set whose first card is `first`? (same number, or same kind) */
-export const compatible = (card: AlloutCard, first: AlloutCard): boolean => {
-  if (first.kind === "number") return card.kind === "number" && card.value === first.value;
-  return card.kind === first.kind;
-};
+export const compatible = alloutSameSet;
 
 /** After a draw the played set must include the drawn card; a same-value /
-    same-kind sibling may supply the colour match. */
+    same-kind sibling may supply the colour match; an exchange needs someone
+    left to swap with (`exchangePartner`) — the server's rule exactly. */
 export const drawnCardPlayable = (
   drawn: AlloutCard,
   hand: AlloutCard[],
   top: Top,
   activeColor: AlloutColor,
-): boolean => {
-  if (!top) return false;
-  const k = drawn.kind;
-  if (k === "plus4" || k === "plus7" || k === "exchange" || k === "wild") return true;
-  if (k === "shield" || k === "reflect") return false;
-  const colorMatch = hand.filter((c) => compatible(c, drawn)).some((c) => "color" in c && c.color === activeColor);
-  if (k === "number") return (top.card.kind === "number" && top.card.value === drawn.value) || colorMatch;
-  return top.card.kind === k || colorMatch;
-};
+  pending: number,
+  exchangePartner: boolean,
+): boolean =>
+  !!top &&
+  alloutHasLegalPlay(hand, { top: top.card, activeColor, pendingAttack: pending }, { mustInclude: drawn.id, exchangePartner });
 
 /** Seat positions around the table, me at the bottom, turn order clockwise.
     Returns unit offsets (-1..1) from the centre. */

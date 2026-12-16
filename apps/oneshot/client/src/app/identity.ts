@@ -2,8 +2,9 @@ import { create } from "zustand";
 import { AVATARS, DEFAULT_AVATAR_ID, resolveAvatar } from "../design/avatars";
 import { storage } from "./storage";
 
-/* local player identity (nickname + chosen avatar), persisted.
-   nickname also syncs to the server via room:updateNickname. */
+/* local player identity (nickname + chosen avatar), persisted. The nickname
+   goes to the room with the join; in a room, profile changes travel as
+   room:updateProfile. */
 const AVATAR_KEY = "oneshot.avatar";
 
 /* First visit: pick a random avatar (and persist it) instead of always the

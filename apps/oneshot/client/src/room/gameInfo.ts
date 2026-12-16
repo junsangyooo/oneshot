@@ -1,6 +1,7 @@
 import type { GameCatalogItem, GameId } from "@oneshot/shared";
 import { gameCatalog } from "@oneshot/shared";
 import { ADULT_GAMES, GAME_ORDER } from "../design/games";
+import { manifestOf } from "../games/manifests";
 import { fmt, gameTitle, lookup } from "../i18n";
 import type { Lang } from "../i18n";
 
@@ -34,25 +35,10 @@ export const gameMetaLine = (lang: Lang, game: GameCatalogItem, count?: number):
 
 export const isAdultGame = (id: GameId): boolean => ADULT_GAMES.has(id);
 
-/** The three "how to play" lines; `keyLine` is the counter-intuitive rule shown bold. */
-const KEY_LINE: Partial<Record<GameId, number>> = {
-  kinggame: 2,
-  upstage: 2,
-  liar: 3,
-  "fool-liar": 2,
-  allout: 3,
-  dice: 3,
-  roulette: 3,
-  rummikub: 2,
-  sudoku: 3,
-  chess: 3,
-  gomoku: 3,
-  stopwatch: 2,
-  loop: 3,
-};
+/** The three "how to play" lines; `keyLine` (the manifest's) is the counter-intuitive rule shown bold. */
 export const gameHowto = (lang: Lang, id: GameId): { lines: string[]; keyLine: number } => ({
   lines: [1, 2, 3].map((n) => lookup(lang, `howto.${id}.${n}`)).filter((l): l is string => !!l),
-  keyLine: KEY_LINE[id] ?? 0,
+  keyLine: manifestOf(id)?.keyLine ?? 0,
 });
 
 /** why a game cannot start with `count` players (null when it fits) */

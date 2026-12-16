@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { GameId, PublicPlayerState } from "@oneshot/shared";
+import type { GameId } from "@oneshot/shared";
 import {
   ALLOUT_ACTIONS,
   DICE_ACTIONS,
@@ -9,24 +9,12 @@ import {
   UPSTAGE_ACTIONS,
 } from "@oneshot/shared";
 import { getGameModule } from "../src/games/registry";
+import { act, makePlayers } from "./helpers/players";
 
 // UX QA (room F3 / partyA F5): a second tap on [시작] that crosses the first on
 // the wire used to come back INVALID_ACTION and paint an error toast over a
 // game that had started fine. A late duplicate is STALE_ACTION — the client
 // swallows it.
-
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `player-${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: `0${index + 1}`,
-    themeId: "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
 
 const cases: Array<{ id: GameId; type: string; payload: unknown }> = [
   { id: "dice", type: DICE_ACTIONS.configure, payload: { totalRounds: 3 } },
@@ -58,10 +46,8 @@ describe("duplicate start taps are stale, not errors", () => {
     const module = getGameModule("upstage")!;
     const players = makePlayers(4);
     module.start({ players, options: {}, randomSeed: "dup" });
-    const act = (playerId: string, type: string, payload?: unknown, isHost = false) =>
-      module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
-    act(players[0]!.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 2 }, true);
-    expect(act(players[1]!.id, UPSTAGE_ACTIONS.startHand)).toMatchObject({ ok: true });
-    expect(act(players[2]!.id, UPSTAGE_ACTIONS.startHand)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    act(module, players[0]!.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 2 }, true);
+    expect(act(module, players[1]!.id, UPSTAGE_ACTIONS.startHand)).toMatchObject({ ok: true });
+    expect(act(module, players[2]!.id, UPSTAGE_ACTIONS.startHand)).toMatchObject({ ok: false, code: "STALE_ACTION" });
   });
 });

@@ -16,8 +16,9 @@ import type {
 } from "@oneshot/shared";
 import { LOOP_ACTIONS, LOOP_LINE, isLoopSetPayload, sanitizeLoopOptions } from "@oneshot/shared";
 import type { ActionResult, GameModule } from "../GameModule";
-import { EndVote, type EndVoteOutcome } from "../endVote";
+import { type EndVoteHooks, voteRefusal } from "../endVote";
 import { generateLoop } from "./loopGenerator";
+import { takePooledLoop } from "./loopPool";
 
 const ok = (): ActionResult => ({ ok: true });
 // A mark only changes the sender's own board: answer the sender alone.
@@ -53,7 +54,6 @@ type Board = {
 // finish "first": it ends the moment someone finishes.
 export class LoopModule implements GameModule<LoopOptions, LoopPublicState, LoopPrivateState> {
   readonly id = "loop" as const;
-  readonly minPlayers = 1;
 
   private players: PublicPlayerState[] = [];
   private phase: LoopPhase = "play";
@@ -68,18 +68,21 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
   private boards = new Map<string, Board>();
   private result: GameResult | null = null;
 
-  private readonly endVote = new EndVote(() => this.connectedIds());
-  private disconnected = new Set<string>();
   private stopped = false;
+  /** The seed the board was made from: the room seed, or a pooled puzzle's
+   * own (loopPool). Server-side only — it would give the solution away. */
+  puzzleSeed = "";
 
   start(input: { players: PublicPlayerState[]; options: LoopOptions; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) throw new Error(`Loop requires at least ${this.minPlayers} player`);
     // options arrive from the client (merged over catalog defaults) — sanitize
     const options = sanitizeLoopOptions(input.options);
     this.size = options.size;
     this.difficulty = options.difficulty;
     this.finishRule = options.finish;
-    const puzzle = generateLoop(input.randomSeed, this.size, this.difficulty);
+    // a slow kind may be ready in the pool (made off the event loop); else make it here
+    const pooled = takePooledLoop(this.size, this.difficulty);
+    this.puzzleSeed = pooled?.seed ?? input.randomSeed;
+    const puzzle = pooled?.puzzle ?? generateLoop(this.puzzleSeed, this.size, this.difficulty);
     this.clues = puzzle.clues;
     this.solution = new Set(puzzle.solution);
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
@@ -89,8 +92,6 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     this.endedAt = null;
     this.finishers = 0;
     this.result = null;
-    this.endVote.reset();
-    this.disconnected = new Set();
     this.stopped = false;
   }
 
@@ -104,10 +105,6 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     if (!board) return fail("INVALID_ACTION", "참가자 아님");
     if (this.phase !== "play") return fail("STALE_ACTION", "이미 끝난 게임");
     switch (action.type) {
-      case LOOP_ACTIONS.proposeEnd:
-        return this.proposeEnd(playerId);
-      case LOOP_ACTIONS.voteEnd:
-        return this.voteEnd(playerId, action.payload);
       case LOOP_ACTIONS.set:
         return this.set(board, action.payload);
       case LOOP_ACTIONS.giveUp:
@@ -158,32 +155,16 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     return Math.max(0, Math.min(99, Math.floor((score * 100) / Math.max(1, this.solution.size))));
   }
 
-  private proposeEnd(playerId: string): ActionResult {
-    const refusal = this.endVote.proposeRefusal();
-    if (refusal) return refusal;
-    this.applyVote(this.endVote.propose(playerId));
-    return ok();
-  }
-
-  private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
-    const agree = (payload as { agree?: unknown } | null | undefined)?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.applyVote(this.endVote.vote(playerId, agree));
-    return ok();
-  }
-
-  private connectedIds(): string[] {
-    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
-  }
-
-  // A passed vote stops the game: everyone still solving is ranked as they stand.
-  private applyVote(outcome: EndVoteOutcome): void {
-    if (outcome === "passed" && this.phase === "play") {
+  // ---- the room's end vote: anyone seated (finished racers too) while the
+  // race runs. A passed vote stops it: everyone still solving is ranked as
+  // they stand. ----
+  readonly endVote: EndVoteHooks = {
+    canPropose: () => (this.phase === "play" ? null : voteRefusal("이미 끝난 게임")),
+    finish: () => {
       this.stopped = true;
       this.finish();
-    }
-  }
+    },
+  };
 
   private checkAllFinished(): void {
     if (this.phase !== "play") return;
@@ -192,7 +173,6 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
 
   private finish(): void {
     this.phase = "over";
-    this.endVote.close();
     this.endedAt = Date.now();
     this.result = this.buildResult();
   }
@@ -248,8 +228,6 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
         };
       }),
       solution: over ? [...this.solution].sort((l, r) => l - r) : null,
-      endVote: this.endVote.view(),
-      endVoteCooldownUntil: this.endVote.cooldownView(),
       stopped: this.stopped,
     };
   }
@@ -285,23 +263,15 @@ export class LoopModule implements GameModule<LoopOptions, LoopPublicState, Loop
     return this.phase === "play" ? { watch: this.watchView() } : undefined;
   }
 
-  // nobody's action is awaited; a drop only changes who can vote
-  onPlayerLeave(playerId: string): void {
-    this.disconnected.add(playerId);
-    this.applyVote(this.endVote.recount());
-  }
+  // nobody's action is awaited; a drop only changes who can vote (the room's
+  // end vote re-counts itself)
+  onPlayerLeave(_playerId: string): void {}
 
-  onPlayerReturn(playerId: string): void {
-    this.disconnected.delete(playerId);
-    this.applyVote(this.endVote.recount());
-  }
+  onPlayerReturn(_playerId: string): void {}
 
   onPlayerRemoved(playerId: string): void {
     this.players = this.players.filter((p) => p.id !== playerId);
     this.boards.delete(playerId);
-    this.disconnected.delete(playerId);
-    // (a removed proposer closes the vote: no ghost id behind the proposal)
-    this.applyVote(this.endVote.removePlayer(playerId));
     this.checkAllFinished();
     if (this.result) this.result = this.buildResult();
   }

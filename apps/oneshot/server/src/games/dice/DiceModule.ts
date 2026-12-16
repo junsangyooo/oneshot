@@ -2,7 +2,6 @@ import type {
   DiceOptions,
   DicePhase,
   DicePlayerPublic,
-  DicePrivateState,
   DicePublicState,
   DiceRoll,
   ErrorCode,
@@ -22,7 +21,7 @@ import {
   isDiceMode,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
-import { EndVote, type EndVoteOutcome } from "../endVote";
+import { type EndVoteHooks, voteRefusal } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -34,7 +33,7 @@ const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionRes
 });
 
 // Dice(주사위) — pure-luck dice race. Authoritative: every roll comes from the
-// injected seed, never the client. Nothing is secret, so getStateFor() is empty.
+// injected seed, never the client. Nothing is secret, so there is no getStateFor() (no private messages).
 //
 // Round loop: everyone connected presses roll; once every CONNECTED player has
 // rolled, the server auto-rolls any disconnected seats (pure luck stays fair and
@@ -43,9 +42,8 @@ const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionRes
 // the host's `mode`). Cumulative score = sum of round ranks, lower wins — same
 // convention as upstage/allout. Ties on that break by pips rolled (d1 + d2 in
 // both modes).
-export class DiceModule implements GameModule<DiceOptions, DicePublicState, DicePrivateState> {
+export class DiceModule implements GameModule<DiceOptions, DicePublicState, never> {
   readonly id = "dice" as const;
-  readonly minPlayers = 1; // solo luck-checking is allowed
 
   private players: PublicPlayerState[] = [];
   private randomizer = new Randomizer("dice");
@@ -63,17 +61,12 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
   private lastRoundRanking: string[] | null = null;
 
   // Temporarily disconnected (reconnectable) players. They stay seated but the
-  // round-completion quorum and the early-end vote count CONNECTED players only.
+  // round-completion quorum counts CONNECTED players only.
   private disconnected = new Set<string>();
-
-  private readonly endVote = new EndVote(() => this.connectedIds());
 
   private result: GameResult | null = null;
 
   start(input: { players: PublicPlayerState[]; options: DiceOptions; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`Dice requires at least ${this.minPlayers} players`);
-    }
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
     this.randomizer = new Randomizer(input.randomSeed);
     this.phase = "setup";
@@ -86,7 +79,6 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     this.pipTotal = new Map(this.players.map((p) => [p.id, 0]));
     this.lastRoundRanking = null;
     this.disconnected.clear();
-    this.endVote.reset();
     this.result = null;
   }
 
@@ -99,10 +91,6 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
         return this.roll(playerId);
       case DICE_ACTIONS.nextRound:
         return this.nextRound(playerId);
-      case DICE_ACTIONS.proposeEnd:
-        return this.proposeEnd(playerId);
-      case DICE_ACTIONS.voteEnd:
-        return this.voteEnd(playerId, action.payload);
       default:
         return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
@@ -151,41 +139,29 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     return ok();
   }
 
-  // ---- anyone: early-end vote (from round 2 on; rejected votes start a cooldown) ----
-  private proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
-    if (this.roundNumber < 2) return fail("INVALID_ACTION", "종료 투표는 2라운드부터", { key: "dice.voteFromRound2" });
-    const refusal = this.endVote.proposeRefusal();
-    if (refusal) return refusal;
-    this.applyVote(this.endVote.propose(playerId));
-    return ok();
-  }
-
-  private voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
-    const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.applyVote(this.endVote.vote(playerId, agree));
-    return ok();
-  }
+  // ---- the room's early-end vote: from round 2 on ----
+  // A passed vote ends the game: on the results screen when something was
+  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
+  readonly endVote: EndVoteHooks = {
+    canPropose: () => {
+      if (this.phase === "setup" || this.phase === "ended") return voteRefusal("지금은 발의 불가");
+      if (this.roundNumber < 2) return voteRefusal("종료 투표는 2라운드부터", "dice.voteFromRound2");
+      return null;
+    },
+    finish: () => this.finish("투표로 게임을 종료했어요.", !this.hasScores()),
+  };
 
   // ---- lifecycle hooks ----
-  // Temporary disconnect (reconnectable). The rolling quorum and any open vote
-  // are both resolved against the CONNECTED base, so re-check them here.
+  // Temporary disconnect (reconnectable). The rolling quorum is resolved
+  // against the CONNECTED base, so re-check it here.
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    this.applyVote(this.endVote.recount());
     this.checkRoundComplete();
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
-    // A returning player re-enters both quorums: their standing vote counts
-    // again (which can push an open vote over the majority), and their earlier
-    // roll may complete the round — re-resolve both.
-    this.applyVote(this.endVote.recount());
+    // A returning player's earlier roll may complete the round.
     this.checkRoundComplete();
   }
 
@@ -199,7 +175,6 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     if (this.lastRoundRanking) {
       this.lastRoundRanking = this.lastRoundRanking.filter((id) => id !== playerId);
     }
-    this.applyVote(this.endVote.removePlayer(playerId));
     // The removed player may have been the last one we were waiting on.
     this.checkRoundComplete();
   }
@@ -234,14 +209,9 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
       players,
       waitingOn,
       lastRoundRanking: this.lastRoundRanking ? [...this.lastRoundRanking] : null,
-      endVote: this.endVote.view(),
-      endVoteCooldownUntil: this.endVote.cooldownView(),
     };
   }
 
-  getStateFor(_playerId: string): DicePrivateState {
-    return {};
-  }
 
   // ============================ internals ============================
 
@@ -290,18 +260,6 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     this.phase = "roundEnd";
   }
 
-  private connectedIds(): string[] {
-    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
-  }
-
-  // A passed vote ends the game: on the results screen when something was
-  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
-  private applyVote(outcome: EndVoteOutcome): void {
-    if (outcome === "passed" && this.phase !== "ended") {
-      this.finish("투표로 게임을 종료했어요.", !this.hasScores());
-    }
-  }
-
   private hasScores(): boolean {
     return [...this.cumulative.values()].some((value) => value !== 0);
   }
@@ -326,6 +284,5 @@ export class DiceModule implements GameModule<DiceOptions, DicePublicState, Dice
     const winners = ranking.filter((r) => r.rank === 1).map((r) => r.playerId);
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
-    this.endVote.close();
   }
 }

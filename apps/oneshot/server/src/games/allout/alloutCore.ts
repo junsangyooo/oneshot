@@ -7,6 +7,8 @@ import type {
   AlloutPrivateState,
   AlloutPublicState,
   AlloutPhase,
+  AlloutSet,
+  AlloutTable,
   ErrorCode,
   ErrorDetail,
   GameResult,
@@ -27,10 +29,15 @@ import {
   ALLOUT_BANKRUPT_DEFAULT,
   ALLOUT_START_HAND,
   alloutAttackAmount,
+  alloutColorOf,
   alloutDeckCopies,
+  alloutHasLegalPlay,
+  alloutIsColorless,
+  alloutParseSet,
+  alloutSetRefusal,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
-import { EndVote, type EndVoteOutcome } from "../endVote";
+import { type EndVoteHooks, voteRefusal } from "../endVote";
 import type { ActionResult } from "../GameModule";
 
 const ok = (): ActionResult => ({ ok: true });
@@ -41,10 +48,7 @@ const fail = (code: ErrorCode, message: string, detail?: ErrorDetail): ActionRes
   ...(detail ? { detail } : {}),
 });
 
-const COLORLESS: AlloutKind[] = ["plus4", "plus7", "exchange", "reflect", "wild"];
-const isColorless = (kind: AlloutKind): boolean => COLORLESS.includes(kind);
-const colorOf = (card: AlloutCard): AlloutColor | null =>
-  "color" in card ? card.color : null;
+const colorOf = alloutColorOf;
 
 // Sort key for stable hand display: number(by color,value) → plus2 → reverse →
 // shield → plus4 → plus7 → exchange → reflect → wild.
@@ -70,16 +74,11 @@ const sortHand = (cards: AlloutCard[]): AlloutCard[] =>
     return va - vb;
   });
 
-type ParsedSet =
-  | { ok: true; kind: AlloutKind; value: number | null; count: number; lastColor: AlloutColor | null }
-  | { ok: false; message: string; key: string };
-
 // ALL OUT rules engine. Authoritative; hands (and the just-drawn card) leave only
 // through getStateFor(). All randomness flows through the injected seed.
 export class AlloutCore {
   private players: PublicPlayerState[] = [];
   private randomizer = new Randomizer("allout");
-  readonly minPlayers = 2;
 
   private phase: AlloutPhase = "setup";
   private totalRounds = ALLOUT_ROUNDS_DEFAULT;
@@ -112,7 +111,6 @@ export class AlloutCore {
   private roundEndReason: "stall" | null = null;
 
   private disconnected = new Set<string>();
-  private readonly endVote = new EndVote(() => this.connectedIds());
   private result: GameResult | null = null;
 
   // Animation triggers (see AlloutPublicState). One monotonic counter stamps both.
@@ -130,9 +128,6 @@ export class AlloutCore {
   private tickNow: number | null = null;
 
   start(input: { players: PublicPlayerState[]; randomSeed: string }): void {
-    if (input.players.length < this.minPlayers) {
-      throw new Error(`ALL OUT requires at least ${this.minPlayers} players`);
-    }
     this.players = [...input.players].sort((l, r) => l.seatIndex - r.seatIndex);
     this.randomizer = new Randomizer(input.randomSeed);
     this.doubleDeck = alloutDeckCopies(this.players.length) > 1;
@@ -156,7 +151,6 @@ export class AlloutCore {
     this.cumulative = new Map(this.players.map((p) => [p.id, 0]));
     this.lastRoundRanking = null;
     this.disconnected.clear();
-    this.endVote.reset();
     this.result = null;
     this.turnSeconds = DEFAULT_TURN_SECONDS;
     this.turnDeadline = null;
@@ -225,20 +219,20 @@ export class AlloutCore {
       }
     }
 
-    const parsed = this.parseSet(chosen);
+    const parsed = alloutParseSet(chosen);
     if (!parsed.ok) return fail("INVALID_ACTION", parsed.message, { key: parsed.key });
 
     const kind = parsed.kind;
     const chosenColor = ALLOUT_COLORS.includes(rec.chosenColor as AlloutColor)
       ? (rec.chosenColor as AlloutColor)
       : null;
-    if (isColorless(kind) && kind !== "reflect" && chosenColor === null) {
+    if (alloutIsColorless(kind) && kind !== "reflect" && chosenColor === null) {
       return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
     }
     if (kind === "reflect" && chosenColor === null) return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
 
-    const legal = this.checkLegal(parsed, chosen);
-    if (!legal.ok) return fail("INVALID_ACTION", legal.message, { key: legal.key });
+    const refusal = alloutSetRefusal(parsed, chosen, this.table());
+    if (refusal) return fail("INVALID_ACTION", refusal.message, { key: refusal.key });
 
     // exchange target validation
     let target: string | null = null;
@@ -456,28 +450,18 @@ export class AlloutCore {
     }
   }
 
-  // Is there ANY legal set in this hand right now? Legality only ever improves
-  // by adding same-kind cards (a color match on any one of them is enough), so
-  // testing each maximal same-number / same-kind group is exhaustive.
+  // Is there ANY legal set in this hand right now? (shared rule)
   private hasLegalPlay(playerId: string): boolean {
-    const hand = this.hands.get(playerId) ?? [];
-    const mustInclude = this.drawnPending?.playerId === playerId ? this.drawnPending.cardId : null;
-    const groups = new Map<string, AlloutCard[]>();
-    for (const card of hand) {
-      const key = card.kind === "number" ? `n${card.value}` : card.kind;
-      const group = groups.get(key) ?? [];
-      group.push(card);
-      groups.set(key, group);
-    }
-    for (const group of groups.values()) {
-      if (mustInclude && !group.some((c) => c.id === mustInclude)) continue;
-      const parsed = this.parseSet(group);
-      if (!parsed.ok || !this.checkLegal(parsed, group).ok) continue;
-      if (parsed.kind === "exchange" && !this.order.some((id) => id !== playerId && this.isActive(id))) continue;
-      return true;
-    }
-    return false;
+    return alloutHasLegalPlay(this.hands.get(playerId) ?? [], this.table(), {
+      mustInclude: this.drawnPending?.playerId === playerId ? this.drawnPending.cardId : null,
+      exchangePartner: this.order.some((id) => id !== playerId && this.isActive(id)),
+    });
   }
+
+  private table(): AlloutTable {
+    return { top: this.topCard(), activeColor: this.activeColor, pendingAttack: this.pendingAttack };
+  }
+
 
   // ---- anyone: roundEnd -> next round ----
   nextRound(playerId: string): ActionResult {
@@ -493,35 +477,21 @@ export class AlloutCore {
     return ok();
   }
 
-  // ---- anyone: early-end vote (rejected votes start a cooldown) ----
-  proposeEnd(playerId: string): ActionResult {
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
-    if (this.phase === "setup" || this.phase === "ended") return fail("INVALID_ACTION", "지금은 발의 불가");
-    const refusal = this.endVote.proposeRefusal();
-    if (refusal) return refusal;
-    this.applyVote(this.endVote.propose(playerId));
-    return ok();
-  }
-
-  voteEnd(playerId: string, payload: unknown): ActionResult {
-    if (!this.endVote.isOpen()) return fail("INVALID_ACTION", "진행 중인 투표 없음", { key: "noVote" });
-    if (!this.players.some((p) => p.id === playerId)) return fail("INVALID_ACTION", "참가자 아님");
-    const agree = (payload as { agree?: unknown })?.agree;
-    if (typeof agree !== "boolean") return fail("INVALID_ACTION", "투표 오류");
-    this.applyVote(this.endVote.vote(playerId, agree));
-    return ok();
-  }
+  // ---- the room's early-end vote: any time past setup ----
+  // A passed vote ends the game: on the results screen when something was
+  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
+  readonly endVote: EndVoteHooks = {
+    canPropose: () => (this.phase === "setup" || this.phase === "ended" ? voteRefusal("지금은 발의 불가") : null),
+    finish: () => this.finish("투표로 게임을 종료했어요.", !this.hasScores()),
+  };
 
   // ---- lifecycle hooks ----
   onPlayerLeave(playerId: string): void {
     this.disconnected.add(playerId);
-    this.applyVote(this.endVote.recount());
   }
 
   onPlayerReturn(playerId: string): void {
     this.disconnected.delete(playerId);
-    // Their standing ballot counts again — it may carry an open vote.
-    this.applyVote(this.endVote.recount());
   }
 
   onPlayerRemoved(playerId: string): void {
@@ -545,7 +515,6 @@ export class AlloutCore {
     this.disconnected.delete(playerId);
     if (this.attackFromId === playerId) this.attackFromId = null;
     if (this.drawnPending?.playerId === playerId) this.drawnPending = null;
-    this.applyVote(this.endVote.removePlayer(playerId));
 
     if (this.phase === "play") {
       if (wasCurrent) {
@@ -595,8 +564,6 @@ export class AlloutCore {
       drawnPendingPlayerId: this.drawnPending?.playerId ?? null,
       lastRoundRanking: this.lastRoundRanking,
       roundEndReason: this.phase === "roundEnd" || this.phase === "ended" ? this.roundEndReason : null,
-      endVote: this.endVote.view(),
-      endVoteCooldownUntil: this.endVote.cooldownView(),
       lastPlay: this.lastPlay,
       lastDraw: this.lastDraw,
       turnSeconds: this.turnSeconds,
@@ -668,65 +635,11 @@ export class AlloutCore {
     this.armTurn(true);
   }
 
-  private parseSet(cards: AlloutCard[]): ParsedSet {
-    if (cards.length === 0) return { ok: false, message: "낼 카드 선택 필요", key: "cards.pick" };
-    const kinds = new Set(cards.map((c) => c.kind));
-    const last = cards[cards.length - 1]!;
-    if (kinds.size === 1 && cards[0]!.kind === "number") {
-      const value = (cards[0] as Extract<AlloutCard, { kind: "number" }>).value;
-      if (!cards.every((c) => c.kind === "number" && c.value === value)) {
-        return { ok: false, message: "같은 숫자만 함께 가능", key: "cards.sameNumber" };
-      }
-      return { ok: true, kind: "number", value, count: cards.length, lastColor: colorOf(last) };
-    }
-    if (kinds.size > 1) {
-      return { ok: false, message: "같은 숫자나 같은 기능 카드만 함께 가능", key: "allout.sameKind" };
-    }
-    const kind = cards[0]!.kind;
-    return { ok: true, kind, value: null, count: cards.length, lastColor: colorOf(last) };
-  }
-
   private topCard(): AlloutCard {
     return this.discardPile[this.discardPile.length - 1]!;
   }
 
-  private checkLegal(
-    parsed: Extract<ParsedSet, { ok: true }>,
-    cards: AlloutCard[],
-  ): { ok: true } | { ok: false; message: string; key: string } {
-    const kind = parsed.kind;
-    const top = this.topCard();
-    const colorMatch = cards.some((c) => colorOf(c) === this.activeColor);
-
-    if (this.pendingAttack > 0) {
-      // Under attack: only attacks / shield / reflect may be played.
-      if (kind === "plus4" || kind === "plus7" || kind === "reflect") return { ok: true };
-      if (kind === "plus2") {
-        if (top.kind === "plus2" || colorMatch) return { ok: true };
-        return { ok: false, message: "+2는 같은 색이나 +2 위에만 가능", key: "allout.plus2" };
-      }
-      if (kind === "shield") {
-        if (colorMatch) return { ok: true };
-        return { ok: false, message: "현재 색 실드만 가능", key: "allout.shieldColor" };
-      }
-      return { ok: false, message: "공격·실드·리플렉트만 가능", key: "allout.underAttack" };
-    }
-
-    // Not under attack.
-    if (kind === "plus4" || kind === "plus7" || kind === "exchange" || kind === "wild") return { ok: true };
-    if (kind === "reflect") return { ok: false, message: "리플렉트는 공격받을 때만 가능", key: "allout.reflectIdle" };
-    if (kind === "shield") return { ok: false, message: "실드는 공격받을 때만 가능", key: "allout.shieldIdle" };
-    if (kind === "number") {
-      const numMatch = top.kind === "number" && top.value === parsed.value;
-      if (numMatch || colorMatch) return { ok: true };
-      return { ok: false, message: "색이나 숫자 일치 필요", key: "allout.matchNumber" };
-    }
-    // plus2 / reverse as an opener
-    if (top.kind === kind || colorMatch) return { ok: true };
-    return { ok: false, message: "색이나 종류 일치 필요", key: "allout.matchKind" };
-  }
-
-  private applyEffect(playerId: string, parsed: Extract<ParsedSet, { ok: true }>, target: string | null): void {
+  private applyEffect(playerId: string, parsed: AlloutSet, target: string | null): void {
     switch (parsed.kind) {
       case "plus2":
       case "plus4":
@@ -752,7 +665,7 @@ export class AlloutCore {
     }
   }
 
-  private advanceAfterEffect(playerId: string, parsed: Extract<ParsedSet, { ok: true }>): void {
+  private advanceAfterEffect(playerId: string, parsed: AlloutSet): void {
     if (parsed.kind === "reflect") {
       // Bounce the whole stack back along a reversed order to the last attacker.
       this.direction = (this.direction * -1) as 1 | -1;
@@ -881,18 +794,6 @@ export class AlloutCore {
     this.phase = "roundEnd";
   }
 
-  private connectedIds(): string[] {
-    return this.players.filter((p) => !this.disconnected.has(p.id)).map((p) => p.id);
-  }
-
-  // A passed vote ends the game: on the results screen when something was
-  // scored, otherwise "canceled" (the room goes back to the lobby with a notice).
-  private applyVote(outcome: EndVoteOutcome): void {
-    if (outcome === "passed" && !this.result) {
-      this.finish("투표로 게임을 종료했어요.", !this.hasScores());
-    }
-  }
-
   private hasScores(): boolean {
     return [...this.cumulative.values()].some((value) => value !== 0);
   }
@@ -911,7 +812,6 @@ export class AlloutCore {
     const winners = ranking.filter((r) => r.scoreDelta === best).map((r) => r.playerId);
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
-    this.endVote.close();
     this.turnDeadline = null;
     this.autoActAt = null;
     this.autoActKind = null;

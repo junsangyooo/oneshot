@@ -55,14 +55,15 @@ describe("S5 game:ack", () => {
     expect(h.errors[h.errors.length - 1]).toMatchObject({ clientActionId: "bad-1" });
   });
 
-  it("a no-op (chess flag with time left) is STALE_ACTION: no broadcast, no seq bump, no ack (D4)", () => {
+  it("a no-op (a second [시작] after the game began) is STALE_ACTION: no broadcast, no seq bump, no ack (D4)", () => {
     const h = createRoomHarness();
     const host = joinRoom(h, "host");
     joinRoom(h, "b");
-    startRoomGame(h, host.playerId, "chess", { minutes: 3 });
+    startRoomGame(h, host.playerId, "dice");
+    sendAction(h, host.playerId, DICE_ACTIONS.configure, { totalRounds: 2 });
     const before = seq(h.core.toState());
     h.clear();
-    for (let i = 0; i < 5; i += 1) sendAction(h, host.playerId, CHESS_ACTIONS.flag);
+    for (let i = 0; i < 5; i += 1) sendAction(h, host.playerId, DICE_ACTIONS.configure, { totalRounds: 2 });
     expect(h.states).toHaveLength(0);
     expect(h.acks).toHaveLength(0);
     expect(seq(h.core.toState())).toBe(before);
@@ -130,27 +131,47 @@ describe("S4 the seat floor: fewer seats than the game needs ends it", () => {
     const guest = joinRoom(h, "guest");
     startRoomGame(h, host.playerId, "allout");
     sendAction(h, host.playerId, "allout:configure", { totalRounds: 3, bankruptcyOn: false, bankruptcyLimit: 15, turnSeconds: 0 });
-    sendAction(h, host.playerId, "allout:proposeEnd");
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
     expect(h.core.toState().phase).toBe("game");
     h.clear();
     return { h, host, guest };
   };
 
-  it("F2 a kick that leaves too few seats is notEnoughPlayers even when the module cancels itself", () => {
-    const { h, host, guest } = alloutWithOpenVote();
-    h.core.handleMessage(host.playerId, { type: "room:kickPlayer", playerId: guest.playerId });
-    expect(h.core.toState().phase).toBe("lobby");
-    expect(h.notices.filter((notice) => notice.kind === "game_canceled")).toEqual([
-      { kind: "game_canceled", reason: "notEnoughPlayers" },
-    ]);
+  /* The game drops the seat BEFORE the open vote is re-counted (EndVoteRemoval.test.ts):
+     a 2-seat allout whose guest is kicked or forfeits closes the round on the spot,
+     so it ends scored — the same with or without a vote open, and no "canceled". */
+  it("F2 a kick with a vote open ends as it would without one (the round the kick closes is scored)", () => {
+    const { h, host } = alloutWithOpenVote();
+    const guestId = Object.keys(h.core.toState().players).find((id) => id !== host.playerId)!;
+    h.core.handleMessage(host.playerId, { type: "room:kickPlayer", playerId: guestId });
+    const state = h.core.toState();
+    expect(state.phase).toBe("results");
+    expect(state.activeGame?.result?.winnerPlayerIds).toEqual([host.playerId]);
+    expect(state.activeGame?.result?.ranking.map((row) => row.playerId)).toEqual([host.playerId]);
+    expect(h.notices.filter((notice) => notice.kind === "game_canceled")).toEqual([]);
   });
 
-  it("F2 a forfeit that stops the game names the forfeiter (reason forfeit), once", () => {
-    const { h, guest } = alloutWithOpenVote();
+  it("F2 a forfeit with a vote open: the forfeiter is ranked last, the other wins", () => {
+    const { h, host, guest } = alloutWithOpenVote();
     h.core.handleMessage(guest.playerId, { type: "room:forfeit" });
+    const state = h.core.toState();
+    expect(state.phase).toBe("results");
+    expect(state.activeGame?.result?.winnerPlayerIds).toEqual([host.playerId]);
+    expect(state.activeGame?.result?.ranking.at(-1)).toMatchObject({ playerId: guest.playerId, forfeited: true });
+    expect(h.notices.filter((notice) => notice.kind === "game_canceled")).toEqual([]);
+  });
+
+  it("F2 a forfeit that drops the table below the minimum, before any score, names the forfeiter (reason forfeit), once", () => {
+    const h = createRoomHarness();
+    const ids = ["host", "a", "b"].map((name) => joinRoom(h, name).playerId);
+    startRoomGame(h, ids[0]!, "upstage"); // upstage needs 3
+    sendAction(h, ids[0]!, "upstage:configure", { penalty: false, totalHands: 3, turnSeconds: 0 });
+    expect(h.core.toState().phase).toBe("game");
+    h.clear();
+    h.core.handleMessage(ids[1]!, { type: "room:forfeit" });
     expect(h.core.toState().phase).toBe("lobby");
     expect(h.notices.filter((notice) => notice.kind === "game_canceled")).toEqual([
-      { kind: "game_canceled", reason: "forfeit", playerId: guest.playerId },
+      { kind: "game_canceled", reason: "forfeit", playerId: ids[1] },
     ]);
   });
 
@@ -160,7 +181,7 @@ describe("S4 the seat floor: fewer seats than the game needs ends it", () => {
     const guest = joinRoom(h, "guest");
     startRoomGame(h, host.playerId, "stopwatch"); // stopwatch plays solo (min 1)
     sendAction(h, host.playerId, "stopwatch:configure", { mode: "target", targetS: 5, clock: "show" });
-    sendAction(h, host.playerId, "stopwatch:proposeEnd");
+    h.core.handleMessage(host.playerId, { type: "room:proposeEnd" });
     h.clear();
     h.core.handleMessage(host.playerId, { type: "room:kickPlayer", playerId: guest.playerId });
     expect(h.core.toState().phase).toBe("lobby");
@@ -260,7 +281,7 @@ describe("S9 room:forfeit", () => {
     expect(h.core.toState().activeGame?.forfeits).toHaveLength(1);
   });
 
-  it("F4 a spectator's game action (forfeiter's late roll, a watcher's chess flag) is STALE_ACTION, not a toast", () => {
+  it("F4 a spectator's game action (forfeiter's late roll, a watcher's chess move) is STALE_ACTION, not a toast", () => {
     const { h, ids } = diceAtRound();
     const [, b] = ids;
     h.core.handleMessage(b, { type: "room:forfeit" });
@@ -275,7 +296,7 @@ describe("S9 room:forfeit", () => {
     const watcher = joinRoom(duel, "w"); // late: watches
     expect(duel.core.toState().spectators?.[watcher.playerId]).toBeDefined();
     duel.clear();
-    sendAction(duel, watcher.playerId, CHESS_ACTIONS.flag);
+    sendAction(duel, watcher.playerId, CHESS_ACTIONS.move, { from: "e2", to: "e4" });
     expect(lastErrorCode(duel)).toBe("STALE_ACTION");
     // a spectating host's seat-only move is just as late
     const sat = createRoomHarness("SAT");

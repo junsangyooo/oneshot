@@ -1,18 +1,21 @@
 import { randomUUID } from "node:crypto";
 import type { Client } from "@colyseus/core";
 import { Room, ServerError } from "@colyseus/core";
-import type { ErrorCode, ErrorDetail, JoinResult, PartyRoomState, ServerEvent } from "@oneshot/shared";
-import { CLOSE_CODES, ERROR_MESSAGES, MESSAGE_CHANNEL, RETRYABLE_ERRORS, ROOM_PROTOCOL_VERSION } from "@oneshot/shared";
+import type { ErrorCode, ErrorDetail, JoinResult, PartyRoomState, RoomSummary, ServerEvent } from "@oneshot/shared";
+import { CLOSE_CODES, MESSAGE_CHANNEL, ROOM_PROTOCOL_VERSION } from "@oneshot/shared";
 import { getServerConfig } from "../config/env";
 import { buildErrorEvent, receiveClientMessage } from "./clientMessageGate";
 import { HELLO_BURST, HELLO_RATE_PER_SECOND, MessageRateLimiter } from "./MessageRateLimiter";
 import { PartyRoomCore } from "./PartyRoomCore";
-import { roomRegistry, type RoomSummary } from "./RoomRegistry";
+import { roomRegistry } from "./RoomRegistry";
 
-const KICK_CLOSE_CODE = CLOSE_CODES.kicked;
-const ROOM_CLOSE_CODE = CLOSE_CODES.roomClosed;
-// How often the room runs game deadlines (turn timers, dealing window).
+// How often the room runs game deadlines (turn timers, dealing window) and
+// flushes the held host notice / coalesced watch boards. Runs in every phase.
 const GAME_TICK_MS = 250;
+/** A room nobody ever got into (POST /api/rooms, then the tab was closed or
+ * the join failed) closes after this long. A room that had people waits
+ * EMPTY_ROOM_TTL_SECONDS for them to come back. */
+export const NEVER_JOINED_ROOM_TTL_MS = 60_000;
 
 type PartyRoomCreateOptions = {
   roomCode?: unknown;
@@ -30,9 +33,6 @@ export const serverCreateOptions = (roomCode: string): { roomCode: string; creat
   createKey: ROOM_CREATE_KEY,
 });
 
-const ROOM_CREATE_REFUSED = 4210;
-const ROOM_CODE_REQUIRED = 4211;
-
 type PartyRoomJoinOptions = {
   roomCode?: string;
   nickname?: string;
@@ -43,6 +43,8 @@ type PartyRoomJoinOptions = {
   resume?: boolean;
   /** With reconnectToken: take back a seat this token was resumed away from. */
   reclaim?: boolean;
+  /** With reconnectToken: give the seat up for good (RoomJoinOptions.leave). */
+  leave?: boolean;
   /** ROOM_PROTOCOL_VERSION the client speaks (absent = 1). */
   protocol?: unknown;
 };
@@ -76,6 +78,8 @@ export class PartyRoom extends Room {
   private emptyRoomTimer: NodeJS.Timeout | null = null;
   private gameTickTimer: NodeJS.Timeout | null = null;
   private closing = false;
+  /** someone has been seated here at least once (empty-room TTL) */
+  private everJoined = false;
 
   constructor() {
     super();
@@ -88,7 +92,7 @@ export class PartyRoom extends Room {
   static override onAuth(_token: string, options: unknown): Promise<boolean> {
     const roomCode = (options as { roomCode?: unknown } | null | undefined)?.roomCode;
     if (typeof roomCode !== "string" || roomCode.trim().length === 0) {
-      return Promise.reject(new ServerError(ROOM_CODE_REQUIRED, "room code required"));
+      return Promise.reject(new ServerError(CLOSE_CODES.codeRequired, "room code required"));
     }
     if (!speaksCurrentProtocol(options)) {
       return Promise.reject(new ServerError(CLOSE_CODES.outdated, "CLIENT_OUTDATED"));
@@ -124,7 +128,7 @@ export class PartyRoom extends Room {
     // code must be the one it just reserved, vouched for by the process key.
     const requestedCode = typeof options?.roomCode === "string" ? options.roomCode.toUpperCase() : "";
     if (options?.createKey !== ROOM_CREATE_KEY || !roomRegistry().isReserved(requestedCode)) {
-      throw new ServerError(ROOM_CREATE_REFUSED, "rooms are created with POST /api/rooms");
+      throw new ServerError(CLOSE_CODES.createRefused, "rooms are created with POST /api/rooms");
     }
     this.roomCode = requestedCode;
     this.core = new PartyRoomCore({
@@ -159,28 +163,18 @@ export class PartyRoom extends Room {
           fromPlayerId,
         } satisfies ServerEvent);
       },
+      // The close code is the one signal of an ending the server chose: no
+      // event goes before it (CLOSE_CODES).
       dropConnection: (playerId, reason) => {
         // Unbind FIRST so the socket's onLeave is not mistaken for a drop.
         const client = this.clientForPlayer(playerId);
         this.unbindPlayer(playerId);
-        if (!client) {
-          return;
-        }
-        if (reason === "taken_over") {
-          client.send(MESSAGE_CHANNEL.event, { type: "room:takenOver" } satisfies ServerEvent);
-          this.sendErrorToClient(client, "SEAT_TAKEN_OVER", "다른 기기에서 이어하고 있습니다.");
-          void client.leave(CLOSE_CODES.takenOver);
-        } else {
-          client.send(MESSAGE_CHANNEL.event, { type: "room:left" } satisfies ServerEvent);
-          void client.leave(CLOSE_CODES.left);
-        }
+        void client?.leave(reason === "taken_over" ? CLOSE_CODES.takenOver : CLOSE_CODES.left);
       },
       kickPlayer: (playerId) => {
         const client = this.clientForPlayer(playerId);
-        if (client) {
-          void client.leave(KICK_CLOSE_CODE);
-        }
         this.unbindPlayer(playerId);
+        void client?.leave(CLOSE_CODES.kicked);
       },
       closeRoom: () => {
         this.closeRoom();
@@ -258,18 +252,27 @@ export class PartyRoom extends Room {
     const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
     // The matchmaker only filters by roomCode when one is given (and joinById
     // skips the filter): whoever is here must have named THIS room.
+    // A refused join never gets an event (its handshake is still open): the
+    // close code and the ErrorCode as its reason are the whole answer.
     if (text(options.roomCode)?.toUpperCase() !== this.roomCode) {
-      this.sendErrorToClient(client, "ROOM_NOT_FOUND", "방 코드 불일치");
       void client.leave(CLOSE_CODES.joinRejected, "ROOM_NOT_FOUND");
       return;
     }
     // (onAuth already refused it; a direct joinById must not slip past)
     if (!speaksCurrentProtocol(options)) {
-      this.sendErrorToClient(client, "CLIENT_OUTDATED", ERROR_MESSAGES.CLIENT_OUTDATED);
-      void client.leave(CLOSE_CODES.outdated);
+      void client.leave(CLOSE_CODES.outdated, "CLIENT_OUTDATED");
       return;
     }
     const reconnectToken = text(options.reconnectToken);
+    if (reconnectToken && options.leave === true) {
+      // [방 나가기] while the link was down: give the seat up, never sit down.
+      const left = this.core.leaveWithToken(reconnectToken);
+      void client.leave(
+        left.ok ? CLOSE_CODES.left : left.code === "SEAT_TAKEN_OVER" ? CLOSE_CODES.takenOver : CLOSE_CODES.joinRejected,
+        left.ok ? undefined : left.code,
+      );
+      return;
+    }
     const outcome = reconnectToken
       ? this.core.reconnect({ reconnectToken, reclaim: options.reclaim === true })
       : this.core.join({
@@ -280,13 +283,10 @@ export class PartyRoom extends Room {
         });
 
     if (!outcome.ok) {
-      this.sendErrorToClient(client, outcome.code, outcome.message);
       // A device whose seat was resumed elsewhere must be able to tell that
-      // apart from an ordinary failed reconnect, even though the join itself
-      // is refused: it gets its own close code.
-      // The error event above never reaches a client whose handshake is
-      // still open, so the close reason names the refusal too (ROOM_FULL vs
-      // a bad nickname both close with joinRejected).
+      // apart from an ordinary failed reconnect: it gets its own close code.
+      // Every other refusal names its ErrorCode as the close reason (ROOM_FULL
+      // vs a bad nickname both close with joinRejected).
       void client.leave(
         outcome.code === "SEAT_TAKEN_OVER" ? CLOSE_CODES.takenOver : CLOSE_CODES.joinRejected,
         outcome.code,
@@ -297,6 +297,7 @@ export class PartyRoom extends Room {
     // Only a join that got in keeps the room alive: a refused one must leave
     // the empty-room timer running, or the room (and its 250 ms tick) would
     // outlive everyone forever (B1).
+    this.everJoined = true;
     this.cancelEmptyRoomTimer();
     this.bindPlayer(client.sessionId, outcome.result.playerId);
     this.pendingJoinBySessionId.set(client.sessionId, outcome.result);
@@ -331,9 +332,24 @@ export class PartyRoom extends Room {
     }
   }
 
+  /** The process is stopping (deploy, docker stop). Every socket is closed
+   * with serverRestart — never Colyseus' default 4000, which clients cannot
+   * tell from their own leave. Nobody is marked disconnected and nothing is
+   * broadcast: the room is going away with the process. */
+  override onBeforeShutdown(): void {
+    this.closing = true;
+    this.cancelEmptyRoomTimer();
+    this.stopTick();
+    void this.disconnect(CLOSE_CODES.serverRestart);
+  }
+
   override onDispose(): void {
     roomRegistry().unregister(this.roomCode);
     this.cancelEmptyRoomTimer();
+    this.stopTick();
+  }
+
+  private stopTick(): void {
     if (this.gameTickTimer) {
       clearInterval(this.gameTickTimer);
       this.gameTickTimer = null;
@@ -410,21 +426,12 @@ export class PartyRoom extends Room {
   private closeRoom(): void {
     this.closing = true;
     this.cancelEmptyRoomTimer();
-    this.broadcast(MESSAGE_CHANNEL.event, {
-      type: "error",
-      code: "ROOM_CLOSED",
-      message: ERROR_MESSAGES.ROOM_CLOSED,
-      retryable: RETRYABLE_ERRORS.has("ROOM_CLOSED"),
-    } satisfies ServerEvent);
-    for (const client of this.clients) {
-      void client.leave(ROOM_CLOSE_CODE);
-    }
-    void this.disconnect();
+    void this.disconnect(CLOSE_CODES.roomClosed);
   }
 
   private scheduleEmptyRoomCleanup(): void {
     this.cancelEmptyRoomTimer();
-    const ttlMs = getServerConfig().EMPTY_ROOM_TTL_SECONDS * 1000;
+    const ttlMs = this.everJoined ? getServerConfig().EMPTY_ROOM_TTL_SECONDS * 1000 : NEVER_JOINED_ROOM_TTL_MS;
     this.emptyRoomTimer = setTimeout(() => {
       if (!this.core.hasOnlinePlayers()) {
         void this.disconnect();

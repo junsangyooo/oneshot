@@ -5,26 +5,18 @@ import type {
   UpstagePublicState,
 } from "@oneshot/shared";
 import { UPSTAGE_ACTIONS, UPSTAGE_DEAL_WINDOW_MS } from "@oneshot/shared";
+import { tableVote } from "./helpers/vote";
 import { UpstageModule } from "../src/games/upstage/UpstageModule";
+import { act, makePlayers } from "./helpers/players";
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `player-${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: `shot-${index + 1}`,
-    themeId: index % 2 === 0 ? "arcade" : "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (module: UpstageModule, playerId: string, type: string, payload?: unknown, isHost = false) =>
-  module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost });
 
 // Penalty on: every hand opens with the fixed dealing window (phase
 // "declare"), which only the server clock closes. Run it out.
+/** what a receiver owes: the exchange the hand began with (never derived
+ * from `order`, which a kick shifts) */
+const owedBy = (pub: UpstagePublicState, receiver: string): number =>
+  pub.taxPairs.find((pair) => pair.receiver === receiver)!.count;
+
 const closeDealWindow = (module: UpstageModule): void => {
   if (module.getPublicState().phase === "declare") {
     module.tick(Date.now() + UPSTAGE_DEAL_WINDOW_MS + 1);
@@ -35,7 +27,7 @@ const startGame = (count: number, seed = "seed") => {
   const module = new UpstageModule();
   const players = makePlayers(count);
   module.start({ players, options: {}, randomSeed: seed });
-  return { module, players, host: players[0]! };
+  return { module, players, host: players[0]!, vote: tableVote(module, players.map((p) => p.id)) };
 };
 
 const effValue = (cards: UpstageCard[], maxRank: number): number => {
@@ -106,7 +98,7 @@ const driveToEnd = (module: UpstageModule, players: PublicPlayerState[], penalty
         const receiver = pub.pendingTaxReceivers[0]!;
         const priv = module.getStateFor(receiver);
         // return the weakest cards (end of strongest-first sort)
-        const owed = receiver === pub.order[0] ? 2 : 1;
+        const owed = owedBy(pub, receiver);
         const give = priv.hand.slice(-owed).map((c) => c.id);
         act(module, receiver, UPSTAGE_ACTIONS.taxReturn, { cards: give });
         break;
@@ -262,7 +254,7 @@ describe("UpstageModule — penalty exchange preserves hand sizes", () => {
     while (module.getPublicState().phase === "tax") {
       const cur = module.getPublicState();
       const receiver = cur.pendingTaxReceivers[0]!;
-      const owed = receiver === cur.order[0] ? 2 : 1;
+      const owed = owedBy(cur, receiver);
       const priv = module.getStateFor(receiver);
       act(module, receiver, UPSTAGE_ACTIONS.taxReturn, { cards: priv.hand.slice(-owed).map((c) => c.id) });
     }
@@ -290,34 +282,34 @@ describe("UpstageModule — public state hides secrets", () => {
 
 describe("UpstageModule — early-end vote", () => {
   it("majority agree ends the game with completed-hand totals", () => {
-    const { module, host, players } = startGame(4, "vote-seed");
+    const { module, host, players, vote } = startGame(4, "vote-seed");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 5 }, true);
     act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
     // propose during play
-    expect(act(module, host.id, UPSTAGE_ACTIONS.proposeEnd, undefined, true)).toMatchObject({ ok: true });
+    expect(vote.propose(host.id)).toMatchObject({ ok: true });
     // others agree
     for (const p of players.slice(1)) {
-      act(module, p.id, UPSTAGE_ACTIONS.voteEnd, { agree: true });
+      vote.vote(p.id, true);
     }
     expect(module.isOver()).not.toBeNull();
   });
 
   it("anyone can propose; a rejected vote clears and starts a cooldown", () => {
-    const { module, host, players } = startGame(4, "vote2");
+    const { module, host, players, vote } = startGame(4, "vote2");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 5 }, true);
     act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
     // a non-host guest opens the vote
-    expect(act(module, players[1]!.id, UPSTAGE_ACTIONS.proposeEnd)).toMatchObject({ ok: true });
-    for (const p of [host, players[2]!, players[3]!]) act(module, p.id, UPSTAGE_ACTIONS.voteEnd, { agree: false });
-    expect(module.getPublicState().endVote).toBeNull();
+    expect(vote.propose(players[1]!.id)).toMatchObject({ ok: true });
+    for (const p of [host, players[2]!, players[3]!]) vote.vote(p.id, false);
+    expect(vote.state().endVote).toBeNull();
     expect(module.isOver()).toBeNull();
     // rejected → nobody (host included) can re-propose during the cooldown
-    expect(module.getPublicState().endVoteCooldownUntil).not.toBeNull();
-    expect(act(module, host.id, UPSTAGE_ACTIONS.proposeEnd, undefined, true)).toMatchObject({ ok: false });
+    expect(vote.state().endVoteCooldownUntil).not.toBeNull();
+    expect(vote.propose(host.id)).toMatchObject({ ok: false });
   });
 
   it("any player can advance draw -> hand 1 and handEnd -> next hand", () => {
-    const { module, host, players } = startGame(4, "advance");
+    const { module, host, players, vote } = startGame(4, "advance");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 5 }, true);
     expect(module.getPublicState().phase).toBe("draw");
     expect(act(module, players[2]!.id, UPSTAGE_ACTIONS.startHand)).toMatchObject({ ok: true });
@@ -369,35 +361,93 @@ describe("UpstageModule — removal", () => {
     while (module.getPublicState().phase === "tax" && guard++ < 10) {
       const cur = module.getPublicState();
       const r = cur.pendingTaxReceivers[0]!;
-      const owed = r === cur.order[0] ? 2 : 1;
+      const owed = owedBy(cur, r);
       const priv = module.getStateFor(r);
       const res = act(module, r, UPSTAGE_ACTIONS.taxReturn, { cards: priv.hand.slice(-owed).map((c) => c.id) });
       expect(res).toMatchObject({ ok: true });
     }
     expect(module.getPublicState().phase).toBe("play");
   });
+  it("6p: the rank-1 receiver leaving keeps the other pair as it was (owes 1, not 2)", () => {
+    for (const leave of ["kick", "forfeit"] as const) {
+      const { module } = reachTax(6, `tax-rank1-${leave}`);
+      const pub = module.getPublicState();
+      const [first, second] = pub.order as [string, string];
+      const giverOf2 = pub.order[4]!;
+      expect(pub.taxPairs).toEqual([
+        { giver: pub.order[5], receiver: first, count: 2 },
+        { giver: giverOf2, receiver: second, count: 1 },
+      ]);
+      module.onPlayerRemoved(first); // a kick and a "remove" forfeit take the same path
+      const after = module.getPublicState();
+      expect(after.pendingTaxReceivers).toEqual([second]);
+      // the order shifted (second is now order[0]), the debt did not
+      expect(after.order[0]).toBe(second);
+      expect(after.taxPairs).toEqual([{ giver: giverOf2, receiver: second, count: 1 }]);
+      const hand = module.getStateFor(second).hand;
+      expect(act(module, second, UPSTAGE_ACTIONS.taxReturn, { cards: hand.slice(-2).map((c) => c.id) })).toMatchObject({ ok: false });
+      expect(act(module, second, UPSTAGE_ACTIONS.taxReturn, { cards: hand.slice(-1).map((c) => c.id) })).toMatchObject({ ok: true });
+      expect(module.getPublicState()).toMatchObject({ phase: "play", taxPairs: [] });
+    }
+  });
+
+  it("6p tax: the actor is a dropped receiver, else the first still owing", () => {
+    const { module } = reachTax(6, "tax-actor");
+    const [first, second] = module.getPublicState().order as [string, string];
+    expect(module.getCurrentActorId()).toBe(first); // two connected receivers: the first in pairing order
+    module.onPlayerLeave(second);
+    expect(module.getCurrentActorId()).toBe(second); // the host can skip them
+    module.onPlayerReturn(second);
+    expect(module.getCurrentActorId()).toBe(first);
+    const hand = module.getStateFor(first).hand;
+    act(module, first, UPSTAGE_ACTIONS.taxReturn, { cards: hand.slice(-2).map((c) => c.id) });
+    expect(module.getCurrentActorId()).toBe(second); // the only one still owing
+  });
+
+  it("handEnd of a penalty game with hands left shows the next hand's exchange", () => {
+    const { module, host } = startGame(6, "tax-next");
+    act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: true, totalHands: 2 }, true);
+    act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
+    expect(module.getPublicState().taxPairs).toEqual([]); // the dealing window: not yet
+    closeDealWindow(module);
+    while (module.getPublicState().phase === "tax") {
+      const cur = module.getPublicState();
+      const receiver = cur.pendingTaxReceivers[0]!;
+      const hand = module.getStateFor(receiver).hand;
+      act(module, receiver, UPSTAGE_ACTIONS.taxReturn, { cards: hand.slice(-owedBy(cur, receiver)).map((c) => c.id) });
+    }
+    for (let i = 0; i < 5000 && module.getPublicState().phase === "play"; i += 1) botTurn(module, module.getPublicState());
+    const pub = module.getPublicState();
+    expect(pub.phase).toBe("handEnd");
+    const ranking = pub.lastHandRanking!;
+    expect(pub.taxPairs).toEqual([
+      { giver: ranking[5], receiver: ranking[0], count: 2 },
+      { giver: ranking[4], receiver: ranking[1], count: 1 },
+    ]);
+  });
+
 });
 
 describe("UpstageModule — early-end vote with disconnects", () => {
   it("resolves against the CONNECTED base (a disconnect can't deadlock it)", () => {
-    const { module, host, players } = startGame(4, "vote-dc");
+    const { module, host, players, vote } = startGame(4, "vote-dc");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 5 }, true);
     act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
-    act(module, host.id, UPSTAGE_ACTIONS.proposeEnd, undefined, true); // host auto-yes
-    module.onPlayerLeave(players[3]!.id); // one drops -> connected base = 3
-    act(module, players[1]!.id, UPSTAGE_ACTIONS.voteEnd, { agree: true }); // 2/3 connected
+    vote.propose(host.id); // host auto-yes
+    vote.drop(players[3]!.id); // one drops -> connected base = 3
+    vote.vote(players[1]!.id, true); // 2/3 connected
     expect(module.isOver()).not.toBeNull();
   });
 
   it("a connected-majority reject clears the vote (no hang)", () => {
-    const { module, host, players } = startGame(4, "vote-dc2");
+    const { module, host, players, vote } = startGame(4, "vote-dc2");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 5 }, true);
     act(module, host.id, UPSTAGE_ACTIONS.startHand, undefined, true);
-    act(module, host.id, UPSTAGE_ACTIONS.proposeEnd, undefined, true);
-    module.onPlayerLeave(players[3]!.id);
-    act(module, players[1]!.id, UPSTAGE_ACTIONS.voteEnd, { agree: false });
-    act(module, players[2]!.id, UPSTAGE_ACTIONS.voteEnd, { agree: false });
-    expect(module.getPublicState().endVote).toBeNull();
+    vote.propose(host.id);
+    vote.drop(players[3]!.id);
+    vote.vote(players[1]!.id, false);
+    vote.vote(players[2]!.id, false);
+    expect(vote.state().endVote).toBeNull();
     expect(module.isOver()).toBeNull();
   });
 });
@@ -509,7 +559,7 @@ describe("UpstageModule — removing the current-turn player hands the turn to t
     while (module.getPublicState().phase === "tax" && guard++ < 10) {
       const cur = module.getPublicState();
       const receiver = cur.pendingTaxReceivers[0]!;
-      const owed = receiver === cur.order[0] ? 2 : 1;
+      const owed = owedBy(cur, receiver);
       const hand = module.getStateFor(receiver).hand;
       act(module, receiver, UPSTAGE_ACTIONS.taxReturn, { cards: hand.slice(-owed).map((c) => c.id) });
     }

@@ -1,13 +1,13 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { closeAll, openSeats, pickGame } from "./helpers/room";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
 import { loopEdgeDots } from "../../shared/src/games/loop";
 import { countLoopSolutions } from "../../server/src/games/loop/loopSolver";
 
 /* Loop(루프) journeys (ko locale, default pop theme).
 
    Contract (client/src/games/loop):
-   - lobby: options card `.lp-lobby` (chips `.lp-lobby__size` "5×5",
+   - lobby: options card `.ls-card[data-game=loop]` (chips `.lp-lobby__size` "5×5",
      `.lp-lobby__difficulty`), host sheet with segments 크기 / 난이도.
    - game: `.scr--loop`, one SVG `.lp-board[data-n]` inside the focusable
      `.lp-boardbox`; numbers `.lp-clue[data-cell]` (`is-met` / `is-over`),
@@ -81,18 +81,18 @@ const walk = async (page: Page, n: number, from: number, to: number) => {
 
 const startLoop = async (host: Page, guests: Page[], size: string, finish?: "1등이 나올 때") => {
   await pickGame(host, "루프");
-  await expect(host.locator(".lp-lobby")).toBeVisible();
-  await expect(host.locator(".lp-lobby")).toContainText("모두 완주");
-  await host.locator(".lp-lobby .su-lobby__edit").click();
+  await expect(host.locator(".ls-card[data-game=loop]")).toBeVisible();
+  await expect(host.locator(".ls-card[data-game=loop]")).toContainText("모두 완주");
+  await host.locator(".ls-card[data-game=loop] .ls-card__edit").click();
   await host.getByRole("radio", { name: size, exact: true }).click();
   if (finish) await host.getByRole("radio", { name: finish, exact: true }).click();
   await host.getByRole("button", { name: "닫기" }).last().click();
   await expect(host.locator(".lp-lobby__size")).toHaveText(size);
-  if (finish) for (const page of [host, ...guests]) await expect(page.locator(".lp-lobby")).toContainText("1등 즉시 종료");
+  if (finish) for (const page of [host, ...guests]) await expect(page.locator(".ls-card[data-game=loop]")).toContainText("1등 즉시 종료");
   for (const guest of guests) {
     // guests see the host's choice, read-only
     await expect(guest.locator(".lp-lobby__size")).toHaveText(size);
-    await expect(guest.locator(".lp-lobby .su-lobby__edit")).toHaveCount(0);
+    await expect(guest.locator(".ls-card[data-game=loop] .ls-card__edit")).toHaveCount(0);
   }
   await host.locator(".lobby-start").click();
   for (const page of [host, ...guests]) await expect(page.locator(".scr--loop")).toBeVisible({ timeout: 10_000 });
@@ -193,13 +193,9 @@ test.describe("loop", () => {
       await expect(lines(host)).toHaveCount(Math.floor(solution.length / 2));
 
       // a watcher: the shared numbers, no board of their own, no dock
-      const watcherContext = await browser.newContext();
+      const { context: watcherContext, page: watcher, problems } = await joinAsSpectator(browser, code, "민수");
       contexts.push(watcherContext);
-      const watcher = await watcherContext.newPage();
-      await watcher.goto(`/r/${code}`);
-      await watcher.getByLabel("닉네임", { exact: true }).fill("민수");
-      await watcher.getByRole("button", { name: /관전하며 대기/ }).click();
-      await expect(watcher.locator(".gf[data-watching='1']")).toBeVisible({ timeout: 10_000 });
+      await expectWatching(watcher, problems);
       // the standings first; a tap opens that player's board, live
       await expect(watcher.locator(".gf-watch")).toBeVisible();
       await expect(watcher.locator(".gf-watch__view")).toHaveCount(0);
@@ -215,7 +211,7 @@ test.describe("loop", () => {
       await expect(guest.locator(".gf-watch")).toHaveCount(0);
 
       // the end vote
-      await host.getByRole("button", { name: "메뉴", exact: true }).click();
+      await openGameMenu(host);
       await host.locator('[role="menuitem"][data-item="endVote"]').click();
       await expect(guest.locator(".gf-vote")).toBeVisible();
       await guest.locator(".gf-vote__yes").click();
@@ -248,7 +244,7 @@ test.describe("loop", () => {
       for (const page of [guest, third]) await expect(page.locator(".gf-watch")).toHaveCount(0);
 
       // 지영 gives up: the board locks, the standings open
-      await guest.getByRole("button", { name: "메뉴", exact: true }).click();
+      await openGameMenu(guest);
       await guest.locator('[role="menuitem"][data-item="forfeit"]').click();
       await expect(guest.getByRole("dialog")).toContainText("기권할까요?");
       await guest.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
@@ -258,7 +254,7 @@ test.describe("loop", () => {
       await expect(third.locator(".gf-watch")).toHaveCount(0);
 
       // the last solver gives up → the results
-      await third.getByRole("button", { name: "메뉴", exact: true }).click();
+      await openGameMenu(third);
       await third.locator('[role="menuitem"][data-item="forfeit"]').click();
       await third.getByRole("dialog").getByRole("button", { name: "기권", exact: true }).click();
       for (const page of pages) await expect(page.locator(".scr--results")).toBeVisible({ timeout: 10_000 });

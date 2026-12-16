@@ -13,8 +13,10 @@ import "./design/kit.css";
 import "./app/hub.css";
 // game frame, then each migrated game's stage styles
 import "./games/frame/frame.css";
+import "./games/lobbySetup.css";
 import "./games/dice/dice.css";
 import "./games/roulette/roulette.css";
+import "./games/hand/hand.css";
 import "./games/upstage/upstage.css";
 import "./games/allout/allout.css";
 import "./games/rummikub/rummikub.css";
@@ -24,13 +26,13 @@ import "./games/loop/loop.css";
 import "./games/secret/secret.css";
 import "./games/liar/liar.css";
 import "./games/kinggame/kinggame.css";
-import "./games/chess/duel.css";
+import "./games/duel/duel.css";
 import "./games/chess/chess.css";
 import "./games/gomoku/gomoku.css";
 
 // No global vite:preloadError reload: a lazy chunk of an older build that is
 // gone from the server rejects its import, and only the screen that needs it
-// reloads (games/registry useGameScreen → app/freshBuild). Background preloads
+// reloads (games/registry useLoaded → app/freshBuild). Background preloads
 // and the bold font stylesheet fail silently.
 
 const rootElement = document.getElementById("root");

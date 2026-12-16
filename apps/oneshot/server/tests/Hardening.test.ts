@@ -1,10 +1,9 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ErrorCode, ErrorDetail, GameId, PartyRoomState } from "@oneshot/shared";
+import type { ErrorCode, GameId } from "@oneshot/shared";
 import * as shared from "@oneshot/shared";
 import {
   DICE_ACTIONS,
-  ERROR_MESSAGES,
   GOMOKU_ACTIONS,
   ROULETTE_SERVER_GRACE_MS,
   ROULETTE_SPIN_MS,
@@ -16,73 +15,32 @@ import { installProcessGuards } from "../src/core/processGuards";
 import { buildErrorEvent, receiveClientMessage } from "../src/rooms/clientMessageGate";
 import { parseClientMessage } from "../src/rooms/clientMessageSchema";
 import { MESSAGE_BURST, MESSAGE_RATE_PER_SECOND, MessageRateLimiter } from "../src/rooms/MessageRateLimiter";
-import { PartyRoomCore } from "../src/rooms/PartyRoomCore";
 import { RummikubModule } from "../src/games/rummikub/RummikubModule";
-import { makePlayers } from "./helpers/players";
+import { actAs, makePlayers } from "./helpers/players";
+import { createRoomHarness, joinRoom, type RoomHarness, sendAction } from "./helpers/room";
 
 // Hardening regressions: the WebSocket boundary (malformed messages, rate
 // limit, process guards), prototype-pollution-safe id lookups, game-specific
 // error messages reaching the client, server-driven clocks, and private-only
 // sudoku notes.
 
-type SentError = { playerId: string; code: ErrorCode; message: string; clientActionId?: string; detail?: ErrorDetail };
-
-type Harness = {
-  core: PartyRoomCore;
-  errors: SentError[];
-  states: PartyRoomState[];
-  privateTo: string[];
-  kicked: string[];
-};
-
-const createHarness = (): Harness => {
-  const core = new PartyRoomCore({
-    roomId: "room-hardening",
-    roomCode: "ABCDE",
-    sessionSecret: "test-secret-value",
-    now: () => Date.now(),
-  });
-  const h: Harness = { core, errors: [], states: [], privateTo: [], kicked: [] };
-  core.setCallbacks({
-    broadcastRoomState: (state) => h.states.push(state),
-    sendPrivateState: (playerId) => h.privateTo.push(playerId),
-    sendError: (playerId, code, message, clientActionId, detail) =>
-      h.errors.push({ playerId, code, message, clientActionId, detail }),
-    kickPlayer: (playerId) => h.kicked.push(playerId),
-  });
-  return h;
-};
-
-const join = (h: Harness, nickname: string): string => {
-  vi.advanceTimersByTime(10);
-  const outcome = h.core.join({ nickname });
-  if (!outcome.ok) throw new Error(`join failed: ${outcome.code}`);
-  return outcome.result.playerId;
-};
-
-let actionCounter = 0;
-const action = (h: Harness, playerId: string, type: string, payload?: unknown): void => {
-  actionCounter += 1;
-  h.core.handleMessage(playerId, {
-    type: "game:action",
-    action: { type, payload, clientActionId: `h${actionCounter}` },
-  });
-};
-
-const startGame = (h: Harness, gameId: GameId, count: number, options?: Record<string, unknown>): string[] => {
-  const ids = Array.from({ length: count }, (_, index) => join(h, `p${index}`));
+const startGame = (h: RoomHarness, gameId: GameId, count: number, options?: Record<string, unknown>): string[] => {
+  const ids = Array.from({ length: count }, (_, index) => joinRoom(h, `p${index}`).playerId);
   h.core.handleMessage(ids[0]!, { type: "room:selectGame", gameId, options });
   h.core.handleMessage(ids[0]!, { type: "room:startGame" });
   expect(h.core.toState().phase).toBe("game");
   return ids;
 };
 
-const lastError = (h: Harness): SentError | undefined => h.errors[h.errors.length - 1];
+const lastError = (h: RoomHarness) => h.errors[h.errors.length - 1];
 
 const prototypeSnapshot = (): string =>
   [Object.prototype, Object, Function.prototype, Array.prototype]
     .map((target) => Object.getOwnPropertyNames(target).sort().join(","))
     .join("|");
+
+/** who got a private state, in order */
+const privateTo = (h: RoomHarness): string[] => h.privates.map((p) => p.playerId);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -112,8 +70,9 @@ describe("WebSocket boundary — malformed messages never throw", () => {
     { type: "game:action", action: { type: "dice:roll" } }, // no clientActionId
     { type: "game:action", action: { type: "dice:roll", clientActionId: 7 } },
     { type: "game:action", action: { type: "dice:roll", clientActionId: "x", basedOnSeq: "1" } },
-    { type: "room:updateNickname" },
-    { type: "room:updateNickname", nickname: { toString: 1 } },
+    // removed in protocol 4: no longer a message at all
+    { type: "room:updateNickname", nickname: "x" },
+    { type: "room:updateProfile", nickname: { toString: 1 } },
     { type: "room:updateProfile", avatarKey: 3 },
     { type: "room:selectGame" },
     { type: "room:selectGame", gameId: "dice", options: "x" },
@@ -209,7 +168,7 @@ describe("WebSocket boundary — malformed messages never throw", () => {
   });
 
   it("malformed input pushed through the gate into a real room leaves it serving", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const [host] = startGame(h, "dice", 2);
     const limiter = new MessageRateLimiter(Date.now(), 1000, 1000);
     const replies: ErrorCode[] = [];
@@ -225,7 +184,7 @@ describe("WebSocket boundary — malformed messages never throw", () => {
     expect(replies).toHaveLength(MALFORMED.length);
     // the room still answers a normal action
     const before = h.states.length;
-    action(h, host!, DICE_ACTIONS.configure, { totalRounds: 1 });
+    sendAction(h, host!, DICE_ACTIONS.configure, { totalRounds: 1 });
     expect(h.states.length).toBeGreaterThan(before);
   });
 });
@@ -309,9 +268,9 @@ describe("prototype pollution — client-supplied ids only match OWN members", (
   it("room:sitOut / kickPlayer / transferHost refuse them and write nothing", () => {
     const before = prototypeSnapshot();
     for (const hostile of HOSTILE_IDS) {
-      const h = createHarness();
-      const host = join(h, "host");
-      join(h, "guest");
+      const h = createRoomHarness("ABCDE");
+      const host = joinRoom(h, "host").playerId;
+      joinRoom(h, "guest").playerId;
 
       for (const sitOut of [true, false]) {
         h.core.handleMessage(host, { type: "room:sitOut", sitOut, playerId: hostile });
@@ -334,7 +293,7 @@ describe("prototype pollution — client-supplied ids only match OWN members", (
   });
 
   it("a hostile id is never a member, a participant or a reconnect target", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const ids = startGame(h, "dice", 2);
     for (const hostile of HOSTILE_IDS) {
       // messages attributed to a non-member are ignored outright
@@ -392,7 +351,7 @@ describe("prototype pollution — client-supplied ids only match OWN members", (
     expect(ALL_ACTION_TYPES.length).toBeGreaterThan(40);
     const before = prototypeSnapshot();
     for (const game of gameCatalog.filter((item) => item.status === "available")) {
-      const h = createHarness();
+      const h = createRoomHarness("ABCDE");
       const count = Math.max(game.minPlayers, Math.min(4, game.maxPlayers ?? 4));
       const ids = startGame(h, game.id, count);
       const prefix = `${game.id}:`;
@@ -403,7 +362,7 @@ describe("prototype pollution — client-supplied ids only match OWN members", (
         for (const type of types) {
           for (const payload of HOSTILE_PAYLOADS) {
             for (const playerId of ids) {
-              expect(() => action(h, playerId, type, payload), `${game.id} ${type}`).not.toThrow();
+              expect(() => sendAction(h, playerId, type, payload), `${game.id} ${type}`).not.toThrow();
               expect(() => h.core.tick()).not.toThrow();
             }
           }
@@ -423,19 +382,18 @@ describe("game-specific error messages reach the client", () => {
       type: "error",
       code: "INVALID_ACTION",
       message: "첫 등록은 30점 이상이어야 합니다. (현재 12점)",
-      retryable: false,
       clientActionId: "a1",
     });
-    // nothing specific → the generic line
-    expect(buildErrorEvent("INVALID_ACTION", "  ").message).toBe(ERROR_MESSAGES.INVALID_ACTION);
-    expect(buildErrorEvent("RATE_LIMITED", "").message).toBe(ERROR_MESSAGES.RATE_LIMITED);
+    // nothing specific → the code itself (clients localize by code)
+    expect(buildErrorEvent("INVALID_ACTION", "  ").message).toBe("INVALID_ACTION");
+    expect(buildErrorEvent("RATE_LIMITED", "").message).toBe("RATE_LIMITED");
     expect(
       buildErrorEvent("INVALID_ACTION", "x", undefined, { key: "voteCooldown", params: { seconds: 9 } }).detail,
     ).toEqual({ key: "voteCooldown", params: { seconds: 9 } });
   });
 
   it("gomoku: a renju forbidden point carries its reason as message + stable detail key", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const ids = startGame(h, "gomoku", 2, { rule: "renju", turnSeconds: 0, black: "host" });
     const pub = () => h.core.toState().activeGame!.publicState as shared.GomokuPublicState;
     const black = pub().blackId!;
@@ -454,14 +412,14 @@ describe("game-specific error messages reach the client", () => {
       [14, 14],
     ];
     blackMoves.forEach(([x, y], index) => {
-      action(h, black, GOMOKU_ACTIONS.place, { x, y });
+      sendAction(h, black, GOMOKU_ACTIONS.place, { x, y });
       const [wx, wy] = whiteMoves[index]!;
-      action(h, white, GOMOKU_ACTIONS.place, { x: wx, y: wy });
+      sendAction(h, white, GOMOKU_ACTIONS.place, { x: wx, y: wy });
     });
     expect(h.errors).toEqual([]);
     expect(pub().forbidden).toContainEqual({ x: 7, y: 7 });
 
-    action(h, black, GOMOKU_ACTIONS.place, { x: 7, y: 7 });
+    sendAction(h, black, GOMOKU_ACTIONS.place, { x: 7, y: 7 });
 
     expect(lastError(h)).toMatchObject({
       playerId: black,
@@ -478,9 +436,7 @@ describe("game-specific error messages reach the client", () => {
     const module = new RummikubModule();
     const ids = makePlayers(2).map((p) => p.id);
     module.start({ players: makePlayers(2), options: {}, randomSeed: "first-meld" });
-    let n = 0;
-    const send = (playerId: string, type: string, payload?: unknown) =>
-      module.handleAction({ playerId, action: { type, payload, clientActionId: `m${(n += 1)}` }, isHost: playerId === ids[0] });
+    const send = (playerId: string, type: string, payload?: unknown) => actAs(ids[0]!)(module, playerId, type, payload);
     send(ids[0]!, RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 });
     const pub = () => module.getPublicState();
     expect(pub().phase).toBe("play");
@@ -518,17 +474,17 @@ describe("game-specific error messages reach the client", () => {
   });
 
   it("dice: the end-vote cooldown carries the seconds left", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const ids = startGame(h, "dice", 3);
-    action(h, ids[0]!, DICE_ACTIONS.configure, { totalRounds: 5 });
-    for (const id of ids) action(h, id, DICE_ACTIONS.roll);
-    action(h, ids[0]!, DICE_ACTIONS.nextRound);
-    action(h, ids[0]!, DICE_ACTIONS.proposeEnd);
-    action(h, ids[1]!, DICE_ACTIONS.voteEnd, { agree: false });
-    action(h, ids[2]!, DICE_ACTIONS.voteEnd, { agree: false });
+    sendAction(h, ids[0]!, DICE_ACTIONS.configure, { totalRounds: 5 });
+    for (const id of ids) sendAction(h, id, DICE_ACTIONS.roll);
+    sendAction(h, ids[0]!, DICE_ACTIONS.nextRound);
+    h.core.handleMessage(ids[0]!, { type: "room:proposeEnd" });
+    h.core.handleMessage(ids[1]!, { type: "room:voteEnd", agree: false });
+    h.core.handleMessage(ids[2]!, { type: "room:voteEnd", agree: false });
     expect(h.errors).toEqual([]);
 
-    action(h, ids[0]!, DICE_ACTIONS.proposeEnd);
+    h.core.handleMessage(ids[0]!, { type: "room:proposeEnd" });
 
     const error = lastError(h)!;
     expect(error.code).toBe("INVALID_ACTION");
@@ -541,7 +497,7 @@ describe("game-specific error messages reach the client", () => {
 // ---------------------------------------------------------------- item 6
 describe("the room clock drives clocks the clients used to have to report", () => {
   it("roulette: the round ends by itself when no client ever sends reveal", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     startGame(h, "roulette", 3);
     vi.advanceTimersByTime(ROULETTE_SPIN_MS);
     h.core.tick();
@@ -554,15 +510,15 @@ describe("the room clock drives clocks the clients used to have to report", () =
   });
 
   it("roulette: a client reveal still ends it right at the spin time", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const ids = startGame(h, "roulette", 2);
     vi.advanceTimersByTime(ROULETTE_SPIN_MS);
-    action(h, ids[1]!, shared.ROULETTE_ACTIONS.reveal);
+    sendAction(h, ids[1]!, shared.ROULETTE_ACTIONS.reveal);
     expect(h.core.toState().phase).toBe("results");
   });
 
   it("chess: a clock that runs out is flagged by the tick, with no client flag message", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     startGame(h, "chess", 2, { minutes: 3, incrementSeconds: 0 });
     vi.advanceTimersByTime(179_000);
     h.core.tick();
@@ -578,7 +534,7 @@ describe("the room clock drives clocks the clients used to have to report", () =
   });
 
   it("chess: no clock → the tick never ends the game", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     startGame(h, "chess", 2, { minutes: 0 });
     vi.advanceTimersByTime(3_600_000);
     h.core.tick();
@@ -586,7 +542,7 @@ describe("the room clock drives clocks the clients used to have to report", () =
   });
 
   it("gomoku: the turn limit is enforced by the tick, with no client timeout message", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     startGame(h, "gomoku", 2, { rule: "free", turnSeconds: 30, black: "host" });
     vi.advanceTimersByTime(29_999);
     h.core.tick();
@@ -605,33 +561,33 @@ describe("the room clock drives clocks the clients used to have to report", () =
 // ---------------------------------------------------------------- item 8
 describe("sudoku notes are private — no public re-broadcast", () => {
   it("note / clearNotes update only the sender; place still broadcasts", () => {
-    const h = createHarness();
+    const h = createRoomHarness("ABCDE");
     const ids = startGame(h, "sudoku", 3);
     const pub = () => h.core.toState().activeGame!.publicState as shared.SudokuPublicState;
     const index = pub().givens.findIndex((cell) => cell === 0);
     const cell = { row: Math.floor(index / 9), col: index % 9 };
     const seqBefore = h.core.toState().activeGame!.actionSeq;
     h.states.length = 0;
-    h.privateTo.length = 0;
+    h.privates.length = 0;
 
-    action(h, ids[1]!, SUDOKU_ACTIONS.note, { ...cell, value: 4 });
-    action(h, ids[1]!, SUDOKU_ACTIONS.note, { ...cell, value: 7 });
+    sendAction(h, ids[1]!, SUDOKU_ACTIONS.note, { ...cell, value: 4 });
+    sendAction(h, ids[1]!, SUDOKU_ACTIONS.note, { ...cell, value: 7 });
 
     expect(h.errors).toEqual([]);
     expect(h.states).toHaveLength(0); // nobody else hears about it
-    expect(h.privateTo).toEqual([ids[1], ids[1]]); // only the sender is updated
+    expect(privateTo(h)).toEqual([ids[1], ids[1]]); // only the sender is updated
     expect(h.core.toState().activeGame!.actionSeq).toBe(seqBefore);
     const notes = (h.core.getPrivateStateFor(ids[1]!) as shared.SudokuPrivateState).notes;
     expect(notes[index]).toBe((1 << 3) | (1 << 6));
     expect((h.core.getPrivateStateFor(ids[0]!) as shared.SudokuPrivateState).notes[index]).toBe(0);
 
-    action(h, ids[1]!, SUDOKU_ACTIONS.clearNotes, cell);
+    sendAction(h, ids[1]!, SUDOKU_ACTIONS.clearNotes, cell);
     expect(h.states).toHaveLength(0);
-    expect(h.privateTo).toEqual([ids[1], ids[1], ids[1]]);
+    expect(privateTo(h)).toEqual([ids[1], ids[1], ids[1]]);
     expect((h.core.getPrivateStateFor(ids[1]!) as shared.SudokuPrivateState).notes[index]).toBe(0);
 
     // a real placement is public
-    action(h, ids[1]!, SUDOKU_ACTIONS.hint, cell);
+    sendAction(h, ids[1]!, SUDOKU_ACTIONS.hint, cell);
     expect(h.states.length).toBeGreaterThan(0);
   });
 });

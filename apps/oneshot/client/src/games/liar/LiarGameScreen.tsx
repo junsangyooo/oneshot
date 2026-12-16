@@ -13,22 +13,21 @@ import {
   LIAR_CATEGORY_IDS,
 } from "@oneshot/shared";
 import { fmt, gameRules, useLangStore, useT } from "../../i18n";
-import { Button, Chip, ConfirmDialog, Stepper } from "../../ui/kit";
+import { Chip, ConfirmDialog, Stepper } from "../../ui/kit";
 import {
-  ActionDock,
   ChoiceCard,
   ChoiceGroup,
   GameFrame,
   SetupRow,
-  SetupStage,
+  SetupFrame,
   playerVariantFor,
   seatsFromRoom,
   useSizeBand,
 } from "../frame";
 import type { FrameMenuItem, FrameRules } from "../frame";
 import { isIntIn, useSetupMemory } from "../frame/useSetupMemory";
-import { useActionLock, useSendGameAction } from "../frame/useGameAction";
-import type { GameScreenProps } from "../registry";
+import { useSendGameAction } from "../frame/useGameAction";
+import type { GameScreenProps } from "../manifest";
 import { NoCard, SecretCard } from "../secret/SecretCard";
 
 type CategoryPick = LiarCategoryId | "any";
@@ -48,8 +47,6 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   const [pick, setPick] = useSetupMemory<CategoryPick | null>("liar.pick", null, isCategoryPick);
   const [liarCount, setLiarCount] = useSetupMemory<number>("liar.count", 1, isIntIn(1, 99));
   const [endOpen, setEndOpen] = useState(false);
-  // the in-flight lock on [시작]: released when the server answers (ack / refusal) or goes quiet
-  const { busy, run } = useActionLock();
   const sendGameAction = useSendGameAction();
 
   const gameId =
@@ -96,14 +93,13 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
   if (pub.phase === "setup") {
     const max = Math.max(1, pub.maxLiars);
     const count = Math.min(liarCount, max);
-    const start = () => {
-      if (pick == null) return;
+    // read at the press ([시작] stays disabled until a category is picked)
+    const startPayload = (): LiarConfigurePayload => {
       const categoryId =
-        pick === "any"
+        pick === "any" || pick == null
           ? LIAR_CATEGORY_IDS[Math.floor(Math.random() * LIAR_CATEGORY_IDS.length)]!
           : pick;
-      const payload: LiarConfigurePayload = { categoryId, liarCount: count };
-      run(actions.configure, payload, { gated: true });
+      return { categoryId, liarCount: count };
     };
     const sample = (id: LiarCategoryId) =>
       `${LIAR_CATEGORIES[id]
@@ -112,81 +108,53 @@ export const LiarGameScreen = ({ roomState, privateState, currentPlayerId }: Gam
         .join(" · ")}…`;
     return (
       <>
-        <GameFrame
+        <SetupFrame
           {...frame}
-          subtitle={t("frame.setup.sub")}
-          status={
-            !isHost
-              ? { title: t("frame.setup.hostSetting") }
-              : pick == null
-                ? { title: t("liar.setup.pick") }
-                : { title: t("frame.setup.title") }
-          }
           menu={menu}
-          dock={
-            isHost ? (
-              <ActionDock>
-                <Button
-                  kind="primary"
-                  size="lg"
-                  className="li-start"
-                  disabled={pick == null}
-                  loading={busy}
-                  onClick={start}
-                >
-                  {t("frame.setup.start")}
-                </Button>
-              </ActionDock>
-            ) : null
-          }
+          isHost={isHost}
+          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.playerCount }) }]}
+          hostStatus={pick == null ? { title: t("liar.setup.pick") } : undefined}
+          start={{ type: actions.configure, payload: startPayload, disabled: pick == null, className: "li-start" }}
         >
-          <SetupStage
-            gameId={gameId}
-            isHost={isHost}
-            summary={[
-              { icon: "users", label: fmt(t("frame.setup.players"), { n: pub.playerCount }) },
-            ]}
-          >
-            {fool ? (
-              <div className="li-note">
-                <b>{t("foolliar.setup.noteTitle")}</b>
-                <span>{t("foolliar.setup.note")}</span>
-              </div>
-            ) : null}
-            <h3 className="li-label">{t("liar.reveal.category")}</h3>
-            <ChoiceGroup label={t("liar.reveal.category")}>
-              {LIAR_CATEGORY_IDS.map((id) => (
-                <ChoiceCard
-                  key={id}
-                  title={t(`liarcat.${id}`)}
-                  sub={sample(id)}
-                  selected={pick === id}
-                  onSelect={() => setPick(id)}
-                />
-              ))}
+          {fool ? (
+            <div className="li-note">
+              <b>{t("foolliar.setup.noteTitle")}</b>
+              <span>{t("foolliar.setup.note")}</span>
+            </div>
+          ) : null}
+          <h3 className="li-label">{t("liar.reveal.category")}</h3>
+          <ChoiceGroup label={t("liar.reveal.category")}>
+            {LIAR_CATEGORY_IDS.map((id) => (
               <ChoiceCard
-                title={t("liar.setup.any")}
-                sub={t("liar.setup.anySub")}
-                selected={pick === "any"}
-                onSelect={() => setPick("any")}
+                key={id}
+                title={t(`liarcat.${id}`)}
+                sub={sample(id)}
+                selected={pick === id}
+                onSelect={() => setPick(id)}
               />
-            </ChoiceGroup>
-            <SetupRow
+            ))}
+            <ChoiceCard
+              title={t("liar.setup.any")}
+              sub={t("liar.setup.anySub")}
+              selected={pick === "any"}
+              onSelect={() => setPick("any")}
+            />
+          </ChoiceGroup>
+          <SetupRow
+            label={t("liar.setup.liarCount")}
+            hint={fmt(t("liar.setup.liarMax"), { n: pub.playerCount, max })}
+          >
+            <Stepper
               label={t("liar.setup.liarCount")}
-              hint={fmt(t("liar.setup.liarMax"), { n: pub.playerCount, max })}
-            >
-              <Stepper
-                label={t("liar.setup.liarCount")}
-                value={count}
-                min={1}
-                max={max}
-                onChange={setLiarCount}
-                decreaseLabel={t("stepper.decrease")}
-                increaseLabel={t("stepper.increase")}
-              />
-            </SetupRow>
-          </SetupStage>
-        </GameFrame>
+              value={count}
+              min={1}
+              max={max}
+              onChange={setLiarCount}
+              decreaseLabel={t("stepper.decrease")}
+              increaseLabel={t("stepper.increase")}
+            />
+          </SetupRow>
+        </SetupFrame>
         {endConfirm}
       </>
     );

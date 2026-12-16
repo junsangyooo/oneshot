@@ -79,7 +79,7 @@ test("wide lobby: the options card is in view, picking opens nothing", async ({ 
   const { contexts, pages } = await openSeats(browser, ["호스트"], WIDE);
   const [host] = pages as [Page];
   await pickGame(host, "스도쿠");
-  await expect(host.locator(".su-lobby")).toBeInViewport();
+  await expect(host.locator(".ls-card[data-game=sudoku]")).toBeInViewport();
   await host.waitForTimeout(800);
   await expect(lobbySetupSheet(host)).toHaveCount(0);
   await closeAll(contexts);

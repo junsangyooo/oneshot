@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { RoulettePublicState, RouletteSlot } from "@oneshot/shared";
 import { ROULETTE_ACTIONS, ROULETTE_SPIN_MS } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
-import { isActingHost, isWatching } from "../../room/members";
+import { faceOf, isActingHost, isWatching } from "../../room/members";
 import { Avatar, Button, Chip, Icon, Sheet } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
-import { GameFrame, useFrame, useSendGameAction } from "../frame";
-import type { FrameStatus, SizeBand } from "../frame";
-import type { GameScreenProps } from "../registry";
+import { GameFrame, StageSeat, useFrame, useSendGameAction, useServerSkew } from "../frame";
+import type { FrameSeat, FrameStatus, SizeBand } from "../frame";
+import type { GameScreenProps } from "../manifest";
 import { fitLabel, shortName, sliceColors, sliceLabelMode, sliceLabelRoom } from "./slices";
 import type { SliceLabelMode } from "./slices";
 
@@ -59,7 +59,9 @@ const meLabel = (entry: { name: string; me: boolean }, room: number, template: s
   return fitLabel(full, room) === full ? full : fitLabel(entry.name, room);
 };
 
-type Entry = { slot: RouletteSlot; index: number; name: string; avatarKey: string | undefined; me: boolean };
+/* `seat`: the slice's owner as the frame draws a seat (flag, '임시', 끊김, 나,
+   the host's seat menu) — the list rows are this game's stage seats. */
+type Entry = { slot: RouletteSlot; index: number; name: string; avatarKey: string | undefined; me: boolean; seat: FrameSeat };
 
 const SliceList = ({
   entries,
@@ -98,9 +100,7 @@ const SliceList = ({
             ) : numbered ? (
               <span className="rl-list__num">{fmt(t("roulette.num"), { n: entry.index + 1 })}</span>
             ) : null}
-            <Avatar avatarKey={entry.avatarKey} size="sm" />
-            {entry.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
-            <span className="rl-list__name">{entry.name}</span>
+            <StageSeat seat={entry.seat} shape="row" size="sm" dense />
           </li>
         );
       })}
@@ -345,6 +345,10 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
   // Keyed on the round (spinStartedAt) and the phase only. The public state
   // object is new on every broadcast, and re-running this would restart the
   // wheel; the landing angle is read as of the moment the round is armed.
+  // the spin's start is the server's clock: moved onto this device's once, so
+  // the wheel lands when the server says it has (useServerSkew)
+  const skew = useServerSkew();
+  const skewRef = useLatest(skew);
   const spinStartedAt = pub?.spinStartedAt;
   const spinPhase = pub?.phase;
   const targetRef = useLatest(targetRotation);
@@ -352,7 +356,7 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
     if (spinStartedAt === undefined || armedFor.current === spinStartedAt) return;
     armedFor.current = spinStartedAt;
     const targetRotation = targetRef.current;
-    const wait = spinStartedAt + ROULETTE_SPIN_MS - Date.now();
+    const wait = spinStartedAt + skewRef.current + ROULETTE_SPIN_MS - Date.now();
     const settled = wait <= 0 || spinPhase === "ended" || REDUCED_MOTION;
 
     if (settled) {
@@ -386,7 +390,7 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
       cancelAnimationFrame(raf);
       clearTimeout(settle);
     };
-  }, [spinStartedAt, spinPhase, targetRef]);
+  }, [spinStartedAt, spinPhase, targetRef, skewRef]);
 
   // Tell the server once THIS client's wheel has landed and the winner has
   // been on screen for a moment — the engine only re-checks isOver() after an
@@ -396,7 +400,7 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
   const maySignal = !isWatching(roomState, currentPlayerId) || isActingHost(roomState, currentPlayerId);
   useEffect(() => {
     if (!maySignal || spinStartedAt === undefined || spinPhase === "ended" || revealSent.current === spinStartedAt) return;
-    const wait = spinStartedAt + ROULETTE_SPIN_MS + LANDED_HOLD_MS - Date.now();
+    const wait = spinStartedAt + skewRef.current + ROULETTE_SPIN_MS + LANDED_HOLD_MS - Date.now();
     const fire = () => {
       revealSent.current = spinStartedAt;
       // a timing signal anyone may send: nothing waits on it
@@ -408,20 +412,34 @@ export const RouletteGameScreen = ({ roomState, privateState, currentPlayerId }:
     }
     const timer = setTimeout(fire, wait + 80);
     return () => clearTimeout(timer);
-  }, [maySignal, spinStartedAt, spinPhase, sendGameAction]);
+  }, [maySignal, spinStartedAt, spinPhase, sendGameAction, skewRef]);
 
   const frame = { gameId: "roulette" as const, roomState, currentPlayerId, className: "scr--roulette" };
   if (!pub) {
     return <GameFrame {...frame} status={{ title: t("frame.loading") }} players={{ display: "stage" }} loading />;
   }
 
-  const entries: Entry[] = pub.slots.map((slot, index) => ({
-    slot,
-    index,
-    name: roomState.players[slot.playerId]?.nickname ?? "—",
-    avatarKey: roomState.players[slot.playerId]?.avatarKey,
-    me: slot.playerId === currentPlayerId,
-  }));
+  const entries: Entry[] = pub.slots.map((slot, index) => {
+    // a slice keeps its owner while the wheel turns, even one who left mid-spin
+    const face = faceOf(roomState, slot.playerId);
+    const me = slot.playerId === currentPlayerId;
+    return {
+      slot,
+      index,
+      name: face?.nickname ?? "—",
+      avatarKey: face?.avatarKey ?? undefined,
+      me,
+      seat: {
+        id: slot.playerId,
+        nickname: face?.nickname ?? "—",
+        avatarKey: face?.avatarKey ?? "",
+        me,
+        host: slot.playerId === roomState.hostPlayerId,
+        tempHost: slot.playerId === roomState.temporaryHostPlayerId,
+        offline: face?.offline ?? false,
+      },
+    };
+  });
   const winner = entries.find((e) => e.slot.playerId === pub.winnerId) ?? null;
   const numbered = sliceLabelMode(sliceCount) === "number";
 

@@ -11,32 +11,18 @@ import {
   type ChessColor,
   type ChessOptions,
   type ChessPosition,
-  type PublicPlayerState,
 } from "@oneshot/shared";
 import { ChessModule } from "../src/games/chess/ChessModule";
 import { getGameModule } from "../src/games/registry";
+import { actAs, makePlayers } from "./helpers/players";
 
 // ------------------------------- helpers -------------------------------
-
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, i) => ({
-    id: `player-${i + 1}`,
-    nickname: `P${i + 1}`,
-    avatarKey: `shot-${i + 1}`,
-    themeId: i % 2 === 0 ? "cyber" : "cozy",
-    seatIndex: i,
-    isHost: i === 0,
-    connectionStatus: "online" as const,
-    joinedAt: i,
-    lastSeenAt: i,
-  }));
 
 const W = "player-1";
 const B = "player-2";
 const SPECTATOR = "player-3";
 
-const act = (module: ChessModule, playerId: string, type: string, payload?: unknown) =>
-  module.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost: playerId === W });
+const act = actAs(W);
 
 /** Start with player-1 as white unless told otherwise. */
 const start = (options: Partial<ChessOptions> = {}, count = 2, seed = "seed") => {
@@ -251,8 +237,8 @@ describe("chess endings", () => {
       // QA#17: an input that crosses the end is stale (clients swallow it), not an error toast
       expect(act(module, W, type, { from: "a2", to: "a3" })).toMatchObject({ ok: false, code: "STALE_ACTION" });
     }
-    // D4: a nudge that changes nothing is STALE_ACTION (no broadcast, no actionSeq bump)
-    expect(act(module, W, CHESS_ACTIONS.flag)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    // the room clock changes nothing on a finished game
+    expect(module.tick(Date.now())).toBe(false);
     expect(module.getPublicState().result).toEqual({ winner: "b", reason: "checkmate" });
   });
 
@@ -328,7 +314,7 @@ describe("chess draw offers", () => {
     san(module, "e4");
     expect(act(module, B, CHESS_ACTIONS.acceptDraw).ok).toBe(false); // nothing to accept
     expect(act(module, W, CHESS_ACTIONS.offerDraw).ok).toBe(true);
-    expect(module.getPublicState().drawOffer).toBe("w");
+    expect(module.getPublicState().drawOffer).toEqual({ from: "w" });
     expect(act(module, W, CHESS_ACTIONS.acceptDraw).ok).toBe(false); // cannot accept my own
     expect(act(module, W, CHESS_ACTIONS.offerDraw).ok).toBe(false); // already open
     expect(act(module, B, CHESS_ACTIONS.acceptDraw).ok).toBe(true);
@@ -352,7 +338,7 @@ describe("chess draw offers", () => {
     const module = start();
     expect(act(module, W, CHESS_ACTIONS.offerDraw).ok).toBe(true);
     san(module, "e4");
-    expect(module.getPublicState().drawOffer).toBe("w");
+    expect(module.getPublicState().drawOffer).toEqual({ from: "w" });
     san(module, "e5");
     expect(module.getPublicState().drawOffer).toBeNull();
   });
@@ -384,7 +370,7 @@ describe("chess takebacks", () => {
     const module = start();
     line(module, "e4 d5 exd5");
     expect(act(module, W, CHESS_ACTIONS.requestTakeback).ok).toBe(true);
-    expect(module.getPublicState().takebackRequest).toEqual({ by: "w", plies: 1 });
+    expect(module.getPublicState().takebackRequest).toEqual({ from: "w", plies: 1 });
     expect(act(module, W, CHESS_ACTIONS.acceptTakeback).ok).toBe(false); // not my own
     expect(act(module, B, CHESS_ACTIONS.acceptTakeback).ok).toBe(true);
     const pub = module.getPublicState();
@@ -401,7 +387,7 @@ describe("chess takebacks", () => {
     const module = start();
     line(module, "e4 e5 Nf3 Nc6");
     expect(act(module, W, CHESS_ACTIONS.requestTakeback).ok).toBe(true);
-    expect(module.getPublicState().takebackRequest).toEqual({ by: "w", plies: 2 });
+    expect(module.getPublicState().takebackRequest).toEqual({ from: "w", plies: 2 });
     expect(act(module, B, CHESS_ACTIONS.acceptTakeback).ok).toBe(true);
     const pub = module.getPublicState();
     expect(pub.moves.map((m) => m.san)).toEqual(["e4", "e5"]);
@@ -441,10 +427,11 @@ describe("chess takebacks", () => {
 // ------------------------------- clocks -------------------------------
 
 describe("chess clocks (server authoritative)", () => {
-  it("no time control → no clocks, flag is a harmless no-op (STALE_ACTION)", () => {
+  it("no time control → no clocks; the room clock changes nothing, and no client reports a flag", () => {
     const module = start();
     expect(module.getPublicState().clocks).toBeNull();
-    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(module.tick(Date.now())).toBe(false);
+    expect(act(module, SPECTATOR, "chess:flag")).toMatchObject({ ok: false, code: "INVALID_ACTION" });
     expect(module.isOver()).toBeNull();
   });
 
@@ -475,16 +462,16 @@ describe("chess clocks (server authoritative)", () => {
     });
   });
 
-  it("flag: ignored while time remains, loss once it is gone (anyone may signal)", () => {
+  it("the room clock: nothing while time remains, loss once it is gone", () => {
     vi.useFakeTimers();
     clockAt(0);
     const module = start({ minutes: 3 }, 3);
     san(module, "e4");
     clockAt(179_999);
-    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag)).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(module.tick(Date.now())).toBe(false);
     expect(module.isOver()).toBeNull();
     clockAt(180_000);
-    expect(act(module, SPECTATOR, CHESS_ACTIONS.flag).ok).toBe(true);
+    expect(module.tick(Date.now())).toBe(true);
     const pub = module.getPublicState();
     expect(pub.result).toEqual({ winner: "w", reason: "timeout" });
     expect(pub.clocks).toMatchObject({ remainingMs: { w: 180_000, b: 0 }, running: null, runningSince: null });
@@ -518,21 +505,21 @@ describe("chess clocks (server authoritative)", () => {
     const module = start({ minutes: 3 });
     setPosition(module, "4k3/8/8/8/8/8/PPPP4/4K3 w - - 0 1"); // black: lone king
     clockAt(180_000);
-    act(module, B, CHESS_ACTIONS.flag);
+    module.tick(Date.now());
     expect(module.getPublicState().result).toEqual({ winner: null, reason: "timeout-insufficient" });
 
     clockAt(0);
     const minor = start({ minutes: 3 });
     setPosition(minor, "4kn2/8/8/8/8/8/PPPP4/4K3 w - - 0 1"); // black: king + knight
     clockAt(180_000);
-    act(minor, B, CHESS_ACTIONS.flag);
+    minor.tick(Date.now());
     expect(minor.getPublicState().result).toEqual({ winner: null, reason: "timeout-insufficient" });
 
     clockAt(0);
     const pawn = start({ minutes: 3 });
     setPosition(pawn, "4k3/p7/8/8/8/8/PPPP4/4K3 w - - 0 1"); // black has a pawn → can still win
     clockAt(180_000);
-    act(pawn, B, CHESS_ACTIONS.flag);
+    pawn.tick(Date.now());
     expect(pawn.getPublicState().result).toEqual({ winner: "b", reason: "timeout" });
   });
 
@@ -637,7 +624,7 @@ describe("chess disconnects and kicks never stall", () => {
     act(module, W, CHESS_ACTIONS.offerDraw);
     module.onPlayerRemoved(B); // black is to move
     const pub = module.getPublicState();
-    expect(pub.result).toEqual({ winner: "w", reason: "abandoned" });
+    expect(pub.result).toEqual({ winner: "w", reason: "kicked" });
     expect(pub.players).toEqual({ w: W, b: null });
     expect(pub.drawOffer).toBeNull();
     expect(pub.takebackRequest).toBeNull();
@@ -654,7 +641,7 @@ describe("chess disconnects and kicks never stall", () => {
     act(module, B, CHESS_ACTIONS.requestTakeback);
     module.onPlayerRemoved(B);
     const pub = module.getPublicState();
-    expect(pub.result).toEqual({ winner: "w", reason: "abandoned" });
+    expect(pub.result).toEqual({ winner: "w", reason: "kicked" });
     expect(pub.takebackRequest).toBeNull();
     expect(pub.clocks).toMatchObject({ running: null, runningSince: null });
     expect(JSON.stringify(pub)).not.toContain(B);

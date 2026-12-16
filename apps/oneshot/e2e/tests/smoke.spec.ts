@@ -1,27 +1,9 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { createRoom, joinRoom, pickGame } from "./helpers/room";
 
 /* Hub smoke (ko locale, default pop theme).
    Requires the dev servers (client :5173 + server :2567) to be running. */
-
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
 
 test("home screen exposes create and join flows", async ({ page }) => {
   await page.goto("/");
@@ -58,7 +40,12 @@ test("host creates, guest joins, host reaches kinggame setup", async ({ browser 
   const guest = await guestContext.newPage();
 
   const code = await createRoom(host, "민수");
-  // alone, the default game (왕게임, 2+) cannot start — and the lobby says why
+  // a new room has no game selected: start is locked until the host picks one
+  await expect(host.locator(".selected-game.is-empty .selected-game__name")).toHaveText("게임 미선택");
+  await expect(host.locator(".lobby-start")).toBeDisabled();
+  await expect(host.locator(".lobby-lock").first()).toContainText("게임 선택 필요");
+  // alone, the king game (2+) cannot start either — and the lobby says why
+  await pickGame(host, "왕게임");
   await expect(host.locator(".lobby-start")).toBeDisabled();
   await expect(host.locator(".lobby-lock").first()).toContainText("2명 이상 필요");
 
@@ -118,6 +105,12 @@ test("guests read the game list and detail but cannot pick", async ({ browser })
 
   const code = await createRoom(host, "호스트");
   await joinRoom(guest, code, "게스트");
+  // nothing picked yet: the guest reads that the host is choosing
+  await expect(guest.locator(".selected-game__name")).toHaveText("게임 미선택");
+  await expect(guest.getByText("방장 게임 선택 중").first()).toBeVisible();
+  await expect(guest.locator(".selected-game__change")).toHaveCount(0);
+  await pickGame(host, "왕게임");
+  await expect(guest.locator(".selected-game__name")).toHaveText("왕게임", { timeout: 10_000 });
 
   // guest opens the selected game's rules: read-only, the pick button is locked
   await guest.locator(".selected-game__rules").click();

@@ -5,7 +5,7 @@ import { legalChessMoves } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { useLatest } from "../../ui/useLatest";
 import { ChessPieceArt } from "./ChessPieces";
-import { gridArrow } from "./duel";
+import { gridArrow } from "../duel/duel";
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 

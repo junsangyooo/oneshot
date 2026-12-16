@@ -93,11 +93,7 @@
   --status-success: var(--color-green-800);
   --status-warning: var(--color-orange-800);
   --status-error: var(--color-red-700);
-  --avatar-1: var(--color-pink-300);
   --avatar-2: var(--color-blue-300);
-  --avatar-3: var(--color-yellow-300);
-  --avatar-4: var(--color-green-300);
-  --avatar-5: var(--color-orange-300);
   --avatar-on: var(--color-black);
   --card-face: var(--color-white);
   --card-ink: var(--color-black);
@@ -131,7 +127,6 @@
   --bg-disabled: var(--color-lilac-200);
   --border-disabled: var(--color-lilac-400);
   --text-on-danger: var(--color-white);
-  --status-success-subtle: var(--color-green-100);
   --status-warning-subtle: var(--color-orange-100);
   --status-error-subtle: var(--color-red-100);
   --overlay-scrim: var(--color-black-a60);
@@ -187,7 +182,6 @@
   --space-tile-dense: var(--space-1);
   --space-hairline: var(--space-2);
   --space-snug: var(--space-6);
-  --overlap-card: var(--space--8);
   --border-width-hairline: var(--stroke-1);
   --text-dimmed: var(--color-lilac-800);
   --size-10: 10px;
@@ -285,11 +279,7 @@
   --status-success: var(--color-green-400);
   --status-warning: var(--color-orange-400);
   --status-error: var(--color-red-500);
-  --avatar-1: var(--color-coin-400);
   --avatar-2: var(--color-violet-300);
-  --avatar-3: var(--color-pink-200);
-  --avatar-4: var(--color-cyan-200);
-  --avatar-5: var(--color-orange-300);
   --avatar-on: var(--color-void-950);
   --card-face: var(--color-void-850);
   --card-ink: var(--color-white);
@@ -323,7 +313,6 @@
   --bg-disabled: var(--color-void-900);
   --border-disabled: var(--color-void-700);
   --text-on-danger: var(--color-void-950);
-  --status-success-subtle: var(--color-green-900);
   --status-warning-subtle: var(--color-orange-900);
   --status-error-subtle: var(--color-red-900);
   --overlay-scrim: var(--color-void-950-a80);
@@ -379,7 +368,6 @@
   --space-tile-dense: var(--space-1);
   --space-hairline: var(--space-2);
   --space-snug: var(--space-6);
-  --overlap-card: var(--space--8);
   --border-width-hairline: var(--stroke-1);
   --text-dimmed: var(--color-void-100);
   --size-10: 10px;

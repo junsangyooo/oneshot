@@ -1,37 +1,23 @@
-import type { GomokuBlackChoice, GomokuOptions, GomokuRule, GomokuTurnSeconds } from "@oneshot/shared";
-import { GOMOKU_BLACK_CHOICES, GOMOKU_RULES, GOMOKU_TURN_SECONDS, defaultGomokuOptions } from "@oneshot/shared";
+import type { GomokuBlackChoice, GomokuOptions, GomokuTurnSeconds } from "@oneshot/shared";
+import { GOMOKU_RULES, GOMOKU_TURN_SECONDS } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { Chip, Segmented } from "../../ui/kit";
-import { LobbySetupCard, SetupGroup, useLobbyOptions, useSeated } from "../chess/duel";
-import type { LobbySetupProps } from "../chess/duel";
+import { DuelLobbyCard, useSeated } from "../duel/DuelLobby";
+import { SetupGroup, useLobbyOptions } from "../lobbySetup";
+import type { LobbySetupProps } from "../lobbySetup";
 import { GomokuStone } from "./GomokuBoard";
-
-/* kept for the session so a trip through the picker keeps the host's choices */
-let remembered: GomokuOptions = { ...defaultGomokuOptions };
-
-const parseOptions = (raw: Record<string, unknown>): GomokuOptions | null =>
-  GOMOKU_RULES.includes(raw.rule as GomokuRule) &&
-  GOMOKU_TURN_SECONDS.includes(raw.turnSeconds as GomokuTurnSeconds) &&
-  GOMOKU_BLACK_CHOICES.includes(raw.black as GomokuBlackChoice)
-    ? { rule: raw.rule as GomokuRule, turnSeconds: raw.turnSeconds as GomokuTurnSeconds, black: raw.black as GomokuBlackChoice }
-    : null;
-
-/** "한 판 더" with a picked black: the other player takes black (null = random stays random) */
-export const gomokuRematchOptions = (raw: Record<string, unknown> | undefined): Record<string, unknown> | null => {
-  const options = raw ? parseOptions(raw) : null;
-  if (!options || options.black === "random") return null;
-  return { ...options, black: options.black === "host" ? "guest" : "host" };
-};
+import { parseGomokuOptions, rememberGomokuChoice, rememberedGomokuChoice } from "./options";
 
 /* Lobby card: rule set, move clock, who takes black. The host edits it;
    everyone else sees the same chips read-only. */
 export const GomokuLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: LobbySetupProps) => {
   const t = useT();
   const { seated: players } = useSeated();
-  const [options, setOptions] = useLobbyOptions<GomokuOptions>("gomoku", parseOptions, () => remembered);
+  const [options, setOptions] = useLobbyOptions<GomokuOptions>("gomoku", parseGomokuOptions, rememberedGomokuChoice);
   const patch = (part: Partial<GomokuOptions>) => {
-    remembered = { ...options, ...part };
-    setOptions(remembered);
+    const next = { ...options, ...part };
+    rememberGomokuChoice(next);
+    setOptions(next);
   };
 
   // among the people who play, the server calls the room host (else the first seat) "host"
@@ -41,7 +27,7 @@ export const GomokuLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: L
     options.black === "random" ? t("duel.setup.random") : ((options.black === "host" ? host : guest)?.nickname ?? "—");
 
   return (
-    <LobbySetupCard
+    <DuelLobbyCard
       gameId="gomoku"
       readOnly={readOnly}
       autoOpen={autoOpen}
@@ -63,14 +49,13 @@ export const GomokuLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: L
         </>
       }
     >
-      <SetupGroup label={t("gomoku.setup.rule")}>
+      <SetupGroup label={t("gomoku.setup.rule")} hint={t(`gomoku.rule.${options.rule}.hint`)}>
         <Segmented
           label={t("gomoku.setup.rule")}
           value={options.rule}
           onChange={(rule) => patch({ rule })}
           options={GOMOKU_RULES.map((r) => ({ value: r, label: t(`gomoku.rule.${r}`) }))}
         />
-        <p className="du-setup__hint">{t(`gomoku.rule.${options.rule}.hint`)}</p>
       </SetupGroup>
       <SetupGroup label={t("gomoku.setup.time")}>
         <Segmented
@@ -95,6 +80,6 @@ export const GomokuLobbySetup = ({ readOnly = false, autoOpen, onAutoOpened }: L
           ]}
         />
       </SetupGroup>
-    </LobbySetupCard>
+    </DuelLobbyCard>
   );
 };

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { closeAll, expectWatching, joinAsSpectator, openSeats, pickGame } from "./helpers/room";
 
 /* 왕게임 (King Game) on the game frame — locks in the core journey: only the king
    ever sees the mission blanks (secret isolation), subjects hold covered number
@@ -10,62 +11,16 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
    Requires the dev servers to be running (E2E_BASE_URL picks the client).
    Runs on desktop-chrome only to stay inside the 30-rooms/min budget. */
 
-const nicknameInput = (page: Page) => page.getByLabel("닉네임", { exact: true });
-
-// Lobby picker contract: open the game's detail from the list (a sheet below
-// 1180px, inline above it), then "선택". The room's default game is
-// already selected and has no pick button, so there is nothing to do for it.
-const pickGame = async (host: Page, title: string): Promise<void> => {
-  if ((await host.locator(".selected-game__name").innerText()).trim() !== title) {
-    const change = host.locator(".selected-game__change");
-    if (await change.isVisible()) await change.click();
-    await host
-      .locator(
-        `.picker .ui-gamecard:has(.ui-gamecard__name:text-is("${title}")), .picker .picker-unfit:has(.picker-unfit__name:text-is("${title}"))`,
-      )
-      .click();
-    await host.locator(".detail-pick").click();
-  }
-  await expect(host.locator(".selected-game__name")).toHaveText(title);
-};
-
-const gameContext = async (browser: Browser) => {
-  const ctx = await browser.newContext();
-  await ctx.addInitScript(() => localStorage.setItem("oneshot.fullscreen", "off"));
-  return ctx;
-};
-
-const createRoom = async (page: Page, nickname: string): Promise<string> => {
-  await page.goto("/");
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "방 만들기" }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-  const code = (await page.locator(".room-code").first().innerText()).trim();
-  expect(code, "the lobby should show the room code").toMatch(/^[A-Z0-9]{4,6}$/);
-  return code;
-};
-
-const joinRoom = async (page: Page, code: string, nickname: string): Promise<void> => {
-  await page.goto(`/r/${code}`);
-  await nicknameInput(page).fill(nickname);
-  await page.getByRole("button", { name: "참여", exact: true }).click();
-  await expect(page.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
-};
-
 // Seat three players, pick 왕게임, start it in the given mode, and work out who the
 // king is (the deal is random, so every test must discover the role at runtime).
+/** blanks in a state, counted once each: a mission can name the same
+    person twice ("{A}는 {B}의 눈을 가리고, {B}는 …"), drawing one blank twice */
+const blanks = (page: Page, state: "is-filled" | "is-active") =>
+  page.locator(`.king-slot.${state}`).evaluateAll((els) => new Set(els.map((el) => el.getAttribute("data-slot"))).size);
+
 const startKingGame = async (browser: Browser, mode = "순한맛") => {
-  const contexts: BrowserContext[] = [];
-  const pages: Page[] = [];
-  for (let i = 0; i < 3; i += 1) {
-    const ctx = await gameContext(browser);
-    contexts.push(ctx);
-    pages.push(await ctx.newPage());
-  }
+  const { contexts, pages, code } = await openSeats(browser, ["호스트", "지영", "민수"]);
   const [host, guest1, guest2] = pages as [Page, Page, Page];
-  const code = await createRoom(host, "호스트");
-  await joinRoom(guest1, code, "지영");
-  await joinRoom(guest2, code, "민수");
 
   await pickGame(host, "왕게임");
   await host.locator(".lobby-start").click();
@@ -85,7 +40,7 @@ const startKingGame = async (browser: Browser, mode = "순한맛") => {
   await host.locator(".kg-start").click();
 
   const { king, subjects } = await findKing(pages);
-  return { contexts, pages, host, king, subjects };
+  return { contexts, pages, host, king, subjects, code };
 };
 
 const findKing = async (pages: Page[]) => {
@@ -179,7 +134,7 @@ test.describe("왕게임", () => {
     // a 3-player deal exposes exactly the two subject numbers to the king
     await expect(king.locator(".king-num")).toHaveCount(2);
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("tap-assign fills the mission, the reveal holds names for 3 s, next turn re-deals, host skips a dropped king", async ({ browser }, testInfo) => {
@@ -242,7 +197,7 @@ test.describe("왕게임", () => {
       await expect(host.locator(".gf-top__round")).toHaveText("턴 3", { timeout: 10_000 });
     }
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
   });
 
   test("keyboard fills blanks, Escape and a missed drop put the card back, a drag lands, spicy shows 19+", async ({ browser }, testInfo) => {
@@ -255,34 +210,34 @@ test.describe("왕게임", () => {
     // (a) focused card + Enter fills the first empty blank (detail-0 click path)
     await king.locator(".king-num").first().focus();
     await king.keyboard.press("Enter");
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(1);
     await expect(king.locator(".king-num.is-used")).toHaveCount(1);
 
     // a number that is already placed says so instead of doing nothing
     await king.locator(".king-num.is-used").focus();
     await king.keyboard.press("Enter");
     await expect(king.locator(".ui-toast")).toHaveText("이미 넣은 번호");
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(1);
 
     // (b) a filled blank clears on Enter
     await king.locator(".king-slot.is-filled").focus();
     await king.keyboard.press("Enter");
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(0);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(0);
     await expect(king.locator(".king-num.is-used")).toHaveCount(0);
 
     // ...and an empty blank arms itself on Space, so the next card goes there
     await king.locator(".king-slot").first().focus();
     await king.keyboard.press(" ");
-    await expect(king.locator(".king-slot.is-active")).toHaveCount(1);
+    await expect.poll(() => blanks(king, "is-active")).toBe(1);
     await king.locator(".king-num").first().focus();
     await king.keyboard.press("Enter");
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
-    await expect(king.locator(".king-slot.is-active")).toHaveCount(0);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(1);
+    await expect.poll(() => blanks(king, "is-active")).toBe(0);
 
     // a refresh mid-pick keeps the blank the king already filled (same deal)
     await king.reload();
     await expect(king.locator(".king-composer")).toBeVisible({ timeout: 10_000 });
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(1);
     await expect(king.locator(".king-num.is-used")).toHaveCount(1);
 
     // (c) Escape mid-drag removes the ghost and assigns nothing
@@ -299,7 +254,7 @@ test.describe("왕게임", () => {
     await expect(king.locator(".king-drag-ghost")).toHaveCount(0);
     await king.mouse.up();
     // the cancelled drag never landed: still exactly the one keyboard-filled blank
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(1);
     await expect(king.locator(".king-num.is-used")).toHaveCount(1);
 
     // (d) a drop outside every blank flies back to the origin and assigns nothing
@@ -308,7 +263,7 @@ test.describe("왕게임", () => {
     await king.mouse.move(cx, cy + 90, { steps: 5 });
     await king.mouse.up();
     await expect(king.locator(".king-drag-ghost")).toHaveCount(0);
-    await expect(king.locator(".king-slot.is-filled")).toHaveCount(1);
+    await expect.poll(() => blanks(king, "is-filled")).toBe(1);
     await expect(king.locator(".king-num.is-dragging")).toHaveCount(0);
 
     // (e) a drag onto the filled blank replaces its number with the dragged card
@@ -325,6 +280,27 @@ test.describe("왕게임", () => {
     await expect(king.locator(".king-num.is-used")).toHaveCount(1);
     await expect(king.locator(".king-drag-ghost")).toHaveCount(0);
 
-    for (const ctx of contexts) await ctx.close();
+    await closeAll(contexts);
+  });
+
+  test("a late joiner watches the turn without seeing a number or the blanks", async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chrome", "room budget: one project runs the suite");
+    const { contexts, pages, subjects, code } = await startKingGame(browser);
+    // the subjects look at their numbers (opened cards are the likeliest leak)
+    for (const subject of subjects) await subject.locator(".sc-card").click();
+
+    const { context, page: watcher, problems } = await joinAsSpectator(browser, code);
+    contexts.push(context);
+    await expectWatching(watcher, problems);
+    // the table is public: three seats, the crown on the king
+    await expect(watcher.locator(".gf-seat")).toHaveCount(pages.length);
+    await expect(watcher.locator(".gf-seat__pin--crown")).toHaveCount(1);
+    // SECRET ISOLATION: no number card, no number, no mission blanks, no number keys
+    await expect(watcher.locator(".sc-card")).toHaveCount(0);
+    await expect(watcher.getByText(numberBadge)).toHaveCount(0);
+    await expect(watcher.locator(".king-composer, .king-slot, .king-num")).toHaveCount(0);
+    expect(problems).toEqual([]);
+
+    await closeAll(contexts);
   });
 });

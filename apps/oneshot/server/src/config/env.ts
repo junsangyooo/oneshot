@@ -24,11 +24,9 @@ const serverEnvSchema = z
     ROOM_CODE_LENGTH: integerFromString("ROOM_CODE_LENGTH", 4, 6),
     ROOM_CODE_ALPHABET: z.string().min(8, "ROOM_CODE_ALPHABET is too short"),
     SESSION_SECRET: z.string().min(12, "SESSION_SECRET must be at least 12 characters"),
-    COLYSEUS_RECONNECT_WINDOW_SECONDS: integerFromString(
-      "COLYSEUS_RECONNECT_WINDOW_SECONDS",
-      30,
-      60 * 60 * 24 * 30,
-    ),
+    // A room everyone has dropped out of (closed tabs, lost links) waits this
+    // long for someone to come back. A room nobody ever joined closes after
+    // NEVER_JOINED_ROOM_TTL_MS (PartyRoom.ts) whatever this says.
     EMPTY_ROOM_TTL_SECONDS: integerFromString("EMPTY_ROOM_TTL_SECONDS", 60, 60 * 60 * 24 * 7),
     // Optional: comma-separated CIDRs of the CDN in front of the reverse proxy
     // (replaces the built-in Cloudflare list). CF-Connecting-IP is only

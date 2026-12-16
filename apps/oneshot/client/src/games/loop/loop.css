@@ -43,8 +43,5 @@
 .scr--loop .lp-boardbox:focus-visible .lp-cursor { opacity: 1; }
 .scr--loop .lp-boardbox:focus-visible .lp-board { outline: var(--border-width) solid var(--focus-ring); outline-offset: 2px; }
 
-/* lobby: difficulty hint under the choice (sheet) */
-.lp-setup__hint { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
-
 /* a watched board sits right under its name */
 .scr--loop .gf-watch__board .lp-boardbox { place-items: start center; }

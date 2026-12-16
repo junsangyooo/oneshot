@@ -62,7 +62,11 @@
 .rl-list__row.is-winner { background: var(--accent-subtle); }
 .rl-list__num { flex: 0 0 auto; min-width: var(--size-24); white-space: nowrap; display: grid; place-items: center; font-family: var(--type-numeral-family); font-size: var(--type-caption-size); }
 .rl-list__num .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
-.rl-list__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--type-body-strong-style); }
+/* the owner is the frame's seat (flag, '임시', 끊김, 나, host menu) laid flat in the row */
+.rl-list__row .gf-seat { flex: 1 1 auto; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; gap: var(--space-inline); }
+.rl-list__row button.gf-seat { min-height: var(--size-touch); }
+.rl-list__row .gf-seat--row .gf-seat__name { font-size: inherit; }
+.rl-list--dense .rl-list__row .gf-seat { gap: var(--space-tight); }
 .rl-list--dense { gap: var(--space-hairline) var(--space-tight); }
 .rl-list--dense .rl-list__row { min-height: var(--size-32); padding: 0 var(--space-inline); gap: var(--space-tight); font-size: var(--type-caption-size); }
 .rl-list--dense .ui-avatar { width: var(--size-24); height: var(--size-24); }

@@ -1,6 +1,6 @@
-import { isActingHost } from "../../room/members";
+import { isActingHost, playerName, rowFace } from "../../room/members";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { TurnSecondsOption, UpstageCard, UpstagePrivateState, UpstagePublicState } from "@oneshot/shared";
+import type { TurnSecondsOption, UpstageCard, UpstagePrivateState, UpstagePublicState, UpstageTaxPair } from "@oneshot/shared";
 import {
   DEFAULT_TURN_SECONDS,
   UPSTAGE_ACTIONS,
@@ -9,28 +9,26 @@ import {
   UPSTAGE_HANDS_MAX,
   UPSTAGE_HANDS_MIN,
 } from "@oneshot/shared";
-import { fmt, lookup, useLangStore, useT } from "../../i18n";
-import type { Lang } from "../../i18n";
+import { fmt, useLangStore, useT } from "../../i18n";
 import { Button, Chip, Icon, Stepper, Toggle } from "../../ui/kit";
 import { useCountdown } from "../../ui/useCountdown";
 import { useLatest } from "../../ui/useLatest";
-import { ActionDock, FitBox, GameFrame, RoundResult, SetupRow, SetupStage, seatsFromRoom, useSizeBand } from "../frame";
-import { useActionLock, useEndVote, useSendGameAction } from "../frame";
+import { ActionDock, FitBox, GameFrame, RoundResult, SetupRow, SetupFrame, seatsFromRoom, useSizeBand } from "../frame";
+import { notify, useActionLock, useEndVote, useServerSkew } from "../frame";
 import type { FrameSeat, FrameStatus, ResultRowData } from "../frame";
 import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
-import type { GameScreenProps } from "../registry";
+import type { GameScreenProps } from "../manifest";
 import {
   CardBack,
   HandCover,
   HandNote,
   StageFeed,
   TurnSecondsRow,
-  showToast,
   useAutoNotice,
+  rankLabel,
   useFeed,
   useHandCover,
-  useTurnWait,
-} from "./handKit";
+} from "../hand/handKit";
 import {
   buildStacks,
   canFollow,
@@ -47,23 +45,14 @@ import {
 import type { Selection, Stack } from "./stacks";
 import { HandStacks, UpCard } from "./UpstageCards";
 
-/** "2등" / "2nd" — the wording lives in i18n (`rank.nth`); only the English
- * ordinal suffix is computed here. */
-export const rankLabel = (lang: Lang, n: number): string => {
-  const ord = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-  return fmt(lookup(lang, "rank.nth") ?? "{n}", { n, ord });
-};
-
-/** who hands their best cards to whom at the start of a penalty hand */
-const taxPairsOf = (order: string[]): Array<{ giver: string; receiver: string; count: number }> => {
-  const n = order.length;
-  if (n < 2) return [];
-  const pairs = [{ giver: order[n - 1]!, receiver: order[0]!, count: 2 }];
-  if (n >= 6) pairs.push({ giver: order[n - 2]!, receiver: order[1]!, count: 1 });
-  return pairs;
-};
+/* Who hands whom how many cards is the server's (pub.taxPairs: this hand's
+   exchange in "tax", the next hand's at "handEnd") — never derived from
+   `order`, which a kick or forfeit shifts. */
+const NO_PAIRS: UpstageTaxPair[] = [];
 
 export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: GameScreenProps) => {
+  // server deadlines → this device's clock (the frame shifts status.timerUntil itself)
+  const skew = useServerSkew();
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const band = useSizeBand();
@@ -79,13 +68,9 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const myPub = pub?.players.find((p) => p.playerId === currentPlayerId) ?? null;
   const seated = myPub != null;
   const vote = useEndVote({
-    vote: pub?.endVote,
-    cooldownUntil: pub?.endVoteCooldownUntil,
-    seated,
-    open: !!pub && pub.phase !== "ended" && pub.phase !== "setup",
-    proposeType: UPSTAGE_ACTIONS.proposeEnd,
-    voteType: UPSTAGE_ACTIONS.voteEnd,
+    roomState,
     currentPlayerId,
+    open: !!pub && pub.phase !== "ended" && pub.phase !== "setup",
   });
 
   const hand = handOf(mine);
@@ -96,8 +81,6 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const [covered, uncover] = useHandCover();
   const [feed, pushFeed] = useFeed();
 
-  const sendGameAction = useSendGameAction();
-  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const follow = pub?.currentPlay ?? null;
   const followSig = follow ? `${follow.playerId}:${follow.value}x${follow.count}` : "-";
@@ -139,7 +122,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   // what the server just did for someone: a toast for me, one feed line for the rest
   useAutoNotice(pub?.lastAuto, (auto) => {
     if (auto.playerId === currentPlayerId) {
-      showToast(
+      notify(
         auto.reason === "skip"
           ? t("hand.auto.skipped")
           : auto.reason === "noMove"
@@ -149,69 +132,53 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
     } else if (auto.reason !== "noMove") {
       pushFeed(
         fmt(t(auto.reason === "skip" ? "hand.feed.skipped" : "hand.feed.timeout"), {
-          name: roomState.players[auto.playerId]?.nickname ?? "—",
+          name: playerName(roomState, auto.playerId),
         }),
       );
     }
   });
-  const turnWait = useTurnWait(roomState, currentPlayerId);
 
   const frame = { gameId: "upstage" as const, roomState, currentPlayerId, className: "scr--upstage" };
   if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
 
-  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+  const nameOf = (id: string): string => playerName(roomState, id);
   const cardsLabel = (n: number) => fmt(t("upstage.count"), { n });
 
   /* ---------- setup ---------- */
   if (pub.phase === "setup") {
     return (
-      <GameFrame
+      <SetupFrame
         {...frame}
-        subtitle={t("frame.setup.sub")}
-        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
-        dock={
-          isHost ? (
-            <ActionDock>
-              <Button
-                kind="primary"
-                size="lg"
-                className="up-start"
-                onClick={() => sendAction(UPSTAGE_ACTIONS.configure, { penalty, totalHands: hands, turnSeconds })}
-              >
-                {t("frame.setup.start")}
-              </Button>
-            </ActionDock>
-          ) : null
-        }
+        isHost={isHost}
+        summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        start={{
+          type: UPSTAGE_ACTIONS.configure,
+          payload: () => ({ penalty, totalHands: hands, turnSeconds }),
+          className: "up-start",
+        }}
       >
-        <SetupStage
-          gameId="upstage"
-          isHost={isHost}
-          summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
-        >
-          <TurnSecondsRow value={turnSeconds} onChange={setTurnSeconds} />
-          <SetupRow label={t("upstage.setup.penalty")} hint={t("upstage.setup.penaltyDesc")}>
-            <Toggle
-              label={t("upstage.setup.penalty")}
-              checked={penalty}
-              onChange={setPenalty}
-              onLabel={t("toggle.on")}
-              offLabel={t("toggle.off")}
-            />
-          </SetupRow>
-          <SetupRow label={t("upstage.setup.hands")} hint={`${UPSTAGE_HANDS_MIN}~${UPSTAGE_HANDS_MAX}`}>
-            <Stepper
-              label={t("upstage.setup.hands")}
-              value={hands}
-              min={UPSTAGE_HANDS_MIN}
-              max={UPSTAGE_HANDS_MAX}
-              onChange={setHands}
-              decreaseLabel={t("stepper.decrease")}
-              increaseLabel={t("stepper.increase")}
-            />
-          </SetupRow>
-        </SetupStage>
-      </GameFrame>
+        <TurnSecondsRow value={turnSeconds} onChange={setTurnSeconds} />
+        <SetupRow label={t("upstage.setup.penalty")} hint={t("upstage.setup.penaltyDesc")}>
+          <Toggle
+            label={t("upstage.setup.penalty")}
+            checked={penalty}
+            onChange={setPenalty}
+            onLabel={t("toggle.on")}
+            offLabel={t("toggle.off")}
+          />
+        </SetupRow>
+        <SetupRow label={t("upstage.setup.hands")} hint={`${UPSTAGE_HANDS_MIN}~${UPSTAGE_HANDS_MAX}`}>
+          <Stepper
+            label={t("upstage.setup.hands")}
+            value={hands}
+            min={UPSTAGE_HANDS_MIN}
+            max={UPSTAGE_HANDS_MAX}
+            onChange={setHands}
+            decreaseLabel={t("stepper.decrease")}
+            increaseLabel={t("stepper.increase")}
+          />
+        </SetupRow>
+      </SetupFrame>
     );
   }
 
@@ -222,9 +189,9 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
   const isFinal = pub.handNumber >= pub.totalHands;
   const ranking = pub.lastHandRanking ?? order;
   const amReceiver = currentPlayerId != null && pub.pendingTaxReceivers.includes(currentPlayerId);
-  const pairs = taxPairsOf(order);
+  const pairs = phase === "tax" ? pub.taxPairs : NO_PAIRS;
   const myPair = pairs.find((p) => p.receiver === currentPlayerId) ?? null;
-  const owed = myPair?.count ?? (currentPlayerId === order[0] ? 2 : 1);
+  const owed = myPair?.count ?? 0;
   const amDeclarer = phase === "declare" && (mine?.canDeclare ?? false);
   const autoId = pub.lastAuto?.playerId ?? null;
   const iAmOut = phase === "play" && seated && (myPub?.handCount ?? 0) === 0;
@@ -334,7 +301,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
         detail: myPub?.passed && (myPub.handCount ?? 0) > 0 ? t("upstage.s.rest") : null,
       };
     }
-    status = turnWait.status({ ...status, timerUntil: pub.turnDeadline });
+    status = { ...status, timerUntil: pub.turnDeadline };
   } else if (phase === "handEnd") {
     status = isFinal
       ? { title: t("upstage.result.finalTitle"), detail: t("upstage.result.sub") }
@@ -423,8 +390,6 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
       {...frame}
       round={{ current: Math.max(1, pub.handNumber), total: pub.totalHands, unit: "game" }}
       spectator={!seated}
-      onSkipSeat={turnWait.onSkipSeat}
-      skippable={turnWait.skippable}
       status={status}
       players={{ seats, turnBased: phase === "play", order: phase === "play" ? liveOrder : order }}
       privateZone={privateZone}
@@ -461,7 +426,7 @@ export const UpstageGameScreen = ({ roomState, privateState, currentPlayerId }: 
     </GameFrame>
       {phase === "declare" && pub.declareDeadline ? (
         <DealSheet
-          until={pub.declareDeadline}
+          until={pub.declareDeadline + skew}
           kind={amDeclarer ? (mine?.declareKind ?? "revolt") : null}
           busy={busy}
           onAnswer={(revolt) => act(UPSTAGE_ACTIONS.declare, { revolt })}
@@ -578,7 +543,7 @@ const TaxStage = ({
   nameOf,
   meId,
 }: {
-  pairs: Array<{ giver: string; receiver: string; count: number }>;
+  pairs: UpstageTaxPair[];
   pending: string[];
   nameOf: (id: string) => string;
   meId: string | null;
@@ -636,13 +601,7 @@ const HandResult = ({
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const scoreOf = (id: string) => pub.players.find((p) => p.playerId === id)?.cumulativeScore ?? 0;
-  const base = (id: string) => ({
-    id,
-    nickname: roomState.players[id]?.nickname ?? "—",
-    avatarKey: roomState.players[id]?.avatarKey,
-    me: id === meId,
-    offline: roomState.players[id] ? roomState.players[id].connectionStatus !== "online" : false,
-  });
+  const base = (id: string) => rowFace(roomState, id, meId);
   let rows: ResultRowData[];
   if (isFinal) {
     const sorted = [...ranking].sort((a, b) => scoreOf(a) - scoreOf(b));
@@ -669,8 +628,8 @@ const HandResult = ({
       ),
     }));
   }
-  const nextPairs = pub.penalty && !isFinal ? taxPairsOf(ranking) : [];
-  const nameOf = (id: string) => roomState.players[id]?.nickname ?? "—";
+  const nextPairs = pub.penalty && !isFinal ? pub.taxPairs : NO_PAIRS;
+  const nameOf = (id: string): string => playerName(roomState, id);
   // 9+ rows on a phone (or two columns on a landscape phone) outgrow the stage:
   // shrink to fit like dice does, never clip a row (AGENTS §8-1)
   return (

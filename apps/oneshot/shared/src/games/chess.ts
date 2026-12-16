@@ -608,37 +608,17 @@ export const CHESS_FIFTY_MOVE_PLIES = 100;
 
 // ------------------------------- wire types -------------------------------
 
-export const CHESS_MINUTES = [0, 3, 5, 10, 15] as const;
-export type ChessMinutes = (typeof CHESS_MINUTES)[number];
-export const CHESS_MAX_INCREMENT_SECONDS = 60;
-/** With no time control, a seated player gone this long can be claimed against. */
-export const CHESS_CLAIM_AFTER_MS = 60_000;
-
-export type ChessOptions = {
-  /** Who plays white. null = random between the two seated players. */
-  whitePlayerId: string | null;
-  /** Who plays black. null = the first other player in seat order. Only
-   * matters when the room holds more than two people (the rest spectate). */
-  blackPlayerId: string | null;
-  /** Minutes per player. 0 = no clock. */
-  minutes: ChessMinutes;
-  /** Seconds added to the mover's clock after each move (ignored when minutes = 0). */
-  incrementSeconds: number;
-};
-
-export const defaultChessOptions: ChessOptions = {
-  whitePlayerId: null,
-  blackPlayerId: null,
-  minutes: 0,
-  incrementSeconds: 0,
-};
+// options (chessOptions.ts — a small module of its own, so a screen that only
+// needs the choices does not bring the engine into its chunk)
+export * from "./chessOptions";
+import type { ChessMinutes } from "./chessOptions";
 
 export type ChessEndReason =
   | "checkmate"
   | "resign"
   | "timeout" // flag fell
-  | "abandoned" // a seated player was kicked
-  | "disconnect" // opponent claimed the win after CHESS_CLAIM_AFTER_MS
+  | "kicked" // a seated player was removed from the room (same name in gomoku)
+  | "disconnect" // opponent claimed the win after CHESS_CLAIM_AFTER_MS (same name in gomoku)
   | "stalemate"
   | "threefold"
   | "fifty-move"
@@ -687,10 +667,11 @@ export type ChessPublicState = {
   capturedBy: Record<ChessColor, ChessPieceType[]>;
   timeControl: { minutes: ChessMinutes; incrementSeconds: number };
   clocks: ChessClockState | null;
-  /** Colour that has an open draw offer waiting on the opponent. */
-  drawOffer: ChessColor | null;
+  /** Open draw offer waiting on the opponent (same shape as gomoku). An offer
+   * made while the opponent's is open is an agreement. */
+  drawOffer: { from: ChessColor } | null;
   /** Open takeback request: `plies` half-moves would be undone on accept. */
-  takebackRequest: { by: ChessColor; plies: 1 | 2 } | null;
+  takebackRequest: { from: ChessColor; plies: 1 | 2 } | null;
   /** Sides that already asked at this position (one request per move): the
    * button is locked for them until another move is played. */
   asked?: { takeback: ChessColor[]; draw: ChessColor[] };
@@ -718,7 +699,4 @@ export const CHESS_ACTIONS = {
   declineTakeback: "chess:declineTakeback",
   /** No clock only: opponent disconnected for CHESS_CLAIM_AFTER_MS. */
   claimWin: "chess:claimWin",
-  /** Sent by any client when a clock visibly hits zero. Idempotent — the
-   * server re-checks its own clock and ignores early/stale signals. */
-  flag: "chess:flag",
 } as const;

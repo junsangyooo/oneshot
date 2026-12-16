@@ -4,7 +4,7 @@ import type { GomokuCell, GomokuColor, GomokuMove, GomokuPoint } from "@oneshot/
 import { GOMOKU_SIZE } from "@oneshot/shared";
 import { fmt, useT } from "../../i18n";
 import { useTheme } from "../../theme";
-import { gridArrow } from "../chess/duel";
+import { gridArrow } from "../duel/duel";
 
 const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ");
 

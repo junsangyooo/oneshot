@@ -1,4 +1,4 @@
-import type { EndVoteView, TurnSecondsOption } from "../schema/domain";
+import type { TurnSecondsOption } from "../schema/domain";
 
 // Upstage(업스테이지) — shared wire types.
 //
@@ -51,7 +51,6 @@ export type UpstagePlayerPublic = {
   passed: boolean; // has passed since the last play in the current trick
 };
 
-export type UpstageEndVote = EndVoteView;
 
 export const UPSTAGE_DEAL_WINDOW_MS = 5000;
 // Beat before the server passes for a player who cannot beat the pile. Kept
@@ -68,6 +67,8 @@ export type UpstageLastAuto = {
   reason: "timeout" | "noMove" | "skip";
   seq: number;
 };
+
+export type UpstageTaxPair = { giver: string; receiver: string; count: number };
 
 export type UpstagePublicState = {
   phase: UpstagePhase;
@@ -86,9 +87,12 @@ export type UpstagePublicState = {
    * private `canDeclare` / `declareKind` instead. Kept so old clients compile. */
   declarePlayerId: string | null;
   pendingTaxReceivers: string[]; // receivers who still owe a taxReturn
+  /** Who hands whom how many cards: phase "tax" = this hand's exchange (the
+   * snapshot taken when it began — a kick dissolves its pair), "handEnd" of a
+   * penalty game with hands left = the next hand's exchange (unless a revolt
+   * cancels it). [] otherwise. Read this; never derive pairs from `order`. */
+  taxPairs: UpstageTaxPair[];
   lastHandRanking: string[] | null; // previous hand finishing order (display)
-  endVote: UpstageEndVote | null;
-  endVoteCooldownUntil: number | null; // epoch ms; re-propose blocked until then (null = none)
   // --- added ---
   turnSeconds: TurnSecondsOption; // 0 = 무제한
   /** Epoch ms the server acts by itself: play = current turn, tax = every
@@ -128,7 +132,6 @@ export type UpstageConfigurePayload = {
 export type UpstagePlayPayload = { cards: string[] }; // card ids
 export type UpstageTaxReturnPayload = { cards: string[] }; // card ids to give back
 export type UpstageDeclarePayload = { revolt: boolean };
-export type UpstageVoteEndPayload = { agree: boolean };
 
 export const UPSTAGE_ACTIONS = {
   configure: "upstage:configure",
@@ -138,8 +141,6 @@ export const UPSTAGE_ACTIONS = {
   play: "upstage:play",
   pass: "upstage:pass",
   nextHand: "upstage:nextHand", // host: handEnd -> deal next hand
-  proposeEnd: "upstage:proposeEnd", // host: open an early-end vote
-  voteEnd: "upstage:voteEnd",
   // Any client may report an expired deadline; the server checks its own clock
   // (and also acts by itself on its tick). Always answers ok.
   timeout: "upstage:timeout",

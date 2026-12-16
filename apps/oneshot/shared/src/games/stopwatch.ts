@@ -15,7 +15,6 @@
 // Timing: the client measures its own run (performance.now) and sends the
 // elapsed ms; the server accepts it only within STOPWATCH_TOLERANCE_MS of its
 // own start→stop measurement, and otherwise uses its own.
-import type { EndVoteView } from "../schema/domain";
 
 export type StopwatchMode = "sum" | "product" | "target";
 export const STOPWATCH_MODES: readonly StopwatchMode[] = ["sum", "product", "target"];
@@ -66,7 +65,6 @@ export type StopwatchPlayerPublic = {
   skipped: boolean;
 };
 
-export type StopwatchEndVote = EndVoteView;
 
 export type StopwatchPublicState = {
   phase: StopwatchPhase;
@@ -76,13 +74,9 @@ export type StopwatchPublicState = {
   /** runs per player: 2 (sum/product) or 1 (target) */
   runsNeeded: number;
   players: StopwatchPlayerPublic[]; // seat order
-  endVote: StopwatchEndVote | null;
-  endVoteCooldownUntil: number | null;
   stopped: boolean;
 };
 
-// Nothing is secret.
-export type StopwatchPrivateState = Record<string, never>;
 
 export type StopwatchStopPayload = {
   /** the client's own measurement; omitted after a reload mid-run */
@@ -93,8 +87,6 @@ export const STOPWATCH_ACTIONS = {
   configure: "stopwatch:configure", // host: { mode, targetS, clock }
   start: "stopwatch:start", // start my next run
   stop: "stopwatch:stop", // stop it: { elapsedMs? }
-  proposeEnd: "stopwatch:proposeEnd",
-  voteEnd: "stopwatch:voteEnd",
 } as const;
 
 // ---------------- pure helpers (client + server) ----------------

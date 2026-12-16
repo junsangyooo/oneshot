@@ -5,7 +5,6 @@ import { AlloutModule } from "./allout/AlloutModule";
 import { ChessModule } from "./chess/ChessModule";
 import { DiceModule } from "./dice/DiceModule";
 import { GomokuModule } from "./gomoku/GomokuModule";
-import { FoolLiarModule } from "./fool-liar/FoolLiarModule";
 import { KingGameModule } from "./kinggame/KingGameModule";
 import { LiarModule } from "./liar/LiarModule";
 import { RouletteModule } from "./roulette/RouletteModule";
@@ -18,7 +17,7 @@ import { UpstageModule } from "./upstage/UpstageModule";
 const registry = new Map<GameId, GameModuleFactory>([
   ["kinggame", () => new KingGameModule()],
   ["liar", () => new LiarModule()],
-  ["fool-liar", () => new FoolLiarModule()],
+  ["fool-liar", () => new LiarModule("fool-liar")],
   ["upstage", () => new UpstageModule()],
   ["allout", () => new AlloutModule()],
   ["dice", () => new DiceModule()],

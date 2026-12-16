@@ -1,7 +1,8 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  // loopWorker: the loop pool's worker thread, loaded by file next to index.js
+  entry: { index: "src/index.ts", loopWorker: "src/games/loop/loopWorker.ts" },
   format: ["esm"],
   sourcemap: true,
   clean: true,

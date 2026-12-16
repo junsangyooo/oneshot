@@ -7,6 +7,7 @@ import type {
   RummikubPublicState,
 } from "@oneshot/shared";
 import { RUMMIKUB_ACTIONS } from "@oneshot/shared";
+import type { EndVoteHooks } from "../endVote";
 import type { ActionResult, GameModule } from "../GameModule";
 import { RummikubCore } from "./rummikubCore";
 
@@ -15,20 +16,18 @@ export class RummikubModule
   implements GameModule<RummikubOptions, RummikubPublicState, RummikubPrivateState>
 {
   readonly id = "rummikub" as const;
-  readonly minPlayers = 2;
 
   private core = new RummikubCore();
+
+  get endVote(): EndVoteHooks {
+    return this.core.endVote;
+  }
 
   start(input: { players: PublicPlayerState[]; options: RummikubOptions; randomSeed: string }): void {
     this.core.start({ players: input.players, randomSeed: input.randomSeed });
   }
 
-  handleAction(input: {
-    playerId: string;
-    action: GameAction;
-    isHost: boolean;
-    skipAllowed?: boolean;
-  }): ActionResult {
+  handleAction(input: { playerId: string; action: GameAction; isHost: boolean }): ActionResult {
     const { playerId, action, isHost } = input;
     switch (action.type) {
       case RUMMIKUB_ACTIONS.configure:
@@ -37,14 +36,6 @@ export class RummikubModule
         return this.core.commit(playerId, action.payload);
       case RUMMIKUB_ACTIONS.draw:
         return this.core.draw(playerId);
-      case RUMMIKUB_ACTIONS.timeout:
-        return this.core.timeout(action.payload);
-      case RUMMIKUB_ACTIONS.skipTurn:
-        return this.core.skipTurn(isHost, input.skipAllowed === true);
-      case RUMMIKUB_ACTIONS.proposeEnd:
-        return this.core.proposeEnd(playerId);
-      case RUMMIKUB_ACTIONS.voteEnd:
-        return this.core.voteEnd(playerId, action.payload);
       default:
         return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 동작" };
     }

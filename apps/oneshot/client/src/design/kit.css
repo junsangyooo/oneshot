@@ -312,9 +312,3 @@ button.ui-gamecard:active { transform: translate(var(--press-shift-x), var(--pre
 .ui-banner__text { flex: 1 1 auto; min-width: 0; }
 .ui-banner .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
 
-/* ---------- EmptyState ---------- */
-.ui-empty {
-  display: grid; justify-items: center; gap: var(--space-inline); padding: var(--space-section) var(--space-block);
-  border: var(--border-width) dashed var(--border-disabled); border-radius: var(--radius-card); color: var(--text-primary); text-align: center;
-}
-.ui-empty__title { margin: 0; font-family: var(--type-display-family); font-size: var(--type-heading-2-size); }

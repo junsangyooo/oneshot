@@ -72,8 +72,12 @@ export default defineConfig({
       output: {
         // Libraries change far less often than the app: a separate chunk keeps
         // them cached across deploys. (Game screens split themselves through
-        // the dynamic imports in games/registry.tsx.)
-        manualChunks: (id) => (id.includes("/node_modules/") && /\.[cm]?[jt]sx?$/.test(id) ? "vendor" : undefined),
+        // the dynamic imports in games/registry.tsx.) The QR encoder and its
+        // one dependency stay out: only the invite sheet loads them, lazily.
+        manualChunks: (id) =>
+          id.includes("/node_modules/") && /\.[cm]?[jt]sx?$/.test(id) && !/\/node_modules\/(qrcode|dijkstrajs)\//.test(id)
+            ? "vendor"
+            : undefined,
       },
     },
   },

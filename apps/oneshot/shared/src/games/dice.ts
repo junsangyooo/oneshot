@@ -11,7 +11,6 @@
 
 // Configured in-game via `dice:configure`, so the game takes no lobby
 // options. Kept as an (empty) object type for the catalog.
-import type { EndVoteView } from "../schema/domain";
 
 export type DiceOptions = Record<string, never>;
 export const defaultDiceOptions: DiceOptions = {};
@@ -52,7 +51,6 @@ export type DicePlayerPublic = {
   pipTotal: number; // sum of every pip rolled so far — the rank-sum tiebreaker (higher wins), in either mode
 };
 
-export type DiceEndVote = EndVoteView;
 
 export type DicePublicState = {
   phase: DicePhase;
@@ -62,12 +60,8 @@ export type DicePublicState = {
   players: DicePlayerPublic[]; // seat order
   waitingOn: string[]; // connected players who have not rolled yet (rolling phase)
   lastRoundRanking: string[] | null; // resolved round order, rank 1 first (ties by seat)
-  endVote: DiceEndVote | null;
-  endVoteCooldownUntil: number | null; // epoch ms; re-propose blocked until then (null = none)
 };
 
-// No secrets in this game.
-export type DicePrivateState = Record<string, never>;
 
 // --- action payloads (carried on { type: "game:action"; action: GameAction }) ---
 
@@ -76,12 +70,9 @@ export type DiceConfigurePayload = {
   mode?: DiceMode; // missing = "sum"; anything else is refused
 };
 
-export type DiceVoteEndPayload = { agree: boolean };
 
 export const DICE_ACTIONS = {
   configure: "dice:configure",
   roll: "dice:roll",
   nextRound: "dice:nextRound", // anyone: roundEnd -> next round (or finish after the last)
-  proposeEnd: "dice:proposeEnd", // anyone: open an early-end vote (from round 2 on, cooldown after a reject)
-  voteEnd: "dice:voteEnd",
 } as const;

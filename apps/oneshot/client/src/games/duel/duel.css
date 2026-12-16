@@ -93,16 +93,7 @@
 .du-play[data-band="wide"] .gf-dockwrap { width: 100%; }
 .du-play[data-band="wide"] .du-bar--bottom { grid-column: 2; grid-row: 7; }
 
-/* ---------- lobby setup card + its sheet (host) ---------- */
-.du-lobby {
-  display: grid; gap: var(--space-inline); padding: var(--space-control) var(--space-block);
-  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-card); background: var(--bg-raised);
-}
-.du-lobby__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); }
-.du-lobby__title { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-size: var(--type-body-size); font-weight: var(--type-body-strong-style); }
-.du-lobby__title .ui-icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
-.du-lobby__edit { min-height: var(--size-touch); }
-.du-lobby__chips { display: flex; flex-wrap: wrap; gap: var(--space-tight); }
+/* ---------- lobby card: who plays (games/lobbySetup.tsx draws the card) ---------- */
 .du-lobby__who { display: grid; gap: var(--space-inline); padding-top: var(--space-inline); border-top: var(--border-width-hairline) solid var(--border-disabled); }
 .du-lobby__seats { display: flex; align-items: center; gap: var(--space-tight); margin: 0; font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); }
 .du-lobby__seats.is-bad { color: var(--status-warning); }
@@ -119,15 +110,6 @@
 .du-member .ui-avatar { flex: 0 0 auto; width: var(--size-24); height: var(--size-24); }
 .du-member__name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .du-member__role { flex: 0 0 auto; font-size: var(--type-caption-size); }
-.du-setup__body { display: grid; gap: var(--space-block); }
-.du-setgroup { display: grid; gap: var(--space-inline); min-width: 0; }
-.du-setgroup__label { margin: 0; font-family: var(--type-body-family); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); }
-.du-setgroup .ui-seg { display: flex; }
-.du-setgroup .ui-seg__opt { flex: 1 1 0; min-width: 0; padding-inline: var(--space-tight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.du-setup__hint { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
-.du-setrow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-control); min-height: var(--size-control-lg); font-weight: var(--type-body-strong-style); font-size: var(--type-label-size); }
-.du-setrow small { display: block; color: var(--text-muted); font-weight: var(--type-body-style); font-size: var(--type-caption-size); }
-.du-setrow.is-off .ui-stepper { opacity: 0.45; pointer-events: none; }
 .du-seatpicks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-control); }
 .du-seatpick {
   display: flex; align-items: center; gap: var(--space-snug); min-width: 0; min-height: var(--size-56);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { LoopOptions, LoopPublicState, PublicPlayerState } from "@oneshot/shared";
+import type { LoopOptions, LoopPublicState } from "@oneshot/shared";
 import {
   LOOP_ACTIONS,
   LOOP_CROSS,
@@ -15,36 +15,27 @@ import {
   loopEdgeDots,
 } from "@oneshot/shared";
 import { getGameModule } from "../src/games/registry";
+import { tableVote } from "./helpers/vote";
 import { LoopModule } from "../src/games/loop/LoopModule";
 import { generateLoop } from "../src/games/loop/loopGenerator";
+import { clearLoopPool, putPooledLoop, takePooledLoop } from "../src/games/loop/loopPool";
 import { countLoopSolutions, solvesByLogic } from "../src/games/loop/loopSolver";
+import { actAs, makePlayers } from "./helpers/players";
 
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `p${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: "01",
-    themeId: "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (m: LoopModule, playerId: string, type: string, payload?: unknown) =>
-  m.handleAction({ playerId, action: { type, payload, clientActionId: "t" }, isHost: playerId === "p1" });
+const act = actAs("p1");
 
 const setup = (count: number, partial: Partial<LoopOptions> = {}, seed = "seed") => {
   const options: LoopOptions = { size: 5, difficulty: "normal", finish: "all", ...partial };
   const m = new LoopModule();
-  m.start({ players: makePlayers(count), options, randomSeed: seed });
-  const puzzle = generateLoop(seed, options.size, options.difficulty);
+  m.start({ players: makePlayers(count, "p"), options, randomSeed: seed });
+  // the board is always generateLoop(recorded seed) — the room's, or a pooled puzzle's
+  const puzzle = generateLoop(m.puzzleSeed, options.size, options.difficulty);
   const draw = (id: string, edges: number[], v = LOOP_LINE) =>
     act(m, id, LOOP_ACTIONS.set, { changes: edges.map((e) => ({ e, v })) });
   const solve = (id: string) => draw(id, puzzle.solution);
   const pub = () => m.getPublicState();
-  return { m, puzzle, draw, solve, pub };
+  const vote = tableVote(m, makePlayers(count, "p").map((p) => p.id));
+  return { m, puzzle, draw, solve, pub, vote };
 };
 
 describe("loop geometry", () => {
@@ -118,9 +109,39 @@ describe("loop module", () => {
     expect(getGameModule("loop")).toBeInstanceOf(LoopModule);
   });
 
+  it("an empty pool: the room seed makes the board in place", () => {
+    clearLoopPool();
+    const m = new LoopModule();
+    m.start({ players: makePlayers(2, "p"), options: { size: 7, difficulty: "hard", finish: "all" }, randomSeed: "room-seed" });
+    expect(m.puzzleSeed).toBe("room-seed");
+    expect(m.getPublicState().clues).toEqual(generateLoop("room-seed", 7, "hard").clues);
+  });
+
+  it("a pooled puzzle of the same kind is used once, and its seed is recorded", () => {
+    clearLoopPool();
+    putPooledLoop({ seed: "pooled-1", puzzle: generateLoop("pooled-1", 5, "hard") });
+    const other = new LoopModule(); // another kind does not take it
+    other.start({ players: makePlayers(2, "p"), options: { size: 5, difficulty: "normal", finish: "all" }, randomSeed: "r0" });
+    expect(other.puzzleSeed).toBe("r0");
+
+    const m = new LoopModule();
+    m.start({ players: makePlayers(2, "p"), options: { size: 5, difficulty: "hard", finish: "all" }, randomSeed: "r1" });
+    expect(m.puzzleSeed).toBe("pooled-1");
+    expect(m.getPublicState().clues).toEqual(generateLoop("pooled-1", 5, "hard").clues);
+    // solving with the recorded seed's loop finishes the board
+    const solution = generateLoop(m.puzzleSeed, 5, "hard").solution;
+    act(m, "p1", LOOP_ACTIONS.set, { changes: solution.map((e) => ({ e, v: LOOP_LINE })) });
+    expect(m.getPublicState().players.find((p) => p.playerId === "p1")?.status).toBe("done");
+
+    expect(takePooledLoop(5, "hard")).toBeNull(); // taken once
+    const next = new LoopModule();
+    next.start({ players: makePlayers(2, "p"), options: { size: 5, difficulty: "hard", finish: "all" }, randomSeed: "r2" });
+    expect(next.puzzleSeed).toBe("r2");
+  });
+
   it("sanitizes the options it is started with", () => {
     const m = new LoopModule();
-    m.start({ players: makePlayers(1), options: { size: 9, difficulty: "evil" } as never, randomSeed: "x" });
+    m.start({ players: makePlayers(1, "p"), options: { size: 9, difficulty: "evil" } as never, randomSeed: "x" });
     const pub = m.getPublicState();
     expect(pub.size).toBe(7);
     expect(pub.difficulty).toBe("normal");
@@ -197,15 +218,15 @@ describe("loop module", () => {
   });
 
   it("the end vote counts connected players; the unfinished rank by how close they got", () => {
-    const { m, puzzle, draw, solve, pub } = setup(4, { size: 7 });
+    const { m, puzzle, draw, solve, pub, vote } = setup(4, { size: 7 });
     solve("p4");
     draw("p2", puzzle.solution.slice(0, 10)); // 10 right
     const wrong = [...Array(loopEdgeCount(7)).keys()].filter((e) => !puzzle.solution.includes(e));
     draw("p3", [...puzzle.solution.slice(0, 10), ...wrong.slice(0, 4)]); // 10 right, 4 wrong
-    m.onPlayerLeave("p1"); // dropped: cannot vote, must not block
-    expect(act(m, "p2", LOOP_ACTIONS.proposeEnd).ok).toBe(true);
-    expect(pub().endVote?.connectedCount).toBe(3);
-    expect(act(m, "p4", LOOP_ACTIONS.voteEnd, { agree: true }).ok).toBe(true);
+    vote.drop("p1"); // dropped: cannot vote, must not block
+    expect(vote.propose("p2").ok).toBe(true);
+    expect(vote.state().endVote?.connectedCount).toBe(3);
+    expect(vote.vote("p4", true).ok).toBe(true);
     const result = m.isOver();
     expect(result).not.toBeNull();
     expect(pub().stopped).toBe(true);
@@ -217,11 +238,11 @@ describe("loop module", () => {
   });
 
   it("removing the last one still solving ends the game, with no trace of them", () => {
-    const { m, solve, pub } = setup(3);
+    const { m, solve, pub, vote } = setup(3);
     solve("p1");
     solve("p2");
-    act(m, "p3", LOOP_ACTIONS.proposeEnd);
-    m.onPlayerRemoved("p3");
+    vote.propose("p3");
+    vote.remove("p3");
     expect(m.isOver()?.ranking.map((r) => r.playerId)).toEqual(["p1", "p2"]);
     const state: LoopPublicState = pub();
     expect(JSON.stringify(state)).not.toContain("p3");
@@ -268,20 +289,20 @@ describe("loop module", () => {
     act(solo.m, "p1", LOOP_ACTIONS.giveUp);
     expect(solo.m.isOver()?.winnerPlayerIds).toEqual([]);
 
-    const { m, draw, puzzle } = setup(3);
+    const { m, draw, puzzle, vote } = setup(3);
     draw("p1", puzzle.solution.slice(0, 6));
     act(m, "p1", LOOP_ACTIONS.giveUp);
     draw("p2", puzzle.solution.slice(0, 2));
-    act(m, "p2", LOOP_ACTIONS.proposeEnd);
-    act(m, "p3", LOOP_ACTIONS.voteEnd, { agree: true });
+    vote.propose("p2");
+    vote.vote("p3", true);
     expect(m.isOver()?.ranking[0]).toMatchObject({ playerId: "p1", rank: 1 });
     expect(m.isOver()?.winnerPlayerIds).toEqual([]);
 
     // the single leader still solving when the vote stops it wins
     const live = setup(3);
     live.draw("p2", live.puzzle.solution.slice(0, 3));
-    act(live.m, "p1", LOOP_ACTIONS.proposeEnd);
-    act(live.m, "p3", LOOP_ACTIONS.voteEnd, { agree: true });
+    live.vote.propose("p1");
+    live.vote.vote("p3", true);
     expect(live.m.isOver()?.winnerPlayerIds).toEqual(["p2"]);
   });
 

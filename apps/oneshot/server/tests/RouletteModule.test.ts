@@ -1,23 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PublicPlayerState } from "@oneshot/shared";
 import { ROULETTE_ACTIONS, ROULETTE_SPIN_MS } from "@oneshot/shared";
 import { RouletteModule } from "../src/games/roulette/RouletteModule";
-
-const makePlayers = (count: number): PublicPlayerState[] =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `player-${index + 1}`,
-    nickname: `P${index + 1}`,
-    avatarKey: `shot-${index + 1}`,
-    themeId: index % 2 === 0 ? "arcade" : "pop",
-    seatIndex: index,
-    isHost: index === 0,
-    connectionStatus: "online" as const,
-    joinedAt: index,
-    lastSeenAt: index,
-  }));
-
-const act = (module: RouletteModule, playerId: string, type: string, isHost = false) =>
-  module.handleAction({ playerId, action: { type, clientActionId: "t" }, isHost });
+import { act, makePlayers } from "./helpers/players";
 
 const reveal = (module: RouletteModule, playerId: string) => act(module, playerId, ROULETTE_ACTIONS.reveal);
 
@@ -79,10 +63,10 @@ describe("RouletteModule", () => {
     expect(slots[slots.length - 1]!.angleEnd).toBeCloseTo(360);
   });
 
-  it("ignores a reveal sent before the minimum spin time has elapsed", () => {
+  it("a reveal sent before the minimum spin time is STALE_ACTION (changes nothing: no broadcast, no seq bump)", () => {
     const { module, host } = startAtClock(3, 1_000);
     advanceTo(1_000 + ROULETTE_SPIN_MS - 1);
-    expect(reveal(module, host.id)).toMatchObject({ ok: true });
+    expect(reveal(module, host.id)).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(module.isOver()).toBeNull();
     expect(module.getPublicState().phase).toBe("spinning");
   });
@@ -112,7 +96,8 @@ describe("RouletteModule", () => {
     advanceTo(ROULETTE_SPIN_MS);
     reveal(module, players[0]!.id);
     const first = module.isOver();
-    for (const p of players) reveal(module, p.id);
+    // the later ones change nothing: STALE_ACTION
+    for (const p of players) expect(reveal(module, p.id)).toMatchObject({ ok: false, code: "STALE_ACTION" });
     expect(module.isOver()).toEqual(first);
   });
 
@@ -175,9 +160,8 @@ describe("RouletteModule", () => {
 
   it("exposes no private data (public state is the whole truth)", () => {
     const { module, players, host } = startAtClock(3, 0);
-    expect(module.getStateFor(host.id)).toEqual({});
+    expect("getStateFor" in module).toBe(false); // the room sends no private messages
     advanceTo(ROULETTE_SPIN_MS);
     for (const p of players) reveal(module, p.id);
-    expect(module.getStateFor(players[1]!.id)).toEqual({});
   });
 });

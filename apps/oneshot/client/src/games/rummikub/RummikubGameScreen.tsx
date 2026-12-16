@@ -1,4 +1,4 @@
-import { isActingHost } from "../../room/members";
+import { isActingHost, playerName } from "../../room/members";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   RummikubPrivateState,
@@ -12,7 +12,6 @@ import {
   RUMMIKUB_DEFAULT_TURN_SECONDS,
   RUMMIKUB_TURN_SECONDS,
 } from "@oneshot/shared";
-import { useRoomStore } from "../../app/useRoomStore";
 import { fmt, gameRules, useLangStore, useT } from "../../i18n";
 import { Button, Icon, IconButton, Segmented } from "../../ui/kit";
 import { useWithin } from "../../ui/useCountdown";
@@ -24,19 +23,19 @@ import {
   HandCover,
   Seat,
   SetupRow,
-  SetupStage,
+  SetupFrame,
   seatsFromRoom,
   useFrame,
   useActionLock,
   useEndVote,
   useHandCover,
-  useSendGameAction,
+  notify,
   useSizeBand,
 } from "../frame";
 import type { FrameSeat, FrameStatus } from "../frame";
 import { isBool, isIntIn, isOneOf, useSetupMemory } from "../frame/useSetupMemory";
 
-import type { GameScreenProps } from "../registry";
+import type { GameScreenProps } from "../manifest";
 import {
   checkCommit,
   invalidMeldIds,
@@ -295,8 +294,6 @@ export const RummikubGameScreen = ({
   const autoFullscreen = useFullscreenPref((s) => s.auto);
   useAutoFullscreen(autoFullscreen && pub != null);
 
-  const sendGameAction = useSendGameAction();
-  const sendAction = (type: string, payload?: unknown) => sendGameAction(type, payload, { gated: true });
 
   const isMyTurn = pub?.phase === "play" && pub.currentTurnPlayerId === currentPlayerId;
   const meState = pub?.players.find((p) => p.playerId === currentPlayerId);
@@ -389,11 +386,7 @@ export const RummikubGameScreen = ({
     if (event.playerId !== currentPlayerId) {
       if (event.kind !== "timeout") return;
       toldSeqRef.current = event.seq;
-      useRoomStore.setState({
-        toast: fmt(t("hand.feed.timeout"), {
-          name: playersLatest.current[event.playerId]?.nickname ?? "—",
-        }),
-      });
+      notify(fmt(t("hand.feed.timeout"), { name: playersLatest.current[event.playerId]?.nickname ?? "—" }));
       return;
     }
     // The server's timeout draws in the same tick, so the event that reaches
@@ -412,24 +405,16 @@ export const RummikubGameScreen = ({
       return;
     }
     toldSeqRef.current = event.seq;
-    useRoomStore.setState({
-      toast: gain
-        ? fmt(t("rummikub.toast.timeoutTile"), { tile: tileName(gain) })
-        : t("rummikub.toast.timeout"),
-    });
+    notify(gain ? fmt(t("rummikub.toast.timeoutTile"), { tile: tileName(gain) }) : t("rummikub.toast.timeout"));
   }, [eventSeq, handSig, live, tellLive, playersLatest]);
 
   // the last 10 s of the turn flips this once (the clock itself ticks in the
   // frame's timer chip, for every seat and spectator)
   const hurry = useWithin(pub?.turnDeadline, URGENT_MS);
   const vote = useEndVote({
-    vote: pub?.endVote,
-    cooldownUntil: pub?.endVoteCooldownUntil,
-    seated: currentPlayerId != null && (pub?.players.some((p) => p.playerId === currentPlayerId) ?? false),
-    open: pub?.phase === "play",
-    proposeType: RUMMIKUB_ACTIONS.proposeEnd,
-    voteType: RUMMIKUB_ACTIONS.voteEnd,
+    roomState,
     currentPlayerId,
+    open: pub?.phase === "play",
   });
   // The server runs the turn clock itself (RummikubModule.tick); nothing to send here.
   const amSeatedNow =
@@ -518,56 +503,35 @@ export const RummikubGameScreen = ({
     );
   }
 
-  const nameOf = (id: string): string => roomState.players[id]?.nickname ?? "—";
+  const nameOf = (id: string): string => playerName(roomState, id);
 
   // ---- setup phase ----
   if (pub.phase === "setup") {
     const secs: TurnSeconds = RUMMIKUB_TURN_SECONDS[turnIdx]!;
     return (
-      <GameFrame
+      <SetupFrame
         {...frame}
         className="scr--rummikub scr--rummikub-setup"
-        subtitle={t("frame.setup.sub")}
-        status={{ title: isHost ? t("frame.setup.title") : t("frame.setup.hostSetting") }}
-        dock={
-          isHost ? (
-            <ActionDock>
-              <Button
-                kind="primary"
-                size="lg"
-                className="rk-start"
-                onClick={() => sendAction(RUMMIKUB_ACTIONS.configure, { turnSeconds: secs })}
-              >
-                {t("frame.setup.start")}
-              </Button>
-            </ActionDock>
-          ) : null
-        }
+        isHost={isHost}
+        summary={[{ icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) }]}
+        start={{ type: RUMMIKUB_ACTIONS.configure, payload: () => ({ turnSeconds: secs }), className: "rk-start" }}
       >
-        <SetupStage
-          gameId="rummikub"
-          isHost={isHost}
-          summary={[
-            { icon: "users", label: fmt(t("frame.setup.players"), { n: pub.players.length }) },
-          ]}
+        {/* the same control and the same 무제한 hint as the hand games' turn row */}
+        <SetupRow
+          label={t("rummikub.setup.turnTime")}
+          hint={`${t("rummikub.setup.turnUnit")} · ${t("hand.setup.turnHint")}`}
         >
-          {/* the same control and the same 무제한 hint as the hand games' turn row */}
-          <SetupRow
+          <Segmented
             label={t("rummikub.setup.turnTime")}
-            hint={`${t("rummikub.setup.turnUnit")} · ${t("hand.setup.turnHint")}`}
-          >
-            <Segmented
-              label={t("rummikub.setup.turnTime")}
-              value={String(turnIdx)}
-              options={RUMMIKUB_TURN_SECONDS.map((s, i) => ({
-                value: String(i),
-                label: s === 0 ? t("rummikub.setup.unlimited") : String(s),
-              }))}
-              onChange={(value) => setTurnIdx(Number(value))}
-            />
-          </SetupRow>
-        </SetupStage>
-      </GameFrame>
+            value={String(turnIdx)}
+            options={RUMMIKUB_TURN_SECONDS.map((s, i) => ({
+              value: String(i),
+              label: s === 0 ? t("rummikub.setup.unlimited") : String(s),
+            }))}
+            onChange={(value) => setTurnIdx(Number(value))}
+          />
+        </SetupRow>
+      </SetupFrame>
     );
   }
 
@@ -912,8 +876,6 @@ export const RummikubGameScreen = ({
     endVote,
     rules,
     spectator: !amSeated,
-    // tile has its own skip for a dropped player (a game action)
-    hostWait: false,
     leaveNote: dirty ? t("rummikub.leaveNote") : undefined,
     forfeit: { available: pub.phase === "play" },
   };
