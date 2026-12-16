@@ -99,3 +99,34 @@ test("the host creating a room from home: Back asks too, and the address is the 
   await expect(page.locator(".scr--lobby")).toBeVisible();
   expect(pathOf(page)).toBe(`/r/${code}`);
 });
+
+test("an invite link wins over the seat this browser remembers; joining there gives the old seat up", async ({ browser }) => {
+  // 지은 sits in room A, steps away (tab closed: the seat stays, so does the token)
+  const { contexts, pages, code: roomA } = await openSeats(browser, ["지은", "민수"]);
+  const [jieun, minsu] = pages as [Page, Page];
+  await jieun.goto("about:blank");
+  // 하늘 opens room B and sends 지은 its link
+  const { contexts: other, pages: [haneul], code: roomB } = await openSeats(browser, ["하늘"]);
+  expect(roomB).not.toBe(roomA);
+
+  // the link opens B's join page — not a walk back into A
+  await jieun.goto(`/r/${roomB}`);
+  await expect(jieun.locator(".scr--join")).toBeVisible({ timeout: 10_000 });
+  await jieun.waitForTimeout(1500); // (a boot reconnect to A would have landed by now)
+  await expect(jieun.locator(".scr--lobby")).toHaveCount(0);
+  expect(pathOf(jieun)).toBe(`/r/${roomB}`);
+
+  await jieun.getByLabel("닉네임", { exact: true }).fill("지은");
+  await jieun.getByRole("button", { name: "참여", exact: true }).click();
+  await expect(jieun.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  expect(pathOf(jieun)).toBe(`/r/${roomB}`);
+  await expect(haneul!.locator(".seat-grid .ui-seat")).toHaveCount(2);
+  // one seat per browser: A no longer keeps a disconnected 지은
+  await expect(minsu.locator(".seat-grid .ui-seat")).toHaveCount(1, { timeout: 10_000 });
+
+  // and a refresh stays in B
+  await jieun.reload();
+  await expect(jieun.locator(".scr--lobby")).toBeVisible({ timeout: 10_000 });
+  expect(pathOf(jieun)).toBe(`/r/${roomB}`);
+  await closeAll([...contexts, ...other]);
+});

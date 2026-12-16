@@ -53,9 +53,11 @@ export const useInviteActions = (roomCode: string) => {
     joinUrl,
     copyCode: () => copy(roomCode, t("lobby.copied.code")),
     copyLink: () => copy(joinUrl, t("lobby.copied.link")),
+    // the link alone: apps such as KakaoTalk send `text` as a second message
+    // after the link (its preview already names the room)
     share: () =>
       void navigator
-        .share({ title: "OneShot", text: fmt(t("lobby.shareText"), { code: roomCode }), url: joinUrl })
+        .share({ url: joinUrl })
         .catch(() => undefined), // dismissed share sheet is not an error
   };
 };

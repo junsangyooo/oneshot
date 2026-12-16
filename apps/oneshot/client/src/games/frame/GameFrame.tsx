@@ -1030,7 +1030,7 @@ export const GameFrame = ({
             </div>
           }
         >
-          <p className="ui-text">{leaveNote ?? t("frame.leave.body")}</p>
+          {leaveNote ? <p className="ui-text">{leaveNote}</p> : null}
           {isHost && successorNote ? (
             <p className="ui-text gf-leave__host">{successorNote}</p>
           ) : null}

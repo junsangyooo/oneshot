@@ -14,16 +14,16 @@ import { allMembers, memberOf, successorOf } from "./members";
    Every destructive item goes through a confirm; leaving as the host says who
    takes over. */
 
-/** "진행은 민수에게 넘어가요" — only when the leaver runs the room and someone remains */
+/** "다음 방장 · 민수" — only when the leaver runs the room and someone remains;
+    otherwise the confirm title says it all */
 export const leaveBodyFor = (
   t: (key: string) => string,
   roomState: PartyRoomState,
   currentPlayerId: string | null,
-): string => {
+): string | null => {
   const me = memberOf(roomState, currentPlayerId);
   const next = successorOf(roomState, currentPlayerId);
-  if (!next) return t("leave.body.last");
-  return me?.isHost ? fmt(t("leave.body.host"), { name: next.nickname }) : t("leave.body");
+  return me?.isHost && next ? fmt(t("leave.body.host"), { name: next.nickname }) : null;
 };
 
 const MenuItem = ({
@@ -68,6 +68,7 @@ export const RoomMenu = ({
   const [closeOpen, setCloseOpen] = useState(false);
   // in the store: the question stays up when the host starts a game under it
   const leaveOpen = useRoomStore((s) => s.leaveAsk);
+  const leaveBody = leaveBodyFor(t, roomState, currentPlayerId);
   const setLeaveOpen = useRoomStore((s) => s.setLeaveAsk);
   // Browser Back in the lobby / on the results asks first, like in a game.
   useBackGuard(() => setLeaveOpen(true));
@@ -191,7 +192,7 @@ export const RoomMenu = ({
           </div>
         }
       >
-        <p className="ui-text">{leaveBodyFor(t, roomState, currentPlayerId)}</p>
+        {leaveBody ? <p className="ui-text">{leaveBody}</p> : null}
       </Sheet>
     </>
   );

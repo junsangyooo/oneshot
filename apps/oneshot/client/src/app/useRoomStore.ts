@@ -25,6 +25,17 @@ import { exclusive, runSeatLoop } from "./seatLoop";
 import type { AttemptOutcome, SeatLoop, SeatLoopResult } from "./seatLoop";
 import { storage } from "./storage";
 
+const tokenRoom = (token: string): string | null => readRoomCodeFromReconnectToken(token)?.toUpperCase() ?? null;
+const sameRoom = (a: string, b: string): boolean => {
+  const room = tokenRoom(a);
+  return room !== null && room === tokenRoom(b);
+};
+/** the address is another room's invite link than the stored seat's room */
+export const linkedElsewhere = (token: string, pathname: string): boolean => {
+  const linked = pathname.match(/^\/r\/([A-Za-z0-9]{4,6})\/?$/)?.[1]?.toUpperCase();
+  return !!linked && linked !== tokenRoom(token);
+};
+
 type ConnectionState = "idle" | "connecting" | "connected" | "failed";
 
 /** A full-screen state page (ui/states.tsx kindForCode). */
@@ -164,6 +175,14 @@ export const useRoomStore = create<RoomStore>((set, get) => {
     const previous = live;
     live = socket;
     if (previous && previous !== socket) void previous.leave().catch(() => undefined);
+    // One seat per browser: sitting down in another room gives up the stored
+    // seat of the old one (it would otherwise hang there as a disconnected member
+    // nobody can reach — the token is about to be overwritten).
+    const stored = storage.getReconnectToken();
+    if (stored && stored !== result.reconnectToken && !sameRoom(stored, result.reconnectToken)) {
+      storage.setPendingLeave(stored);
+      void flushPendingLeave();
+    }
     storage.setReconnectToken(result.reconnectToken);
     // a seat is held again: an older pushed-out token has nothing left to reclaim
     storage.clearReclaimToken();
@@ -620,6 +639,10 @@ export const useRoomStore = create<RoomStore>((set, get) => {
       }
       // left for good while offline: that seat is not ours to sit in
       if (token === storage.getPendingLeave()) return;
+      // The link is absolute: opened on another room's invite link (/r/CODE), the
+      // app shows that room's join screen instead of walking back into the stored
+      // seat. That seat is released only once this one joins elsewhere (adopt).
+      if (!options && linkedElsewhere(token, window.location.pathname)) return;
       // This tab handed the seat to another tab: a refresh must not grab it back.
       if (!options?.force && yielded.has(token)) return;
       await startSeatLoop("boot", token, reclaim);

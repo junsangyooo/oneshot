@@ -94,7 +94,8 @@ test("where the OS share sheet exists, share takes the row slot and link copy st
   // alone: the hero card offers all three
   await expect(host.locator(".invite-card .invite-share")).toBeVisible();
   await host.locator(".invite-card .invite-share").click();
-  expect(await host.evaluate(() => (window as unknown as { __shared: Array<{ url: string }> }).__shared[0]?.url)).toBe(link);
+  // the link and nothing else: KakaoTalk sent `text` as a second message after the link
+  expect(await host.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared[0])).toEqual({ url: link });
 
   const guestCtx = await browser.newContext();
   const guest = await guestCtx.newPage();
