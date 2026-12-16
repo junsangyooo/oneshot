@@ -14,9 +14,6 @@
 
 import type { RaceFinish } from "./race";
 
-export const SUDOKU_SIZE = 9;
-export const SUDOKU_CELLS = 81;
-
 export type SudokuDifficulty = "easy" | "medium" | "hard" | "expert";
 export const SUDOKU_DIFFICULTIES: readonly SudokuDifficulty[] = ["easy", "medium", "hard", "expert"];
 
@@ -103,7 +100,6 @@ export type SudokuPublicState = {
   /** true when the game ended by that vote */
   stopped?: boolean;
 };
-
 
 export type SudokuActionFeedbackKind =
   | "placed" // correct — the cell is now filled

@@ -28,7 +28,6 @@ export type AlloutCard =
 
 export type AlloutKind = AlloutCard["kind"];
 export const ALLOUT_COLORLESS: AlloutKind[] = ["plus4", "plus7", "exchange", "reflect", "wild"];
-export const ALLOUT_ATTACK: AlloutKind[] = ["plus2", "plus4", "plus7"];
 
 // 공격 카드별 누적 장수.
 export const alloutAttackAmount = (kind: AlloutKind): number =>
@@ -61,7 +60,6 @@ export type AlloutTop = {
   card: AlloutCard; // 마지막으로 놓인 카드
   color: AlloutColor; // 매칭 기준 색(색무관 카드면 지정색)
 };
-
 
 // Beats before the server acts for a player with no decision left. Kept longer
 // than the old client-side timers (1.6s / 1.3s) so a screen that still sends
@@ -115,22 +113,6 @@ export type AlloutPrivateState = {
   hand: AlloutCard[]; // 내 손패(정렬: 색→숫자→기능)
   drawnCardId: string | null; // 방금 뽑아 아직 낼지 결정 안 한 카드 id
 };
-
-// --- action payloads (carried on { type: "game:action"; action: GameAction }) ---
-
-export type AlloutConfigurePayload = {
-  totalRounds: number; // [MIN,MAX] clamp
-  bankruptcyOn: boolean;
-  bankruptcyLimit: number; // [MIN,MAX] clamp
-  turnSeconds?: TurnSecondsOption; // omitted = DEFAULT_TURN_SECONDS (60)
-};
-
-export type AlloutPlayPayload = {
-  cards: string[]; // 카드 id들(순서 = 놓는 순서, 마지막이 색 기준)
-  chosenColor?: AlloutColor; // 색무관 카드를 낼 때 필수
-  exchangeTargetId?: string; // exchange를 낼 때 필수
-};
-
 
 export const ALLOUT_ACTIONS = {
   configure: "allout:configure", // host: setup -> play(라운드 1)

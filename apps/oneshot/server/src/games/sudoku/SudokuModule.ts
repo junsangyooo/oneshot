@@ -182,20 +182,20 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
         this.checkAllFinished();
         return ok();
       case SUDOKU_ACTIONS.place:
-        return this.place(playerId, board, action.payload);
+        return this.place(board, action.payload);
       case SUDOKU_ACTIONS.note:
         return this.note(board, action.payload);
       case SUDOKU_ACTIONS.clearNotes:
         return this.clearNotes(board, action.payload);
       case SUDOKU_ACTIONS.hint:
-        return this.hint(playerId, board, action.payload);
+        return this.hint(board, action.payload);
       default:
         return fail("INVALID_ACTION", "지원하지 않는 동작");
     }
   }
 
   // ---- place a digit on MY board: right = filled, wrong = one of my lives ----
-  private place(playerId: string, board: Board, payload: unknown): ActionResult {
+  private place(board: Board, payload: unknown): ActionResult {
     if (!isSudokuPlacePayload(payload)) return fail("INVALID_ACTION", "칸 또는 숫자 오류");
     const { row, col, value } = payload;
     const index = sudokuIndex(row, col);
@@ -249,7 +249,7 @@ export class SudokuModule implements GameModule<SudokuOptions, SudokuPublicState
   }
 
   // ---- my hint: reveal one correct cell on my board (the asked one, else a random empty one) ----
-  private hint(playerId: string, board: Board, payload: unknown): ActionResult {
+  private hint(board: Board, payload: unknown): ActionResult {
     if (board.hintsLeft <= 0) return fail("INVALID_ACTION", "남은 힌트 없음", { key: "sudoku.noHints" });
     let index: number;
     if (payload === undefined || payload === null) {

@@ -14,7 +14,6 @@
 // validator is the whole game. It lives here so client (live highlight) and
 // server (authority) run the SAME code.
 
-
 export type TileColor = "red" | "blue" | "orange" | "black";
 
 export type Tile =
@@ -43,7 +42,6 @@ export const RUMMIKUB_COLORS: readonly TileColor[] = ["red", "blue", "orange", "
 
 // Configured in-game via `rummikub:configure`, so no lobby options.
 export type RummikubOptions = Record<string, never>;
-export const defaultRummikubOptions: RummikubOptions = {};
 
 export type RummikubPhase = "setup" | "play" | "ended";
 
@@ -195,7 +193,6 @@ export type RummikubLastEvent = {
   seq: number; // bumps every event so the client can key animations
 };
 
-
 export type RummikubPublicState = {
   phase: RummikubPhase;
   turnSeconds: TurnSeconds;
@@ -214,14 +211,6 @@ export type RummikubPrivateState = {
   hand: Tile[]; // my tiles only
   hasDoneInitialMeld: boolean;
 };
-
-// -------------------------------------------------------------------------
-// Action payloads (carried on { type: "game:action"; action: GameAction })
-// -------------------------------------------------------------------------
-
-export type RummikubConfigurePayload = { turnSeconds: TurnSeconds };
-export type RummikubCommitPayload = { board: Meld[] }; // the whole proposed board
-export type RummikubTimeoutPayload = { turnNumber: number };
 
 export const RUMMIKUB_ACTIONS = {
   configure: "rummikub:configure",

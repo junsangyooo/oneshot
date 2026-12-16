@@ -15,7 +15,6 @@ import type { LiarCategoryId } from "./liarCategories";
 
 // No lobby options (configured in-game). Kept as an empty object for the catalog.
 export type LiarOptions = Record<string, never>;
-export const defaultLiarOptions: LiarOptions = {};
 
 export type LiarPhase = "setup" | "reveal";
 

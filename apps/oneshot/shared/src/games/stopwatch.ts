@@ -65,7 +65,6 @@ export type StopwatchPlayerPublic = {
   skipped: boolean;
 };
 
-
 export type StopwatchPublicState = {
   phase: StopwatchPhase;
   mode: StopwatchMode;
@@ -75,12 +74,6 @@ export type StopwatchPublicState = {
   runsNeeded: number;
   players: StopwatchPlayerPublic[]; // seat order
   stopped: boolean;
-};
-
-
-export type StopwatchStopPayload = {
-  /** the client's own measurement; omitted after a reload mid-run */
-  elapsedMs?: number;
 };
 
 export const STOPWATCH_ACTIONS = {

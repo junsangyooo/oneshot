@@ -561,7 +561,7 @@ describe("STALE_ACTION", () => {
 
   it("turns a failed action aimed at an older game state into STALE_ACTION", () => {
     const h = createRoomHarness("ABCDE");
-    const { host, guest } = startDice(h);
+    const { host } = startDice(h);
     const seqBefore = h.core.toState().activeGame?.actionSeq ?? 0;
     sendAction(h, host.playerId, "dice:roll");
     expect(h.core.toState().activeGame?.actionSeq).toBeGreaterThan(seqBefore);
@@ -985,12 +985,12 @@ describe("race games: watching boards", () => {
     const late = joinRoom(h, "late"); // joins mid-game → spectator
     expect(Object.keys(h.core.toState().spectators ?? {})).toContain(late.playerId);
     // the spectator is offered the boards to watch; a seated solver gets only their own
-    expect(h.core.getPrivateStateFor(late.playerId)).toMatchObject({ watch: { boards: expect.any(Object) } });
+    expect(h.core.getPrivateStateFor(late.playerId)).toHaveProperty("watch.boards");
     expect(h.core.getPrivateStateFor(b.playerId)).toMatchObject({ watch: null });
 
     // a gives up → a watches
     sendAction(h, a.playerId, "loop:giveUp");
-    expect(h.core.getPrivateStateFor(a.playerId)).toMatchObject({ watch: { boards: expect.any(Object) } });
+    expect(h.core.getPrivateStateFor(a.playerId)).toHaveProperty("watch.boards");
 
     h.privates.length = 0;
     sendAction(h, b.playerId, "loop:set", { changes: [{ e: 0, v: 1 }] });

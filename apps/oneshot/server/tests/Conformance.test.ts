@@ -5,6 +5,7 @@ import { gameCatalog, GOMOKU_SIZE } from "@oneshot/shared";
 import { getGameModule } from "../src/games/registry";
 import { createRoomHarness, joinRoom } from "./helpers/room";
 import type { RoomHarness } from "./helpers/room";
+import type * as RandomizerModule from "../src/core/Randomizer";
 
 // S8 — one conformance suite for every playable game, through the real room.
 //
@@ -25,7 +26,7 @@ import type { RoomHarness } from "./helpers/room";
 let seedCounter = 0;
 let fixedSeed: string | null = null;
 vi.mock("../src/core/Randomizer", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../src/core/Randomizer")>();
+  const original = await importOriginal<typeof RandomizerModule>();
   return {
     ...original,
     createRandomSeed: () => fixedSeed ?? `conformance-${(seedCounter += 1)}`,
@@ -41,6 +42,8 @@ afterEach(() => {
   fixedSeed = null;
 });
 
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment --
+   one bot table reads every game's own public / private state shape */
 type Pub = Record<string, any>;
 type Ctx = { pub: Pub; priv: any; playerId: string; isHost: boolean; step: number; seated: string[] };
 /** A game action, or one of the room's end-vote messages ("room:proposeEnd",
@@ -213,7 +216,7 @@ type Table = {
 };
 
 const state = (t: Table): PartyRoomState => t.h.core.toState();
-const pubOf = (t: Table): Pub => (state(t).activeGame?.publicState ?? {}) as Pub;
+const pubOf = (t: Table): Pub => (state(t).activeGame?.publicState ?? {});
 const phaseOf = (t: Table): string => String(pubOf(t).phase ?? "-");
 const seatedOf = (t: Table): string[] => [...(state(t).activeGame?.playerIds ?? [])];
 const hostOf = (t: Table): string => {

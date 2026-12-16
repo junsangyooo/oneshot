@@ -3,6 +3,7 @@ import type { ChessPublicState, DicePublicState, PartyRoomState, SudokuPublicSta
 import { CHESS_ACTIONS, DICE_ACTIONS } from "@oneshot/shared";
 import { DiceModule } from "../src/games/dice/DiceModule";
 import { MAX_ROOM_MEMBERS } from "../src/rooms/PartyRoomCore";
+import type { AlloutCore } from "../src/games/allout/alloutCore";
 import { createRoomHarness, joinRoom, lastErrorCode, sendAction, startRoomGame } from "./helpers/room";
 
 // Protocol 3 on the room: game:ack (S5), no-op / duplicate → STALE_ACTION (S4),
@@ -107,7 +108,7 @@ describe("S4 the seat floor: fewer seats than the game needs ends it", () => {
     startRoomGame(h, host.playerId, "allout");
     sendAction(h, host.playerId, "allout:configure", { totalRounds: 3, bankruptcyOn: false, bankruptcyLimit: 15, turnSeconds: 0 });
     // score a round through the engine-level path: the host empties a hand
-    const module = (h.core as unknown as { activeGame: { forTest_core(): import("../src/games/allout/alloutCore").AlloutCore } }).activeGame;
+    const module = (h.core as unknown as { activeGame: { forTest_core(): AlloutCore } }).activeGame;
     const core = module.forTest_core();
     core.forTest_setTop({ id: "top", kind: "number", color: "red", value: 7 }, "red");
     core.forTest_setTurn(host.playerId);
@@ -330,7 +331,7 @@ describe("S9 room:forfeit", () => {
     startRoomGame(race, r1.playerId, "sudoku", { difficulty: "easy" });
     race.core.handleMessage(r2.playerId, { type: "room:forfeit" });
     expect(race.core.toState().players[r2.playerId]).toBeDefined(); // still seated
-    expect(race.core.getPrivateStateFor(r2.playerId)).toMatchObject({ watch: expect.any(Object) });
+    expect(race.core.getPrivateStateFor(r2.playerId)).toHaveProperty("watch.boards");
   });
 
   it("the floor applies: a two-seat allout forfeit ends the game for the one who stayed", () => {

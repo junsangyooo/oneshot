@@ -86,7 +86,7 @@ describe("DiceModule", () => {
     const { module, players, host } = startGame(2);
     expect(module.getPublicState().mode).toBe("sum");
     for (const bad of ["times", 1, null, { mode: "product" }]) {
-      expect(act(module, host.id, DICE_ACTIONS.configure, { totalRounds: 2, mode: bad }, true), String(bad)).toMatchObject({
+      expect(act(module, host.id, DICE_ACTIONS.configure, { totalRounds: 2, mode: bad }, true), JSON.stringify(bad)).toMatchObject({
         ok: false,
         code: "INVALID_ACTION",
       });

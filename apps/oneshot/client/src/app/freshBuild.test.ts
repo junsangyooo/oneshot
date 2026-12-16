@@ -8,14 +8,14 @@ describe("loadNeededChunk", () => {
 
   it("loaded at once: no reload", async () => {
     const reload = vi.fn();
-    expect(await loadNeededChunk(async () => true, { reload, wait: noWait })).toBe(true);
+    expect(await loadNeededChunk(() => Promise.resolve(true), { reload, wait: noWait })).toBe(true);
     expect(reload).not.toHaveBeenCalled();
   });
 
   it("one failed fetch then success (network blip): no reload", async () => {
     const reload = vi.fn();
     const results = [false, true];
-    const load = vi.fn(async () => results.shift()!);
+    const load = vi.fn(() => Promise.resolve(results.shift()!));
     expect(await loadNeededChunk(load, { reload, wait: noWait })).toBe(true);
     expect(load).toHaveBeenCalledTimes(2);
     expect(reload).not.toHaveBeenCalled();
@@ -23,7 +23,7 @@ describe("loadNeededChunk", () => {
 
   it("fails twice (the file is gone after a deploy): reloads once", async () => {
     const reload = vi.fn();
-    const load = vi.fn(async () => false);
+    const load = vi.fn(() => Promise.resolve(false));
     expect(await loadNeededChunk(load, { reload, wait: noWait })).toBe(false);
     expect(load).toHaveBeenCalledTimes(2);
     expect(reload).toHaveBeenCalledTimes(1);

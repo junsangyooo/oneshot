@@ -309,7 +309,7 @@ describe("UpstageModule — early-end vote", () => {
   });
 
   it("any player can advance draw -> hand 1 and handEnd -> next hand", () => {
-    const { module, host, players, vote } = startGame(4, "advance");
+    const { module, host, players } = startGame(4, "advance");
     act(module, host.id, UPSTAGE_ACTIONS.configure, { penalty: false, totalHands: 5 }, true);
     expect(module.getPublicState().phase).toBe("draw");
     expect(act(module, players[2]!.id, UPSTAGE_ACTIONS.startHand)).toMatchObject({ ok: true });

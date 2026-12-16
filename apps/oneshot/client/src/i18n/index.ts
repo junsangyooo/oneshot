@@ -2215,9 +2215,6 @@ export const fmt = (template: string, vars: Record<string, string | number>): st
 /** Korean topic particle for a word: 은 after a final consonant, 는 otherwise */
 export const topicParticle = (word: string): string => josa(word, "은/는");
 
-/** Korean subject particle: 이 after a final consonant, 가 otherwise */
-export const subjectParticle = (word: string): string => josa(word, "이/가");
-
 /** raw lookup without the hook (undefined when the key is missing) */
 export const lookup = (lang: Lang, key: string): string | undefined => DICTS[lang][key];
 

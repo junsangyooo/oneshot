@@ -159,7 +159,7 @@ describe("RouletteModule", () => {
   });
 
   it("exposes no private data (public state is the whole truth)", () => {
-    const { module, players, host } = startAtClock(3, 0);
+    const { module, players } = startAtClock(3, 0);
     expect("getStateFor" in module).toBe(false); // the room sends no private messages
     advanceTo(ROULETTE_SPIN_MS);
     for (const p of players) reveal(module, p.id);

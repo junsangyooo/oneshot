@@ -1,4 +1,5 @@
 import { readRoomCodeFromReconnectToken } from "@oneshot/shared";
+import { routeRoomCode } from "../lobby/roomCode";
 
 /* A token a resume on another device pushed out of its seat is kept as
    `oneshot.reclaimToken` (it may take the seat back: join option reclaim). The
@@ -12,6 +13,5 @@ export const reclaimOfferFor = (reclaimToken: string | null, pathname: string): 
   const roomCode = readRoomCodeFromReconnectToken(reclaimToken)?.toUpperCase();
   if (!roomCode) return null;
   if (pathname === "/" || pathname === "") return roomCode;
-  const route = pathname.match(/^\/r\/([A-Za-z0-9]{4,6})\/?$/)?.[1]?.toUpperCase();
-  return route === roomCode ? roomCode : null;
+  return routeRoomCode(pathname) === roomCode ? roomCode : null;
 };

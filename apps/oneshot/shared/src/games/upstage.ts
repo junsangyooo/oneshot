@@ -51,7 +51,6 @@ export type UpstagePlayerPublic = {
   passed: boolean; // has passed since the last play in the current trick
 };
 
-
 export const UPSTAGE_DEAL_WINDOW_MS = 5000;
 // Beat before the server passes for a player who cannot beat the pile. Kept
 // longer than the old client-side auto-pass (~1.3s) so a screen that still
@@ -120,18 +119,6 @@ export type UpstagePrivateState = {
   /** My answer inside the window (null = not answered). */
   declared: boolean | null;
 };
-
-// --- action payloads (carried on { type: "game:action"; action: GameAction }) ---
-
-export type UpstageConfigurePayload = {
-  penalty: boolean;
-  totalHands: number; // clamped to [UPSTAGE_HANDS_MIN, UPSTAGE_HANDS_MAX]
-  turnSeconds?: TurnSecondsOption; // omitted = DEFAULT_TURN_SECONDS (60)
-};
-
-export type UpstagePlayPayload = { cards: string[] }; // card ids
-export type UpstageTaxReturnPayload = { cards: string[] }; // card ids to give back
-export type UpstageDeclarePayload = { revolt: boolean };
 
 export const UPSTAGE_ACTIONS = {
   configure: "upstage:configure",

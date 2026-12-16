@@ -51,7 +51,6 @@ export type DicePlayerPublic = {
   pipTotal: number; // sum of every pip rolled so far — the rank-sum tiebreaker (higher wins), in either mode
 };
 
-
 export type DicePublicState = {
   phase: DicePhase;
   roundNumber: number; // 1-based; 0 during setup
@@ -61,15 +60,6 @@ export type DicePublicState = {
   waitingOn: string[]; // connected players who have not rolled yet (rolling phase)
   lastRoundRanking: string[] | null; // resolved round order, rank 1 first (ties by seat)
 };
-
-
-// --- action payloads (carried on { type: "game:action"; action: GameAction }) ---
-
-export type DiceConfigurePayload = {
-  totalRounds: number; // clamped to [DICE_ROUNDS_MIN, DICE_ROUNDS_MAX]
-  mode?: DiceMode; // missing = "sum"; anything else is refused
-};
-
 
 export const DICE_ACTIONS = {
   configure: "dice:configure",

@@ -71,7 +71,7 @@ const open = (make: Case["make"], count: number) => {
 
 describe.each(cases)("$name end vote", ({ make }) => {
   it("C2: a kicked proposer never stays behind an open vote", () => {
-    const { m, ids, v } = open(make, 5);
+    const { ids, v } = open(make, 5);
     expect(v.propose(ids[1]!)).toMatchObject({ ok: true });
     expect(v.state().endVote?.proposedBy).toBe(ids[1]);
     v.remove(ids[1]!);
@@ -95,7 +95,7 @@ describe.each(cases)("$name end vote", ({ make }) => {
   });
 
   it("a dropped voter cannot deadlock it and a rejected vote starts the cooldown", () => {
-    const { m, ids, v } = open(make, 4);
+    const { ids, v } = open(make, 4);
     v.propose(ids[0]!);
     v.vote(ids[1]!, false);
     v.vote(ids[2]!, false); // can no longer pass → rejected

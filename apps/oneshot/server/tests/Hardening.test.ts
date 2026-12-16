@@ -270,7 +270,7 @@ describe("prototype pollution — client-supplied ids only match OWN members", (
     for (const hostile of HOSTILE_IDS) {
       const h = createRoomHarness("ABCDE");
       const host = joinRoom(h, "host").playerId;
-      joinRoom(h, "guest").playerId;
+      joinRoom(h, "guest");
 
       for (const sitOut of [true, false]) {
         h.core.handleMessage(host, { type: "room:sitOut", sitOut, playerId: hostile });

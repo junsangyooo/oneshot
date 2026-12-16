@@ -24,6 +24,7 @@ import { createSeatClaims, shouldYieldSeat, yielded } from "./seatClaims";
 import { exclusive, runSeatLoop } from "./seatLoop";
 import type { AttemptOutcome, SeatLoop, SeatLoopResult } from "./seatLoop";
 import { storage } from "./storage";
+import { routeRoomCode } from "../lobby/roomCode";
 
 const tokenRoom = (token: string): string | null => readRoomCodeFromReconnectToken(token)?.toUpperCase() ?? null;
 const sameRoom = (a: string, b: string): boolean => {
@@ -31,8 +32,8 @@ const sameRoom = (a: string, b: string): boolean => {
   return room !== null && room === tokenRoom(b);
 };
 /** the address is another room's invite link than the stored seat's room */
-export const linkedElsewhere = (token: string, pathname: string): boolean => {
-  const linked = pathname.match(/^\/r\/([A-Za-z0-9]{4,6})\/?$/)?.[1]?.toUpperCase();
+const linkedElsewhere = (token: string, pathname: string): boolean => {
+  const linked = routeRoomCode(pathname);
   return !!linked && linked !== tokenRoom(token);
 };
 

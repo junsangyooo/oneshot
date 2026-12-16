@@ -3,7 +3,6 @@ import type { GameAction, GameResult } from "@oneshot/shared";
 import {
   AVATAR_IDS,
   normalizeNickname,
-  SKIP_DISCONNECTED_GRACE_MS,
   SKIP_UNRESPONSIVE_GRACE_MS,
 } from "@oneshot/shared";
 import { CLOUDFLARE_CIDRS, createClientIpResolver, parseCidrList } from "../src/core/clientIp";

@@ -66,15 +66,6 @@ export type KingCustomEntry =
   | { kind: "preset"; missionId: string }
   | { kind: "custom"; text: string; slots: 1 | 2 };
 
-export type KingGameConfigurePayload = {
-  mode: KingGameMode;
-  customMissions?: KingCustomEntry[]; // required & non-empty when mode === "custom"
-};
-
-export type KingGameRevealPayload = {
-  targetNumbers: number[]; // length must equal the pending mission's slots
-};
-
 // Bounds for host-typed custom missions (shared by client + server validation).
 export const KING_CUSTOM_TEXT_MIN = 2;
 export const KING_CUSTOM_TEXT_MAX = 120;

@@ -46,7 +46,6 @@ export type LoopPlayerPublic = {
   progress: number | null;
 };
 
-
 export type LoopPublicState = {
   phase: LoopPhase;
   size: number; // n
@@ -93,7 +92,6 @@ export type LoopSpectatorState = { watch: LoopWatch };
 export const loopEdgeCount = (n: number): number => 2 * n * (n + 1);
 export const loopHEdge = (n: number, r: number, c: number): number => r * n + c;
 export const loopVEdge = (n: number, r: number, c: number): number => (n + 1) * n + r * (n + 1) + c;
-export const loopIsHorizontal = (n: number, e: number): boolean => e < (n + 1) * n;
 
 /** the two dots of an edge */
 export const loopEdgeDots = (n: number, e: number): [number, number] => {

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { HomeScreen } from "../lobby/HomeScreen";
 import { JoinScreen } from "../lobby/JoinScreen";
+import { routeRoomCode } from "../lobby/roomCode";
 import { RoomScreen } from "../room/RoomScreen";
 import { ResultsScreen } from "../room/ResultsScreen";
 import { manifestOf } from "../games/manifests";
@@ -71,13 +72,10 @@ export const App = () => {
   useKeyboardInset();
 
   const path = window.location.pathname;
-  const routeRoomCode = useMemo(() => {
-    const match = path.match(/^\/r\/([A-Za-z0-9]{4,6})\/?$/);
-    return match?.[1]?.toUpperCase() ?? "";
-  }, [path]);
+  const routeCode = routeRoomCode(path);
   const isStatesRoute = path === "/_states";
   const isFrameRoute = path === "/_frame";
-  const isKnownRoute = path === "/" || routeRoomCode.length > 0;
+  const isKnownRoute = path === "/" || routeCode.length > 0;
 
   const goHome = () => {
     clearScreenError();
@@ -85,7 +83,7 @@ export const App = () => {
   };
 
   // Invite links / QR scans land on a focused join page, not the full home.
-  let screen = routeRoomCode ? <JoinScreen roomCode={routeRoomCode} /> : <HomeScreen />;
+  let screen = routeCode ? <JoinScreen roomCode={routeCode} /> : <HomeScreen />;
   if (isStatesRoute) {
     screen = <StatesGallery />;
   } else if (isFrameRoute) {

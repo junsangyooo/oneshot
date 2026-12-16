@@ -609,15 +609,15 @@ describe("kinggame — host-skip hooks", () => {
 describe("end vote tally — 찬성 n / 접속 N · 과반 m (connected base)", () => {
   type AnyModule = GameModule<unknown, unknown, unknown>;
   const cases: Array<{ name: string; make: () => AnyModule }> = [
-    { name: "upstage", make: () => startUpstage(5).module as AnyModule },
-    { name: "allout", make: () => startAllout(5).module as AnyModule },
+    { name: "upstage", make: () => startUpstage(5).module },
+    { name: "allout", make: () => startAllout(5).module },
     {
       name: "rummikub",
       make: () => {
         const module = new RummikubModule();
         module.start({ players: makePlayers(5, "p", 0), options: {}, randomSeed: "vote-rk" });
         act(module, "p0", RUMMIKUB_ACTIONS.configure, { turnSeconds: 0 }, true);
-        return module as AnyModule;
+        return module;
       },
     },
     {
@@ -628,7 +628,7 @@ describe("end vote tally — 찬성 n / 접속 N · 과반 m (connected base)", 
         act(module, "p0", DICE_ACTIONS.configure, { totalRounds: 3 }, true);
         for (let i = 0; i < 5; i += 1) act(module, `p${i}`, DICE_ACTIONS.roll);
         act(module, "p0", DICE_ACTIONS.nextRound); // votes open from round 2
-        return module as AnyModule;
+        return module;
       },
     },
   ];
