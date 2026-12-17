@@ -83,7 +83,7 @@ const InviteButtons = ({ roomCode, stacked = false }: { roomCode: string; stacke
           className="invite-share"
           onClick={invite.share}
         >
-          {stacked ? t("lobby.shareLong") : t("lobby.share")}
+          {t("lobby.share")}
         </Button>
       ) : null}
     </div>
