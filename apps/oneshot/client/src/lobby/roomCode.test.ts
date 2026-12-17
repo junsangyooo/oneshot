@@ -3,11 +3,11 @@ import { parseRoomCode } from "./roomCode";
 
 describe("parseRoomCode", () => {
   it("takes the code out of a pasted invite link", () => {
-    expect(parseRoomCode("https://oneshot.jsyoo.dev/r/QTEL", 4)).toEqual({ code: "QTEL", fromLink: true });
-    expect(parseRoomCode("oneshot.jsyoo.dev/r/qwer", 4)).toEqual({ code: "QWER", fromLink: true });
-    expect(parseRoomCode("OneShot 방 QTEL https://oneshot.jsyoo.dev/r/QTEL?x=1", 4).code).toBe("QTEL");
+    expect(parseRoomCode("https://oneshot.ai-sandbox.io/r/QTEL", 4)).toEqual({ code: "QTEL", fromLink: true });
+    expect(parseRoomCode("oneshot.ai-sandbox.io/r/qwer", 4)).toEqual({ code: "QWER", fromLink: true });
+    expect(parseRoomCode("OneShot 방 QTEL https://oneshot.ai-sandbox.io/r/QTEL?x=1", 4).code).toBe("QTEL");
     // pasted over what was already typed
-    expect(parseRoomCode("ABhttps://oneshot.jsyoo.dev/r/QTEL", 4).code).toBe("QTEL");
+    expect(parseRoomCode("ABhttps://oneshot.ai-sandbox.io/r/QTEL", 4).code).toBe("QTEL");
   });
 
   it("accepts the code as the lobby shows it, or with stray spaces", () => {

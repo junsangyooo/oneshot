@@ -3,7 +3,7 @@
 > **A web-first realtime party game hub — friends gather in one room and hot-swap between drinking/party games.**
 > Gather with a single room code (or link/QR), the host picks a game and starts it, and when it ends everyone returns to the room to pick the next one.
 
-🎮 **Live**: [oneshot.jsyoo.dev](https://oneshot.jsyoo.dev)
+🎮 **Live**: [oneshot.ai-sandbox.io](https://oneshot.ai-sandbox.io)
 
 | | |
 |---|---|
@@ -186,9 +186,9 @@ Only the `config` modules read env (no direct `process.env` / `import.meta.env` 
 
 | Variable | Default (dev) | Production example |
 |---|---|---|
-| `VITE_PUBLIC_ORIGIN` | http://localhost:5173 | https://oneshot.jsyoo.dev |
-| `VITE_WS_URL` | ws://localhost:2567 | wss://oneshot.jsyoo.dev |
-| `VITE_API_URL` | http://localhost:2567 | https://oneshot.jsyoo.dev |
+| `VITE_PUBLIC_ORIGIN` | http://localhost:5173 | https://oneshot.ai-sandbox.io |
+| `VITE_WS_URL` | ws://localhost:2567 | wss://oneshot.ai-sandbox.io |
+| `VITE_API_URL` | http://localhost:2567 | https://oneshot.ai-sandbox.io |
 | `VITE_ROOM_CODE_LENGTH` | 4 | 4 (cells in the room-code field; must equal the server's `ROOM_CODE_LENGTH`) |
 
 > If unset, the client infers from the browser location (https → wss). That works, but explicit values are recommended in production.
@@ -200,17 +200,17 @@ Only the `config` modules read env (no direct `process.env` / `import.meta.env` 
 The deployable unit is **one component**: a single Node server serves both the game (WebSocket) and the static client (`client/dist`).
 **"Just point DNS" is not enough** — you need a reverse proxy (WebSocket upgrade), TLS, and process daemonization.
 
-Current production: **Oracle Cloud VM + Docker + Caddy + Cloudflare** → [oneshot.jsyoo.dev](https://oneshot.jsyoo.dev)
+Current production: **Oracle Cloud VM + Docker + nginx + Cloudflare** → [oneshot.ai-sandbox.io](https://oneshot.ai-sandbox.io)
 
 1. **Prepare env** — Docker reads a single `apps/oneshot/.env` (`env_file: ../.env` in `ops/docker-compose.yml`). Combine server + client variables:
    ```bash
    # apps/oneshot/.env
    NODE_ENV=production
-   PUBLIC_ORIGIN=https://oneshot.jsyoo.dev
+   PUBLIC_ORIGIN=https://oneshot.ai-sandbox.io
    SESSION_SECRET=<strong 32+ char secret>
-   VITE_PUBLIC_ORIGIN=https://oneshot.jsyoo.dev
-   VITE_WS_URL=wss://oneshot.jsyoo.dev
-   VITE_API_URL=https://oneshot.jsyoo.dev
+   VITE_PUBLIC_ORIGIN=https://oneshot.ai-sandbox.io
+   VITE_WS_URL=wss://oneshot.ai-sandbox.io
+   VITE_API_URL=https://oneshot.ai-sandbox.io
    ```
 2. **Build & run** (Docker)
    ```bash
@@ -218,15 +218,10 @@ Current production: **Oracle Cloud VM + Docker + Caddy + Cloudflare** → [onesh
    docker compose -f ops/docker-compose.yml up -d --build   # :2567, restart=unless-stopped
    ```
    (Without Docker: `corepack pnpm install --frozen-lockfile && corepack pnpm -r build && node server/dist/index.js`)
-3. **Caddy reverse proxy** — handles the WebSocket upgrade automatically and takes care of TLS.
-   ```
-   oneshot.jsyoo.dev {
-     reverse_proxy localhost:2567
-   }
-   ```
+3. **nginx reverse proxy** — copy `ops/nginx.oneshot.conf.example` to `/etc/nginx/sites-available/oneshot`, link it into `sites-enabled`, then `nginx -t && systemctl reload nginx`. It passes the WebSocket upgrade through and uses Cloudflare Origin CA certificates; the old address `oneshot.jsyoo.dev` redirects to the new one.
 4. Open 80/443 in the **Oracle security group**.
-5. **Cloudflare**: A record → the Oracle public IP, SSL/TLS mode **Full**.
-6. Verify: `curl https://oneshot.jsyoo.dev/healthz` → `{"ok":true,...}`
+5. **Cloudflare**: A record (proxied) → the Oracle public IP, SSL/TLS mode **Full**.
+6. Verify: `curl https://oneshot.ai-sandbox.io/healthz` → `{"ok":true,...}`
 
 Pre-deploy checklist:
 - [ ] `SESSION_SECRET` replaced / `NODE_ENV=production`

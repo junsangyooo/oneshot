@@ -10,4 +10,4 @@ REMOTE_DIR="${ONESHOT_DEPLOY_DIR:-~/apps/oneshot}"
 
 echo "==> Deploying to ${SSH_HOST}:${REMOTE_DIR}"
 ssh "$SSH_HOST" "cd ${REMOTE_DIR}/apps/oneshot && git pull --ff-only && docker compose -f ops/docker-compose.yml up -d --build && docker image prune -f"
-echo "==> Done. Verify: curl -s https://oneshot.jsyoo.dev/healthz"
+echo "==> Done. Verify: curl -s https://oneshot.ai-sandbox.io/healthz"

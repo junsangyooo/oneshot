@@ -1,15 +1,47 @@
-# Reverse proxy for oneshot.jsyoo.dev → the Docker container (loopback :2567).
-# Copy to /etc/nginx/sites-available/oneshot on the host, symlink into
-# sites-enabled, then `nginx -t && systemctl reload nginx`.
+# Reverse proxy for oneshot.ai-sandbox.io → the Docker container (loopback :2567).
+# The old address oneshot.jsyoo.dev answers with a permanent redirect so links
+# shared before the move keep working.
 #
-# TLS here uses a Cloudflare Origin CA certificate (DNS record proxied through
-# Cloudflare, SSL/TLS mode = Full). Swap ssl_certificate/ssl_certificate_key
-# for your own cert paths if migrating away from that setup.
+# TLS uses Cloudflare Origin CA certificates (DNS records proxied through
+# Cloudflare): *.ai-sandbox.io for the game, *.jsyoo.dev for the old address.
 
 server {
     listen 80;
+    server_name oneshot.ai-sandbox.io;
+    return 301 https://oneshot.ai-sandbox.io$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name oneshot.ai-sandbox.io;
+
+    ssl_certificate     /etc/nginx/ssl/ai-sandbox-origin.pem;
+    ssl_certificate_key /etc/nginx/ssl/ai-sandbox-origin.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:2567;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;   # WebSocket upgrade — required by Colyseus
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;   # long-lived game session websockets
+    }
+}
+
+# the old address: every path moves to the new one
+server {
+    listen 80;
     server_name oneshot.jsyoo.dev;
-    return 301 https://$host$request_uri;
+    return 301 https://oneshot.ai-sandbox.io$request_uri;
 }
 
 server {
@@ -21,24 +53,5 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers HIGH:!aNULL:!MD5;
 
-    # No add_header for security headers here: the app (helmet) already sends
-    # X-Frame-Options, X-Content-Type-Options, Referrer-Policy and the CSP.
-    # Sending them twice gave browsers two conflicting Referrer-Policy values.
-
-    location / {
-        proxy_pass http://127.0.0.1:2567;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;   # WebSocket upgrade — required by Colyseus
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        # The app trusts only private hops (this proxy, the Docker bridge), so the
-        # last address it sees here is $remote_addr = the Cloudflare edge. It then
-        # believes CF-Connecting-IP (forwarded as-is) ONLY when that address is in
-        # Cloudflare's ranges — the room-creation limit is keyed on the result.
-        # Do not strip CF-Connecting-IP, and do not replace this with a fixed value.
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 3600s;   # long-lived game session websockets
-    }
+    return 301 https://oneshot.ai-sandbox.io$request_uri;
 }
