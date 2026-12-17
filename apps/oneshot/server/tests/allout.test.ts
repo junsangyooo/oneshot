@@ -577,7 +577,7 @@ describe("allout stall, away seats, conservation, ties (QA regressions)", () => 
 });
 
 describe("allout draw: an unplayable card moves the turn on, a playable one brings its siblings", () => {
-  it("passes at once when the drawn card cannot be played (count only, flagged passed)", () => {
+  it("passes at once when the drawn card cannot be played (the public state shows a count only)", () => {
     const core = setupCore(3);
     core.forTest_setTop(N("top", "red", 7), "red");
     core.forTest_setTurn("p0");
@@ -585,7 +585,7 @@ describe("allout draw: an unplayable card moves the turn on, a playable one brin
     core.forTest_stackDraw([N("dead", "green", 9)]);
     expect(core.draw("p0").ok).toBe(true);
     const pub = core.getPublicState();
-    expect(pub).toMatchObject({ currentTurnPlayerId: "p1", drawnPendingPlayerId: null, lastDraw: { playerId: "p0", count: 1, passed: true } });
+    expect(pub).toMatchObject({ currentTurnPlayerId: "p1", drawnPendingPlayerId: null, lastDraw: { playerId: "p0", count: 1 } });
     expect(core.getStateFor("p0")).toMatchObject({ drawnCardId: null });
     expect(core.getStateFor("p0").hand.map((c) => c.id).sort()).toEqual(["dead", "mine"]);
     expect(JSON.stringify(pub)).not.toContain("dead");

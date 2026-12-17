@@ -90,8 +90,7 @@ export type AlloutPublicState = {
   // can fly cards seat↔pile. `seq` bumps on each event to detect "new". lastPlay's
   // cardIds already live on the public discard pile; lastDraw exposes only the count.
   lastPlay: { byPlayerId: string; cardIds: string[]; seq: number } | null;
-  /** `passed`: the drawn card could not be played, so the turn moved on at once */
-  lastDraw: { playerId: string; count: number; seq: number; passed?: boolean } | null;
+  lastDraw: { playerId: string; count: number; seq: number } | null;
   /** who played an Exchange and is now naming the next colour (their new hand in view) */
   colorPendingPlayerId: string | null;
   // --- added ---

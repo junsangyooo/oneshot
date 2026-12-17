@@ -351,7 +351,6 @@ export class AlloutCore {
     if (!this.hasLegalPlay(playerId)) {
       // the drawn card cannot be played: the turn moves on at once
       this.drawnPending = null;
-      this.lastDraw = { playerId, count: 1, seq: this.moveSeq, passed: true };
       this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       this.checkRoundOver();
       this.armTurn();

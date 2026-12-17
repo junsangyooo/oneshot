@@ -20,7 +20,7 @@ import {
   DEFAULT_TURN_SECONDS,
 } from "@oneshot/shared";
 import { fmt, useLangStore, useT } from "../../i18n";
-import { Button, Chip, Sheet, Stepper, Toggle } from "../../ui/kit";
+import { Button, Sheet, Stepper, Toggle } from "../../ui/kit";
 import { useLatest } from "../../ui/useLatest";
 import { resultMarks } from "../resultMarks";
 import {
@@ -178,27 +178,8 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     }
   });
 
-  // my drawn card could not be played, so the server moved the turn on: say so
-  // (once per draw, not on a reload, and not when the turn timer drew for me)
-  // (the timer's draw arrives in the same update as its lastAuto, which has its own toast)
-  const drawSeq = pub?.lastDraw?.seq ?? null;
-  const autoSeq = pub?.lastAuto?.seq ?? null;
-  const seenDraw = useRef<{ draw: number | null; auto: number | null } | null>(null);
-  useEffect(() => {
-    const prev = seenDraw.current;
-    seenDraw.current = { draw: drawSeq, auto: autoSeq };
-    const { pub, currentPlayerId, t } = feedLive.current;
-    const last = pub?.lastDraw;
-    if (!prev || drawSeq === null || prev.draw === drawSeq || !last?.passed || last.playerId !== currentPlayerId) return;
-    if (autoSeq !== prev.auto && pub?.lastAuto?.playerId === currentPlayerId) return;
-    notify(t("allout.toast.drawnPass"));
-  }, [drawSeq, autoSeq, feedLive]);
-
-  // the drawn card is the one being decided: it starts out picked
+  // the card just drawn: only it is raised at first; picking it raises what can go with it
   const drawnId = drawn ? (drawnCard?.id ?? null) : null;
-  useEffect(() => {
-    if (drawnId) setSelected([drawnId]);
-  }, [drawnId]);
 
   const frame = { gameId: "allout" as const, roomState, currentPlayerId, className: "scr--allout" };
   if (!pub) return <GameFrame {...frame} status={{ title: t("frame.loading") }} loading />;
@@ -345,8 +326,8 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const need = topWord ? fmt(t("allout.s.needBoth"), { color: colorName, value: topWord }) : colorName;
   const whyNot = (): string =>
     drawn ? t("allout.lock.drawn") : underAttack ? t("allout.lock.attack") : fmt(t("allout.lock.match"), { need });
-  const opens = (card: TCard): boolean =>
-    drawn ? !!drawnCard && (card.id === drawnCard.id || compatible(card, drawnCard)) : startable(card);
+  // after a draw a play starts with the drawn card (the others can only join it)
+  const opens = (card: TCard): boolean => (drawn ? card.id === drawnId : startable(card));
   const onTapCard = (card: TCard) => {
     if (!acting || picking) return;
     if (selected.includes(card.id)) {
@@ -559,7 +540,15 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                 {/* a colour-changing card takes the colour that was named */}
                 {/* (not while an Exchange's colour is still being named) */}
                 {topCard ? (
-                  <AlloutCardFace key={topCard.id} card={topCard} chosen={pub.colorPendingPlayerId ? undefined : pub.top?.color} size="table" className="ao-top" />
+                  <span className="ao-topwrap">
+                    <AlloutCardFace key={topCard.id} card={topCard} chosen={pub.colorPendingPlayerId ? undefined : pub.top?.color} size="table" className="ao-top" />
+                    {/* the stacked attack: a big "+n" that pops on the pile each time it grows */}
+                    {underAttack ? (
+                      <span key={pending} className="ao-attack" role="img" aria-label={fmt(t("allout.attack"), { n: pending })}>
+                        +{pending}
+                      </span>
+                    ) : null}
+                  </span>
                 ) : null}
               </div>
               <div className="ao-chips">
@@ -571,11 +560,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                 >
                   <DirectionIcon clockwise={pub.direction === 1} />
                 </span>
-                {underAttack ? (
-                  <Chip kind="warning" icon="warning" className="ao-attack">
-                    {fmt(t("allout.attack"), { n: pending })}
-                  </Chip>
-                ) : null}
               </div>
             </Center>
           </div>
