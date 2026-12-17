@@ -99,7 +99,7 @@ export const FrameGallery = () => {
       side={query.get("side") === "1" ? <div className="gallery-side">1. e4 e5 2. Nf3 Nc6</div> : undefined}
       endVote={
         query.get("vote") === "1"
-          ? { agree: 2 + (vote ? 1 : 0), connected: n - 1, needed: Math.floor((n - 1) / 2) + 1, voted: vote !== null, onVote: setVote }
+          ? { agree: 2 + (vote ? 1 : 0), reject: vote === false ? 1 : 0, connected: n - 1, needed: Math.floor((n - 1) / 2) + 1, voted: vote !== null, onVote: setVote }
           : null
       }
       dock={

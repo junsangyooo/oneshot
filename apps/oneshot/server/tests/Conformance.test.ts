@@ -88,10 +88,12 @@ const SPECS: Spec[] = [
       const stop = step > 300 ? [{ type: "room:proposeEnd" }, { type: "room:voteEnd", payload: { agree: true } }] : [];
       return [
         ...stop,
+        // an Exchange goes down without a colour: the colour comes after the swap
         ...cardsOf(priv).map((card) => ({
           type: "allout:play",
-          payload: { cards: [card.id], chosenColor: "red", exchangeTargetId: other },
+          payload: { cards: [card.id], chosenColor: (card as { kind?: string }).kind === "exchange" ? undefined : "red", exchangeTargetId: other },
         })),
+        { type: "allout:color", payload: { color: "blue" } },
         { type: "allout:draw" },
         { type: "allout:pass" },
         { type: "allout:nextRound" },

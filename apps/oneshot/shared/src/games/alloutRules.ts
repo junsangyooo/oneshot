@@ -52,12 +52,11 @@ export const alloutSetRefusal = (set: AlloutSet, cards: AlloutCard[], table: All
   }
   if (kind === "plus4" || kind === "plus7" || kind === "exchange" || kind === "wild") return null;
   if (kind === "reflect") return refuse("리플렉트는 공격받을 때만 가능", "allout.reflectIdle");
-  if (kind === "shield") return refuse("실드는 공격받을 때만 가능", "allout.shieldIdle");
   if (kind === "number") {
     const numMatch = top.kind === "number" && top.value === set.value;
     return numMatch || colorMatch ? null : refuse("색이나 숫자 일치 필요", "allout.matchNumber");
   }
-  // plus2 / reverse as an opener
+  // plus2 / reverse / shield as an opener (an idle shield is a plain same-colour card)
   return top.kind === kind || colorMatch ? null : refuse("색이나 종류 일치 필요", "allout.matchKind");
 };
 

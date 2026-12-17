@@ -42,6 +42,8 @@ export class AlloutModule
         return this.core.nextRound(playerId);
       case ALLOUT_ACTIONS.timeout:
         return this.core.timeout();
+      case ALLOUT_ACTIONS.color:
+        return this.core.chooseColor(playerId, action.payload);
       default:
         return { ok: false, code: "INVALID_ACTION", message: "지원하지 않는 동작" };
     }

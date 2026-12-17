@@ -50,7 +50,7 @@ import {
   useHandCover,
 } from "../hand/handKit";
 import { AlloutCardFace, ColorShape, DirectionIcon } from "./AlloutCard";
-import { aroundSeats, canStart, compatible, drawnCardPlayable, handStep, isColorless } from "./rules";
+import { aroundSeats, canStart, compatible, handStep, isColorless } from "./rules";
 
 /** one shared empty hand (spectators have no private state): never a fresh [] per render */
 const NO_CARDS: TCard[] = [];
@@ -85,7 +85,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const [hint, setHint] = useState<string | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [target, setTarget] = useState<string | null>(null);
   const [covered, uncover] = useHandCover();
   const [feed, pushFeed] = useFeed();
 
@@ -102,11 +101,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     setHint(null);
     setColorOpen(false);
     setPicking(false);
-    setTarget(null);
   }, [turnSig]);
 
   // feed: what a skill card just did (the table itself shows numbers and attacks)
-  const seen = useRef<{ seq: number; myCount: number; round: string } | null>(null);
+  const seen = useRef<{ seq: number; myCount: number; round: string; pending: number } | null>(null);
   // keyed on the play sequence + my card count; everything else is read as of
   // the moment it fires (the public state changes identity on every broadcast)
   const feedLive = useLatest({ pub, currentPlayerId, seated, t });
@@ -118,13 +116,14 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     const seq = pub.lastPlay?.seq ?? 0;
     const prev = seen.current;
     const round = `${pub.phase}|${pub.roundNumber}`;
-    seen.current = { seq, myCount: handCount, round };
+    seen.current = { seq, myCount: handCount, round, pending: pub.pendingAttack };
     // only a play made while this screen watched the same round (not the deal)
     if (!prev || prev.seq === seq || prev.round !== round || !pub.top || pub.phase !== "play" || !pub.lastPlay) return;
     const kind = pub.top.card.kind;
     if (kind === "reverse") pushFeed(t("allout.feed.reverse"));
     else if (kind === "reflect") pushFeed(t("allout.feed.reflect"));
-    else if (kind === "shield") pushFeed(t("allout.feed.shield"));
+    // a shield with no attack is a plain card: only a block is news
+    else if (kind === "shield" && prev.pending > 0) pushFeed(t("allout.feed.shield"));
     else if (kind === "exchange") {
       const before = prev.myCount - (pub.lastPlay?.byPlayerId === currentPlayerId ? 1 : 0);
       pushFeed(
@@ -144,23 +143,14 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const pending = pub?.pendingAttack ?? 0;
   const underAttack = pending > 0;
   const startable = (card: TCard): boolean => canStart(card, pub?.top ?? null, activeColor, pending);
-  const exchangePartner = !!pub?.players.some((p) => p.playerId !== currentPlayerId && !p.finished && !p.bankrupt);
-  const drawnPlayable =
-    !drawn || !drawnCard ? true : drawnCardPlayable(drawnCard, hand, pub?.top ?? null, activeColor, pending, exchangePartner);
-  /* Nothing left to play → only the one move left is live (뽑기 / 받기 / 패스)
-     and every card is dimmed. Nothing moves on by itself. */
+  // I played an Exchange: my new hand is in view, the next colour is mine to name
+  const colorPick = !!inPlay && seated && pub.colorPendingPlayerId === currentPlayerId;
+  /* Nothing left to play → only the one move left is live (뽑기 / 받기) and no
+     card is raised. A drawn card the server left with me is always playable
+     (it moves the turn on when it is not). Nothing moves on by itself. */
   // (no hand yet — right after a reload — is not "nothing to play")
-  const onlyMove: "draw" | "take" | "pass" | null = !myTurn || !mine || hand.length === 0
-    ? null
-    : drawn
-      ? drawnPlayable
-        ? null
-        : "pass"
-      : hand.some(startable)
-        ? null
-        : underAttack
-          ? "take"
-          : "draw";
+  const onlyMove: "draw" | "take" | null =
+    !myTurn || !mine || hand.length === 0 || drawn || colorPick ? null : hand.some(startable) ? null : underAttack ? "take" : "draw";
 
   // what the server just did for someone (turn timer, host skip): a toast for me, one feed line for the rest
   useAutoNotice(pub?.lastAuto, (auto) => {
@@ -169,7 +159,15 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         auto.reason === "skip"
           ? t("hand.auto.skipped")
           : // an away seat is moved on without drawing
-            t(auto.kind === "pass" ? "hand.auto.timeout" : auto.kind === "take" ? "allout.toast.timeoutTake" : "allout.toast.timeout"),
+            t(
+              auto.kind === "pass"
+                ? "hand.auto.timeout"
+                : auto.kind === "take"
+                  ? "allout.toast.timeoutTake"
+                  : auto.kind === "color"
+                    ? "allout.toast.timeoutColor"
+                    : "allout.toast.timeout",
+            ),
       );
     } else {
       pushFeed(
@@ -180,8 +178,24 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     }
   });
 
+  // my drawn card could not be played, so the server moved the turn on: say so
+  // (once per draw, not on a reload, and not when the turn timer drew for me)
+  // (the timer's draw arrives in the same update as its lastAuto, which has its own toast)
+  const drawSeq = pub?.lastDraw?.seq ?? null;
+  const autoSeq = pub?.lastAuto?.seq ?? null;
+  const seenDraw = useRef<{ draw: number | null; auto: number | null } | null>(null);
+  useEffect(() => {
+    const prev = seenDraw.current;
+    seenDraw.current = { draw: drawSeq, auto: autoSeq };
+    const { pub, currentPlayerId, t } = feedLive.current;
+    const last = pub?.lastDraw;
+    if (!prev || drawSeq === null || prev.draw === drawSeq || !last?.passed || last.playerId !== currentPlayerId) return;
+    if (autoSeq !== prev.auto && pub?.lastAuto?.playerId === currentPlayerId) return;
+    notify(t("allout.toast.drawnPass"));
+  }, [drawSeq, autoSeq, feedLive]);
+
   // the drawn card is the one being decided: it starts out picked
-  const drawnId = drawn && drawnPlayable ? (drawnCard?.id ?? null) : null;
+  const drawnId = drawn ? (drawnCard?.id ?? null) : null;
   useEffect(() => {
     if (drawnId) setSelected([drawnId]);
   }, [drawnId]);
@@ -253,7 +267,8 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const ranking = pub.lastRoundRanking ?? order;
   const first = selected.length > 0 ? (hand.find((c) => c.id === selected[0]) ?? null) : null;
   const iAmOut = phase === "play" && seated && (myPub.finished || myPub.bankrupt);
-  const acting = myTurn;
+  // cards are live on my turn, except while I name the colour after an Exchange
+  const acting = myTurn && !colorPick;
 
   /* ---------- seats ---------- */
   const seatExtra = (id: string): Partial<FrameSeat> => {
@@ -293,16 +308,14 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     act(ALLOUT_ACTIONS.play, { cards: selected, chosenColor, exchangeTargetId });
     setColorOpen(false);
     setPicking(false);
-    setTarget(null);
   };
   const submitPlay = () => {
     if (!first) return;
-    if (first.kind === "exchange" && !target) {
-      // a single candidate needs no picking
-      if (candidates.length === 1) {
-        setTarget(candidates[0]!);
-        setColorOpen(true);
-      } else setPicking(true);
+    if (first.kind === "exchange") {
+      // the colour is named after the swap, with the new hand in view; a single
+      // candidate needs no picking
+      if (candidates.length === 1) doSend(undefined, candidates[0]);
+      else setPicking(true);
       return;
     }
     if (isColorless(first.kind)) {
@@ -311,16 +324,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     }
     doSend();
   };
-  const onPickTarget = (id: string) => {
-    setTarget(id);
-    setPicking(false);
-    setColorOpen(true); // an exchange also names the next colour
-  };
-  // backing out of the colour also drops the target, or a replay would reuse it
+  const onPickTarget = (id: string) => doSend(undefined, id);
   const cancelDecision = () => {
     setColorOpen(false);
     setPicking(false);
-    setTarget(null);
   };
 
   /* ---------- hand taps ---------- */
@@ -337,15 +344,9 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
           : null;
   const need = topWord ? fmt(t("allout.s.needBoth"), { color: colorName, value: topWord }) : colorName;
   const whyNot = (): string =>
-    onlyMove === "pass"
-      ? t("allout.s.drawnDead")
-      : drawn
-        ? t("allout.lock.drawn")
-        : underAttack
-          ? t("allout.lock.attack")
-          : fmt(t("allout.lock.match"), { need });
+    drawn ? t("allout.lock.drawn") : underAttack ? t("allout.lock.attack") : fmt(t("allout.lock.match"), { need });
   const opens = (card: TCard): boolean =>
-    drawn ? !!drawnCard && drawnPlayable && (card.id === drawnCard.id || compatible(card, drawnCard)) : startable(card);
+    drawn ? !!drawnCard && (card.id === drawnCard.id || compatible(card, drawnCard)) : startable(card);
   const onTapCard = (card: TCard) => {
     if (!acting || picking) return;
     if (selected.includes(card.id)) {
@@ -366,8 +367,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     }
     setHint(whyNot());
   };
-  // playable now = may open a play, or joins the set being built
-  const playable = (card: TCard): boolean => (first ? compatible(card, first) || opens(card) : opens(card));
+  // raised in the hand: what can go down now — once a set is started, the set
+  // and what can still join it (another card starts a new set when tapped)
+  const raised = (card: TCard): boolean =>
+    acting && (selected.includes(card.id) || (first ? compatible(card, first) : opens(card)));
   // a drawn-card play must contain the drawn card
   const setHasDrawn = !drawn || !drawnCard || selected.includes(drawnCard.id);
   const canPlay = acting && selected.length > 0 && setHasDrawn && !picking;
@@ -394,8 +397,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     };
   } else if (myTurn && covered) {
     status = { title: t("allout.s.open") };
-  } else if (onlyMove === "pass") {
-    status = { title: t("allout.s.drawnDead") };
+  } else if (colorPick) {
+    status = { title: t("allout.s.pickColor") };
+  } else if (phase === "play" && pub.colorPendingPlayerId) {
+    status = { title: fmt(t("allout.s.colorOf"), { name: nameOf(pub.colorPendingPlayerId) }) };
   } else if (onlyMove === "take") {
     status = { title: fmt(t("allout.s.noAnswer"), { n: pending }), detail: hint };
   } else if (onlyMove === "draw") {
@@ -422,12 +427,31 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         </Button>
       </ActionDock>
     );
+  } else if (phase === "play" && colorPick && !covered) {
+    // naming the colour after an Exchange: the new hand stays in view above
+    dock = (
+      <ActionDock>
+        {ALLOUT_COLORS.map((color) => (
+          <button
+            key={color}
+            type="button"
+            className={`ao-colorbtn ao-color--${color}`}
+            data-color={color}
+            disabled={busy}
+            onClick={() => act(ALLOUT_ACTIONS.color, { color })}
+          >
+            <ColorShape color={color} />
+            <span>{t(`allout.color.${color}`)}</span>
+          </button>
+        ))}
+      </ActionDock>
+    );
   } else if (phase === "play" && acting && !covered) {
     dock = (
       <ActionDock>
         {/* the one move left becomes the primary button; 내기 stays, locked */}
         {drawn ? (
-          <Button size="lg" kind={onlyMove ? "primary" : undefined} className="ao-pass" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.pass)}>
+          <Button size="lg" className="ao-pass" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.pass)}>
             {t("allout.play.pass")}
           </Button>
         ) : (
@@ -451,9 +475,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         <AlloutHand
           cards={hand}
           selected={selected}
-          drawnId={drawn ? (mine?.drawnCardId ?? null) : null}
-          dimOf={(card) => acting && !selected.includes(card.id) && !playable(card)}
+          drawnId={drawnId}
+          upOf={raised}
           interactive={acting && !picking}
+          revealKey={`${turnSig}|${drawnId ?? ""}`}
           onTap={onTapCard}
         />
       )
@@ -511,7 +536,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                   );
                 })
               : null}
-            <Center around={around} fitKey={`${band}|${drawn ? 1 : 0}|${underAttack ? 1 : 0}`}>
+            <Center around={around} fitKey={`${band}|${underAttack ? 1 : 0}`}>
               <StageFeed feed={feed} />
               <div className="ao-center__cards">
                 {/* the pile looks like the thing you draw from, so on my turn it IS:
@@ -532,7 +557,10 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                   </div>
                 )}
                 {/* a colour-changing card takes the colour that was named */}
-                {topCard ? <AlloutCardFace key={topCard.id} card={topCard} chosen={pub.top?.color} size="table" className="ao-top" /> : null}
+                {/* (not while an Exchange's colour is still being named) */}
+                {topCard ? (
+                  <AlloutCardFace key={topCard.id} card={topCard} chosen={pub.colorPendingPlayerId ? undefined : pub.top?.color} size="table" className="ao-top" />
+                ) : null}
               </div>
               <div className="ao-chips">
                 <span
@@ -549,12 +577,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                   </Chip>
                 ) : null}
               </div>
-              {drawn && drawnCard ? (
-                <div className="ao-drawn">
-                  <span className="ao-drawn__label">{t("allout.drawnLabel")}</span>
-                  <AlloutCardFace card={drawnCard} size="table" />
-                </div>
-              ) : null}
             </Center>
           </div>
         ) : phase === "roundEnd" ? (
@@ -571,7 +593,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
               type="button"
               className={`ao-colorbtn ao-color--${color}`}
               data-color={color}
-              onClick={() => doSend(color, target ?? undefined)}
+              onClick={() => doSend(color)}
             >
               <ColorShape color={color} />
               <span>{t(`allout.color.${color}`)}</span>
@@ -618,37 +640,39 @@ const Center = ({ around, fitKey, children }: { around: boolean; fitKey: string;
   );
 
 /* ---------- hand ----------
-   Cards overlap just enough to fit and never show less than 44px each; past
-   that only this row scrolls sideways and a "+n" marker says how many more. */
+   A carousel: cards overlap just enough to fit and never show less than 44px
+   each; past that the row swipes sideways. What can go down now is raised, and
+   a raised card is never covered by the next one. */
+const GAP = 6;
+/** a little past the cards' slide (--motion-duration-fast) */
+const SETTLE_MS = 200;
 const AlloutHand = ({
   cards,
   selected,
   drawnId,
-  dimOf,
+  upOf,
   interactive,
+  revealKey,
   onTap,
 }: {
   cards: TCard[];
   selected: string[];
   drawnId: string | null;
-  dimOf: (card: TCard) => boolean;
+  upOf: (card: TCard) => boolean;
   interactive: boolean;
+  /** changes when a new decision starts: the first raised card scrolls into view */
+  revealKey: string;
   onTap: (card: TCard) => void;
 }) => {
-  const t = useT();
   const [el, setEl] = useState<HTMLDivElement | null>(null);
-  const [box, setBox] = useState({ width: 0, card: 52, left: 0 });
+  const [box, setBox] = useState({ width: 0, card: 52 });
 
   useLayoutEffect(() => {
     if (!el) return;
     let raf = 0;
     const measure = () => {
       const card = el.querySelector<HTMLElement>(".ao-card")?.offsetWidth ?? 52;
-      setBox((prev) =>
-        prev.width === el.clientWidth && prev.card === card && prev.left === el.scrollLeft
-          ? prev
-          : { width: el.clientWidth, card, left: el.scrollLeft },
-      );
+      setBox((prev) => (prev.width === el.clientWidth && prev.card === card ? prev : { width: el.clientWidth, card }));
     };
     measure();
     const ro = new ResizeObserver(() => {
@@ -656,60 +680,63 @@ const AlloutHand = ({
       raf = requestAnimationFrame(measure);
     });
     ro.observe(el);
-    el.addEventListener("scroll", measure, { passive: true });
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
-      el.removeEventListener("scroll", measure);
     };
   }, [el, cards.length]);
 
+  const up = cards.map((card) => interactive && upOf(card));
+  // a raised card keeps its full width: the card after it does not overlap it
+  const fullWidth = up.slice(0, -1).filter(Boolean).length;
   // a fanned card shows its left strip only: keep that strip wide enough for a
   // two-character value ("12", "+2") on the 76px tablet / wide card too
-  const step = box.width > 0 ? handStep(box.width - 4, box.card, cards.length, Math.max(44, Math.round(box.card * 0.7))) : box.card + 6;
+  const step =
+    box.width > 0
+      ? handStep(box.width - 4 - fullWidth * (box.card + GAP), box.card, cards.length - fullWidth, Math.max(44, Math.round(box.card * 0.7)), GAP)
+      : box.card + GAP;
   const fanned = step < box.card;
-  const scrolls = box.width > 0 && box.card + step * (cards.length - 1) > box.width + 1;
-  // cards whose first 44px are still off to the right
-  const shown = box.width > 0 ? Math.floor((box.left + box.width - 44) / step) + 1 : cards.length;
-  const more = scrolls ? Math.max(0, cards.length - shown) : 0;
-  // cards I could play that sit past the edge: the marker says so, or a hand
-  // sorted by colour hides the only playable card with nothing pointing at it
-  const playableHidden = interactive && more > 0 ? cards.slice(shown).filter((card) => !dimOf(card)).length : 0;
+
+  // a new decision (my turn, a drawn card): bring the first raised card into view,
+  // once the cards have settled (they slide while the raised set changes) and
+  // the row has been measured
+  const firstUp = cards.find((_, i) => up[i])?.id ?? null;
+  const reveal = useLatest({ el, firstUp, drawnId });
+  const measured = box.width > 0;
+  useEffect(() => {
+    if (!measured) return;
+    const timer = window.setTimeout(() => {
+      const { el, firstUp, drawnId } = reveal.current;
+      const id = drawnId ?? firstUp;
+      if (!el || !id) return;
+      const node = el.querySelector<HTMLElement>(`[data-card="${CSS.escape(id)}"]`);
+      if (!node) return;
+      const left = node.offsetLeft - el.offsetLeft;
+      if (left < el.scrollLeft || left + node.offsetWidth > el.scrollLeft + el.clientWidth) {
+        el.scrollTo({ left: Math.max(0, left - GAP), behavior: "smooth" });
+      }
+    }, SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealKey, measured, reveal]);
 
   return (
-    <div className="ao-handwrap">
-      <div
-        ref={setEl}
-        className={`ao-hand${scrolls ? " is-scroll" : ""}${fanned ? " is-fan" : ""}`}
-        data-cards={cards.length}
-        data-step={Math.round(step)}
-        style={{ "--ao-step": `${step - box.card}px` } as CSSProperties}
-      >
-        {cards.map((card) => (
-          <AlloutCardFace
-            key={card.id}
-            card={card}
-            selected={selected.includes(card.id)}
-            state={dimOf(card) ? "dim" : "normal"}
-            drawn={card.id === drawnId}
-            onClick={interactive ? () => onTap(card) : undefined}
-          />
-        ))}
-      </div>
-      {more > 0 ? (
-        // a real button: it shows the next cards (the row also swipes)
-        <button
-          type="button"
-          className={`ao-hand__more${playableHidden > 0 ? " has-playable" : ""}`}
-          aria-label={
-            playableHidden > 0 ? fmt(t("allout.morePlayable"), { n: more, k: playableHidden }) : fmt(t("allout.more"), { n: more })
-          }
-          onClick={() => el?.scrollBy({ left: Math.max(step, box.width - box.card), behavior: "smooth" })}
-        >
-          <span>{fmt(t("allout.more"), { n: more })} →</span>
-          {playableHidden > 0 ? <b className="ao-hand__playable">{fmt(t("allout.moreK"), { k: playableHidden })}</b> : null}
-        </button>
-      ) : null}
+    <div
+      ref={setEl}
+      className={`ao-hand${fanned ? " is-fan" : ""}`}
+      data-cards={cards.length}
+      data-step={Math.round(step)}
+      style={{ "--ao-step": `${step - box.card}px`, "--ao-gap": `${GAP}px` } as CSSProperties}
+    >
+      {cards.map((card, i) => (
+        <AlloutCardFace
+          key={card.id}
+          card={card}
+          selected={selected.includes(card.id)}
+          up={up[i]}
+          drawn={card.id === drawnId}
+          onClick={interactive ? () => onTap(card) : undefined}
+        />
+      ))}
     </div>
   );
 };
@@ -727,26 +754,20 @@ const AlloutRoundResult = ({
   meId: string | null;
 }) => {
   const t = useT();
+  const lang = useLangStore((s) => s.lang);
+  const totalOf = (id: string): number => pub.players.find((p) => p.playerId === id)?.cumulativeScore ?? 0;
+  const overallOf = (id: string): number => 1 + pub.players.filter((p) => p.cumulativeScore < totalOf(id)).length;
   // a stalled round ranks by hand count, so seats can share a place
   const rankOf = (id: string, i: number): number => pub.players.find((p) => p.playerId === id)?.rank ?? i + 1;
   const marks = resultMarks(ranking.map((id, i) => ({ playerId: id, rank: rankOf(id, i) })));
   const rows: ResultRowData[] = ranking.map((id, i) => {
-    const gp = pub.players.find((p) => p.playerId === id);
-    const total = gp?.cumulativeScore ?? 0;
     return {
       ...rowFace(roomState, id, meId),
       rank: rankOf(id, i),
       first: marks.first.has(id),
       last: marks.last.has(id),
-      value: (
-        <span className="hk-score">
-          {gp?.bankrupt
-            ? fmt(t("allout.result.bankrupt"), { n: total })
-            : (gp?.handCount ?? 0) > 0
-              ? fmt(t("allout.result.left"), { k: gp!.handCount, n: total })
-              : fmt(t("allout.result.done"), { n: total })}
-        </span>
-      ),
+      // where the summed places stand now (lower sum = higher, ties share)
+      value: <span className="hk-score">{fmt(t("allout.result.total"), { rank: rankLabel(lang, overallOf(id)) })}</span>,
     };
   });
   // 9+ rows on a phone (or two columns on a landscape phone) outgrow the stage:

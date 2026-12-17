@@ -157,12 +157,19 @@ describe("allout attacks", () => {
     expect(core.getPublicState().currentTurnPlayerId).toBe("p0");
   });
 
-  it("shield cannot be played without an attack", () => {
-    const core = setupCore(2);
+  it("an idle shield plays like a plain card: same colour (or onto a shield), nothing else", () => {
+    const core = setupCore(3);
     core.forTest_setTop(N("top", "red", 7), "red");
     core.forTest_setTurn("p0");
-    core.forTest_setHand("p0", [SH("s", "red")]);
-    expect(core.play("p0", { cards: ["s"] }).ok).toBe(false);
+    core.forTest_setHand("p0", [SH("b", "blue"), SH("s", "red"), N("keep", "green", 1)]);
+    expect(core.play("p0", { cards: ["b"] })).toMatchObject({ ok: false, detail: { key: "allout.matchKind" } });
+    expect(core.play("p0", { cards: ["s"] }).ok).toBe(true);
+    const pub = core.getPublicState();
+    expect(pub).toMatchObject({ currentTurnPlayerId: "p1", pendingAttack: 0, top: { color: "red" } });
+    // a shield of another colour goes onto a shield, like a reverse onto a reverse
+    core.forTest_setHand("p1", [SH("y", "yellow"), N("keep2", "green", 2)]);
+    expect(core.play("p1", { cards: ["y"] }).ok).toBe(true);
+    expect(core.getPublicState().top).toMatchObject({ color: "yellow" });
   });
 });
 
@@ -413,6 +420,7 @@ describe("allout animation triggers (lastPlay / lastDraw)", () => {
     core.forTest_setTop(N("top", "red", 7), "red");
     core.forTest_setTurn("p0");
     core.forTest_setHand("p0", [N("mine", "blue", 3)]); // no legal move -> must draw
+    core.forTest_stackDraw([N("secret9", "red", 9)]); // playable: the turn stays
     expect(core.draw("p0").ok).toBe(true);
 
     const ld = core.getPublicState().lastDraw!;
@@ -421,6 +429,7 @@ describe("allout animation triggers (lastPlay / lastDraw)", () => {
     expect(ld.count).toBe(1);
     // lastDraw must NOT reveal which card was drawn — shape is count-only.
     expect(Object.keys(ld).sort()).toEqual(["count", "playerId", "seq"]);
+    expect(JSON.stringify(core.getPublicState())).not.toContain("secret9");
   });
 
   it("resets to null at the start of a new round", () => {
@@ -564,5 +573,98 @@ describe("allout stall, away seats, conservation, ties (QA regressions)", () => 
     expect(rank("p1")).toBe(1);
     expect(rank("p2")).toBe(3);
     expect([...result.winnerPlayerIds].sort()).toEqual(["p0", "p1"]);
+  });
+});
+
+describe("allout draw: an unplayable card moves the turn on, a playable one brings its siblings", () => {
+  it("passes at once when the drawn card cannot be played (count only, flagged passed)", () => {
+    const core = setupCore(3);
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_setTurn("p0");
+    core.forTest_setHand("p0", [N("mine", "blue", 3)]);
+    core.forTest_stackDraw([N("dead", "green", 9)]);
+    expect(core.draw("p0").ok).toBe(true);
+    const pub = core.getPublicState();
+    expect(pub).toMatchObject({ currentTurnPlayerId: "p1", drawnPendingPlayerId: null, lastDraw: { playerId: "p0", count: 1, passed: true } });
+    expect(core.getStateFor("p0")).toMatchObject({ drawnCardId: null });
+    expect(core.getStateFor("p0").hand.map((c) => c.id).sort()).toEqual(["dead", "mine"]);
+    expect(JSON.stringify(pub)).not.toContain("dead");
+  });
+
+  it("a playable drawn card goes down with same-number cards of other colours", () => {
+    const core = setupCore(3);
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_setTurn("p0");
+    core.forTest_setHand("p0", [N("b5", "blue", 5), N("g5", "green", 5), N("x", "yellow", 1)]);
+    core.forTest_stackDraw([N("r5", "red", 5)]);
+    expect(core.draw("p0").ok).toBe(true);
+    expect(core.getPublicState()).toMatchObject({ currentTurnPlayerId: "p0", drawnPendingPlayerId: "p0" });
+    // without the drawn card: refused; with it and its siblings: one play, last card names the colour
+    expect(core.play("p0", { cards: ["b5"] })).toMatchObject({ ok: false, detail: { key: "allout.needDrawn" } });
+    expect(core.play("p0", { cards: ["r5", "b5", "g5"] }).ok).toBe(true);
+    expect(core.getPublicState()).toMatchObject({ currentTurnPlayerId: "p1", top: { color: "green" } });
+    expect(core.getStateFor("p0").hand.map((c) => c.id)).toEqual(["x"]);
+  });
+});
+
+describe("allout exchange: the colour is named after the swap", () => {
+  const rig = () => {
+    const core = setupCore(3);
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_setTurn("p0");
+    core.forTest_setHand("p0", [XC("xc"), N("a", "red", 1)]);
+    core.forTest_setHand("p1", [N("b1", "blue", 1), N("b2", "blue", 2), N("y", "yellow", 3)]);
+    expect(core.play("p0", { cards: ["xc"], exchangeTargetId: "p1" }).ok).toBe(true);
+    return core;
+  };
+
+  it("swaps, keeps the turn on the player until a colour is chosen, then moves on", () => {
+    const core = rig();
+    expect(core.getPublicState()).toMatchObject({ currentTurnPlayerId: "p0", colorPendingPlayerId: "p0" });
+    expect(core.getStateFor("p0").hand.map((c) => c.id).sort()).toEqual(["b1", "b2", "y"]);
+    expect(core.play("p0", { cards: ["b1"] })).toMatchObject({ ok: false, detail: { key: "allout.pickColor" } });
+    expect(core.draw("p0")).toMatchObject({ ok: false, detail: { key: "allout.pickColor" } });
+    expect(core.chooseColor("p1", { color: "blue" })).toMatchObject({ ok: false, code: "STALE_ACTION" });
+    expect(core.chooseColor("p0", { color: "pink" })).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+    expect(core.chooseColor("p0", { color: "blue" }).ok).toBe(true);
+    expect(core.getPublicState()).toMatchObject({ currentTurnPlayerId: "p1", colorPendingPlayerId: null, top: { color: "blue" } });
+    expect(core.chooseColor("p0", { color: "red" })).toMatchObject({ ok: false, code: "STALE_ACTION" });
+  });
+
+  it("the turn timer (and a host skip) names the colour the new hand holds most of", () => {
+    const core = rig();
+    expect(core.timeout()).toMatchObject({ ok: false }); // the clock has not run out
+    const deadline = core.getPublicState().turnDeadline!;
+    expect(core.tick(deadline - 1)).toBe(false);
+    expect(core.tick(deadline + 1)).toBe(true);
+    expect(core.getPublicState()).toMatchObject({
+      currentTurnPlayerId: "p1",
+      colorPendingPlayerId: null,
+      top: { color: "blue" },
+      lastAuto: { playerId: "p0", kind: "color", reason: "timeout" },
+    });
+
+    const skipped = rig();
+    skipped.skipActor();
+    expect(skipped.getPublicState()).toMatchObject({
+      currentTurnPlayerId: "p1",
+      top: { color: "blue" },
+      lastAuto: { playerId: "p0", kind: "color", reason: "skip" },
+    });
+  });
+
+  it("a kicked chooser leaves the colour as it was and the turn moves on", () => {
+    const core = rig();
+    core.onPlayerRemoved("p0");
+    expect(core.getPublicState()).toMatchObject({ currentTurnPlayerId: "p1", colorPendingPlayerId: null, top: { color: "red" } });
+  });
+
+  it("an exchange sent with its colour (older clients) still resolves at once", () => {
+    const core = setupCore(3);
+    core.forTest_setTop(N("top", "red", 7), "red");
+    core.forTest_setTurn("p0");
+    core.forTest_setHand("p0", [XC("xc"), N("a", "red", 1)]);
+    expect(core.play("p0", { cards: ["xc"], chosenColor: "yellow", exchangeTargetId: "p1" }).ok).toBe(true);
+    expect(core.getPublicState()).toMatchObject({ currentTurnPlayerId: "p1", colorPendingPlayerId: null, top: { color: "yellow" } });
   });
 });

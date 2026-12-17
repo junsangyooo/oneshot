@@ -1,5 +1,5 @@
 import type { AlloutCard, AlloutColor, AlloutPublicState } from "@oneshot/shared";
-import { alloutColorOf, alloutHasLegalPlay, alloutIsColorless, alloutParseSet, alloutSameSet, alloutSetRefusal } from "@oneshot/shared";
+import { alloutColorOf, alloutIsColorless, alloutParseSet, alloutSameSet, alloutSetRefusal } from "@oneshot/shared";
 
 /* Tap gating on top of the shared legality (@oneshot/shared alloutRules) —
    the server decides with the very same functions. */
@@ -20,20 +20,6 @@ export const canStart = (card: AlloutCard, top: Top, activeColor: AlloutColor, p
 
 /** Can `card` join a set whose first card is `first`? (same number, or same kind) */
 export const compatible = alloutSameSet;
-
-/** After a draw the played set must include the drawn card; a same-value /
-    same-kind sibling may supply the colour match; an exchange needs someone
-    left to swap with (`exchangePartner`) — the server's rule exactly. */
-export const drawnCardPlayable = (
-  drawn: AlloutCard,
-  hand: AlloutCard[],
-  top: Top,
-  activeColor: AlloutColor,
-  pending: number,
-  exchangePartner: boolean,
-): boolean =>
-  !!top &&
-  alloutHasLegalPlay(hand, { top: top.card, activeColor, pendingAttack: pending }, { mustInclude: drawn.id, exchangePartner });
 
 /** Seat positions around the table, me at the bottom, turn order clockwise.
     Returns unit offsets (-1..1) from the centre. */

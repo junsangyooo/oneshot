@@ -239,7 +239,7 @@ test.describe("업스테이지", () => {
       await expect(page.locator(".gf-vote")).toBeVisible({ timeout: 10_000 });
     }
     await expect(host.locator(".gf-vote__voted")).toBeVisible();
-    await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/3 · 과반 2");
+    await expect(host.locator(".gf-vote__tally")).toHaveAttribute("aria-label", "끝내기 투표 · 찬성 1 · 반대 0 · 접속 3 · 과반 2");
 
     // both guests reject -> the vote fails, the chip leaves every seat
     await guest1.locator(".gf-vote__no").click();

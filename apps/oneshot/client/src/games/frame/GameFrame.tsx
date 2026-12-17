@@ -88,6 +88,8 @@ export type FramePlayers = {
 export type FrameEndVote = {
   /** yes votes among CONNECTED seats */
   agree: number;
+  /** no votes among connected seats */
+  reject: number;
   /** connected seats — the denominator */
   connected: number;
   /** votes needed to pass */
@@ -282,12 +284,34 @@ export const ActionDock = ({ children }: { children: ReactNode }) => (
   <div className="gf-dock">{children}</div>
 );
 
+/* The end vote, read at a glance like a surrender vote: one box per connected
+   seat — yes fills from the left, no from the right, the rest wait. */
 const VoteBand = ({ vote }: { vote: FrameEndVote }) => {
   const t = useT();
+  const agree = Math.min(vote.agree, vote.connected);
+  const reject = Math.min(vote.reject, vote.connected - agree);
+  const boxes = Array.from({ length: vote.connected }, (_, i) =>
+    i < agree ? "yes" : i >= vote.connected - reject ? "no" : "wait",
+  );
   return (
     <div className="gf-vote" role="group" aria-label={t("frame.menu.endVote")}>
-      <span className="gf-vote__tally">
-        {fmt(t("frame.vote.tally"), { n: vote.agree, N: vote.connected, m: vote.needed })}
+      <span
+        className="gf-vote__tally"
+        role="img"
+        aria-label={fmt(t("frame.vote.tally"), { n: vote.agree, r: vote.reject, N: vote.connected, m: vote.needed })}
+        data-agree={vote.agree}
+        data-reject={vote.reject}
+        data-connected={vote.connected}
+        data-needed={vote.needed}
+      >
+        <span className="gf-vote__title" aria-hidden="true">
+          {t("frame.menu.endVote")}
+        </span>
+        <span className="gf-vote__boxes" aria-hidden="true">
+          {boxes.map((v, i) => (
+            <span key={i} className="gf-vote__box" data-v={v} data-need={i === vote.needed - 1 ? "1" : undefined} />
+          ))}
+        </span>
       </span>
       {vote.onVote && !vote.voted ? (
         <>

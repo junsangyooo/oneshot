@@ -528,7 +528,7 @@ test.describe("TILE", () => {
     await expect(host.locator(".gf-vote__yes")).toHaveCount(0);
     await expect(guest.locator(".gf-vote__yes")).toHaveCount(1);
     await expect(guest.locator(".gf-vote__no")).toHaveCount(1);
-    await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/2 · 과반 2");
+    await expect(host.locator(".gf-vote__tally")).toHaveAttribute("aria-label", "끝내기 투표 · 찬성 1 · 반대 0 · 접속 2 · 과반 2");
     const tileReachable = await host.evaluate(() => {
       const el = document.querySelector(".rk-rack .rk-tilebtn")!;
       const r = el.getBoundingClientRect();

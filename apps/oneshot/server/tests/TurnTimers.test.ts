@@ -152,17 +152,22 @@ describe("allout — no move left: the player still acts, nothing moves on by it
     expect(pub.lastAuto).toBeNull();
   });
 
-  it("an unplayable drawn card waits for the player to pass", () => {
+  it("a playable drawn card waits for the player (play or pass), an unplayable one moves on at once", () => {
     const { module, core } = startAllout(3, 0);
     core.forTest_setTop(N("top", "red", 7), "red");
     core.forTest_setHand("p0", [N("c1", "blue", 3)]);
+    core.forTest_stackDraw([N("ok", "red", 9)]);
     core.forTest_rearm();
     expect(act(module, "p0", ALLOUT_ACTIONS.draw)).toMatchObject({ ok: true });
     expect(advance(module, 10 * 60_000)).toBe(false);
     expect(module.getPublicState()).toMatchObject({ currentTurnPlayerId: "p0", drawnPendingPlayerId: "p0" });
-
     expect(act(module, "p0", ALLOUT_ACTIONS.pass)).toMatchObject({ ok: true });
     expect(module.getPublicState()).toMatchObject({ currentTurnPlayerId: "p1", drawnPendingPlayerId: null, lastAuto: null });
+
+    core.forTest_setHand("p1", [N("c2", "blue", 4)]);
+    core.forTest_stackDraw([N("dead", "green", 2)]);
+    expect(act(module, "p1", ALLOUT_ACTIONS.draw)).toMatchObject({ ok: true });
+    expect(module.getPublicState()).toMatchObject({ currentTurnPlayerId: "p2", drawnPendingPlayerId: null, lastAuto: null });
   });
 });
 

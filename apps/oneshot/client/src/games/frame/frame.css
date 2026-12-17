@@ -82,10 +82,20 @@
 /* ---------- vote band ---------- */
 .gf-vote { display: flex; align-items: center; gap: var(--space-snug); min-width: 0; max-width: 100%; }
 .gf-vote__tally {
-  flex: 0 1 auto; min-width: 0; min-height: var(--size-chip); display: inline-flex; align-items: center; padding: var(--space-hairline) var(--space-control);
-  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-pill); background: var(--accent-subtle);
-  font-weight: var(--type-body-strong-style); font-size: var(--type-caption-size); line-height: 1.2;
+  flex: 0 1 auto; min-width: 0; display: grid; gap: var(--space-hairline); padding: var(--space-tight) var(--space-control);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-control); background: var(--bg-raised); box-shadow: var(--shadow-raised);
 }
+.gf-vote__title { font-weight: var(--type-body-strong-style); font-size: var(--type-caption-size); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* one box per connected seat: yes from the left, no from the right */
+.gf-vote__boxes { display: flex; gap: var(--space-hairline); }
+.gf-vote__box {
+  flex: 1 1 0; min-width: var(--space-snug); max-width: var(--size-touch); height: var(--space-control);
+  border: var(--border-width) solid var(--border-default); border-radius: var(--radius-tile); background: var(--bg-subtle);
+}
+.gf-vote__box[data-v="yes"] { background: var(--status-success); }
+.gf-vote__box[data-v="no"] { background: var(--status-error); }
+/* the box that passes the vote: a thicker edge marks the majority line */
+.gf-vote__box[data-need] { border-width: var(--border-width-strong); }
 .gf-vote .ui-btn { flex: 0 0 auto; min-height: var(--size-touch); }
 
 /* a landscape phone: the band takes its own row (it used to float over the

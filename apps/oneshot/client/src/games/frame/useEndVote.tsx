@@ -59,6 +59,7 @@ export const useEndVote = ({
   const endVote: FrameEndVote | null = vote
     ? {
         agree: vote.agreeCount,
+        reject: vote.rejectCount,
         connected: vote.connectedCount,
         needed: vote.needed,
         voted: currentPlayerId != null && currentPlayerId in vote.votes,

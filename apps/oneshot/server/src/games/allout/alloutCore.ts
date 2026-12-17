@@ -31,6 +31,7 @@ import {
   alloutDeckCopies,
   alloutIsColorless,
   alloutParseSet,
+  alloutHasLegalPlay,
   alloutSetRefusal,
 } from "@oneshot/shared";
 import { Randomizer } from "../../core/Randomizer";
@@ -95,6 +96,8 @@ export class AlloutCore {
   private pendingAttack = 0;
   private attackFromId: string | null = null;
   private drawnPending: { playerId: string; cardId: string } | null = null;
+  // played an Exchange, now naming the next colour with the new hand in view
+  private colorPending: string | null = null;
 
   private finishedNormal: string[] = []; // emptied hand, chronological (best ranks)
   private bankruptOrder: string[] = []; // bankrupt, chronological (earlier = worse)
@@ -112,7 +115,7 @@ export class AlloutCore {
 
   // Animation triggers (see AlloutPublicState). One monotonic counter stamps both.
   private lastPlay: { byPlayerId: string; cardIds: string[]; seq: number } | null = null;
-  private lastDraw: { playerId: string; count: number; seq: number } | null = null;
+  private lastDraw: AlloutPublicState["lastDraw"] = null;
   private moveSeq = 0;
 
   // timers (server-authoritative; driven by tick())
@@ -140,6 +143,7 @@ export class AlloutCore {
     this.pendingAttack = 0;
     this.attackFromId = null;
     this.drawnPending = null;
+    this.colorPending = null;
     this.finishedNormal = [];
     this.bankruptOrder = [];
     this.roundRank.clear();
@@ -191,6 +195,7 @@ export class AlloutCore {
   play(playerId: string, payload: unknown): ActionResult {
     if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 내기 불가");
     if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (this.colorPending === playerId) return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
     if (typeof payload !== "object" || payload === null) return fail("INVALID_ACTION", "카드 선택 오류");
     const rec = payload as { cards?: unknown; chosenColor?: unknown; exchangeTargetId?: unknown };
     const ids = rec.cards;
@@ -219,10 +224,10 @@ export class AlloutCore {
     const chosenColor = ALLOUT_COLORS.includes(rec.chosenColor as AlloutColor)
       ? (rec.chosenColor as AlloutColor)
       : null;
-    if (alloutIsColorless(kind) && kind !== "reflect" && chosenColor === null) {
+    // an Exchange names its colour after the swap (allout:color), the rest with the play
+    if (alloutIsColorless(kind) && kind !== "exchange" && chosenColor === null) {
       return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
     }
-    if (kind === "reflect" && chosenColor === null) return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
 
     const refusal = alloutSetRefusal(parsed, chosen, this.table());
     if (refusal) return fail("INVALID_ACTION", refusal.message, { key: refusal.key });
@@ -258,16 +263,58 @@ export class AlloutCore {
     }
     this.drawnPending = null;
 
+    if (kind === "exchange" && chosenColor === null) {
+      // the turn stays here, on a fresh clock, until the colour is named with the new hand in view
+      this.colorPending = playerId;
+      if (!this.isActive(playerId)) this.resolveColor(this.autoColor(playerId));
+      else {
+        this.checkRoundOver();
+        this.armTurn(); // a fresh clock to look at the new hand
+      }
+      return ok();
+    }
     this.advanceAfterEffect(playerId, parsed);
     this.checkRoundOver();
     this.armTurn();
     return ok();
   }
 
+  // ---- after an Exchange: name the next colour ----
+  chooseColor(playerId: string, payload: unknown): ActionResult {
+    if (this.phase !== "play" || this.colorPending !== playerId) return fail("STALE_ACTION", "고를 색 없음");
+    const color = (payload as { color?: unknown } | null)?.color;
+    if (!ALLOUT_COLORS.includes(color as AlloutColor)) return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
+    this.resolveColor(color as AlloutColor);
+    return ok();
+  }
+
+  private resolveColor(color: AlloutColor): void {
+    const id = this.colorPending;
+    if (!id) return;
+    this.colorPending = null;
+    this.activeColor = color;
+    this.currentTurnId = this.nextActiveAfter(id, this.direction);
+    this.checkRoundOver();
+    this.armTurn();
+  }
+
+  /** the colour a seat that cannot answer is given: the one it holds most of */
+  private autoColor(playerId: string): AlloutColor {
+    const counts = new Map<AlloutColor, number>();
+    for (const card of this.hands.get(playerId) ?? []) {
+      const c = colorOf(card);
+      if (c) counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+    let best = this.activeColor;
+    for (const c of ALLOUT_COLORS) if ((counts.get(c) ?? 0) > (counts.get(best) ?? 0)) best = c;
+    return best;
+  }
+
   // ---- draw: take the attack pile (under attack) or draw one (normal) ----
   draw(playerId: string): ActionResult {
     if (this.phase !== "play") return fail("INVALID_ACTION", "지금은 뽑기 불가");
     if (playerId !== this.currentTurnId) return fail("NOT_YOUR_TURN", "내 차례 아님");
+    if (this.colorPending === playerId) return fail("INVALID_ACTION", "색 선택 필요", { key: "allout.pickColor" });
     if (this.drawnPending?.playerId === playerId) return fail("INVALID_ACTION", "이미 뽑음 · 내거나 패스", { key: "allout.alreadyDrew" });
 
     if (this.pendingAttack > 0) {
@@ -301,7 +348,17 @@ export class AlloutCore {
       this.armTurn();
       return ok();
     }
-    // Same turn, same deadline: play the drawn card or pass.
+    if (!this.hasLegalPlay(playerId)) {
+      // the drawn card cannot be played: the turn moves on at once
+      this.drawnPending = null;
+      this.lastDraw = { playerId, count: 1, seq: this.moveSeq, passed: true };
+      this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
+      this.checkRoundOver();
+      this.armTurn();
+      return ok();
+    }
+    // Same turn, same deadline: play the drawn card (with its same-number / same-kind
+    // siblings) or pass.
     return ok();
   }
 
@@ -374,7 +431,10 @@ export class AlloutCore {
     const id = this.currentTurnId;
     if (!id) return;
     let kind: AlloutLastAuto["kind"];
-    if (this.drawnPending?.playerId === id) {
+    if (this.colorPending === id) {
+      kind = "color";
+      this.resolveColor(this.autoColor(id));
+    } else if (this.drawnPending?.playerId === id) {
       kind = "pass";
       this.pass(id);
     } else if (this.pendingAttack > 0) {
@@ -418,6 +478,14 @@ export class AlloutCore {
   private armTurn(): void {
     const turn = this.phase === "play" ? this.currentTurnId : null;
     this.turnDeadline = turn && this.turnSeconds !== 0 ? this.now() + this.turnSeconds * 1000 : null;
+  }
+
+  // Is there ANY legal set in this hand right now? (shared rule; after a draw it must hold the drawn card)
+  private hasLegalPlay(playerId: string): boolean {
+    return alloutHasLegalPlay(this.hands.get(playerId) ?? [], this.table(), {
+      mustInclude: this.drawnPending?.playerId === playerId ? this.drawnPending.cardId : null,
+      exchangePartner: this.order.some((id) => id !== playerId && this.isActive(id)),
+    });
   }
 
   private table(): AlloutTable {
@@ -476,6 +544,11 @@ export class AlloutCore {
     this.disconnected.delete(playerId);
     if (this.attackFromId === playerId) this.attackFromId = null;
     if (this.drawnPending?.playerId === playerId) this.drawnPending = null;
+    if (this.colorPending === playerId) this.colorPending = null; // the colour stays as it was
+    // animation triggers pointing at the leaver would be ghosts
+    if (this.lastPlay?.byPlayerId === playerId) this.lastPlay = null;
+    if (this.lastDraw?.playerId === playerId) this.lastDraw = null;
+    if (this.lastAuto?.playerId === playerId) this.lastAuto = null;
 
     if (this.phase === "play") {
       if (wasCurrent) {
@@ -523,6 +596,7 @@ export class AlloutCore {
       pendingAttack: this.pendingAttack,
       attackFromId: this.attackFromId,
       drawnPendingPlayerId: this.drawnPending?.playerId ?? null,
+      colorPendingPlayerId: this.phase === "play" ? this.colorPending : null,
       lastRoundRanking: this.lastRoundRanking,
       roundEndReason: this.phase === "roundEnd" || this.phase === "ended" ? this.roundEndReason : null,
       lastPlay: this.lastPlay,
@@ -749,6 +823,7 @@ export class AlloutCore {
     this.pendingAttack = 0;
     this.attackFromId = null;
     this.drawnPending = null;
+    this.colorPending = null;
     this.stallPasses = 0;
     this.phase = "roundEnd";
   }
@@ -787,6 +862,10 @@ export class AlloutCore {
   /** @internal test-only: nothing left to draw (pair with forTest_setTop). */
   forTest_emptyDrawPile(): void {
     this.drawPile = [];
+  }
+  /** @internal test-only: the next draws come off these, first card first. */
+  forTest_stackDraw(cards: AlloutCard[]): void {
+    this.drawPile = [...this.drawPile, ...[...cards].reverse()];
   }
   /** @internal test-only */
   forTest_setTurn(id: string): void {

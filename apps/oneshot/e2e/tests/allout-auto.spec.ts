@@ -4,7 +4,7 @@ import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pic
 
 /* ALL OUT on the game frame. Drives a real 2-player game with attack-hungry
    bots until one player is attacked while holding no response card, then
-   verifies that only [받기] is live (every card dimmed, 내기 locked), that
+   verifies that only [받기] is live (no card raised, 내기 locked), that
    nothing moves on by itself, and that the press takes the cards. Also: the
    end vote is the frame's non-blocking chip, and a hand never leaks to the
    other seat. */
@@ -28,7 +28,7 @@ const step = async (page: Page): Promise<void> => {
   }
   if ((await page.locator(".ao-play").count()) === 0) return; // not my turn: no dock
 
-  const playable = page.locator(".ao-hand button.ao-card:not(.is-dim)");
+  const playable = page.locator(".ao-hand button.ao-card.is-up");
   if ((await playable.count()) > 0) {
     // prefer attack cards to build pressure
     const attack = playable.filter({ hasText: /\+[247]/ });
@@ -96,13 +96,13 @@ test("allout: an unanswerable attack leaves only [받기], and nothing moves on 
   const page = autoPage!;
   const pending = Number(await page.locator(".ao-table").getAttribute("data-attack"));
   expect(pending).toBeGreaterThan(0);
-  // only one move: [n장 받기] is the primary button, 내기 is locked, every card is dimmed
+  // only one move: [n장 받기] is the primary button, 내기 is locked, no card is raised
   const take = page.locator(".ao-draw");
   await expect(take).toBeEnabled();
   await expect(take).toHaveClass(/ui-btn--primary/);
   await expect(take).toHaveText(`${pending}장 받기`);
   await expect(page.locator(".ao-play")).toBeDisabled();
-  await expect(page.locator(".ao-hand button.ao-card:not(.is-dim)")).toHaveCount(0);
+  await expect(page.locator(".ao-hand .ao-card.is-up")).toHaveCount(0);
   await expect(page.locator(".gf-status__title")).toHaveText(`막을 카드 없음 · ${pending}장 받기`);
   // nothing moves on by itself (the old auto-take fired after 2.3 s)
   const before = await page.locator(".ao-hand .ao-card").count();
@@ -166,11 +166,11 @@ test("allout shows the table to both seats and a hand only to its owner", async 
   await expect(waiting.locator(".gf-dock")).toHaveCount(0);
   await expect(waiting.locator(".ao-hand button.ao-card")).toHaveCount(0); // not pressable off-turn
 
-  // my turn: an unplayable card is dimmed (still readable) and a tap says why
-  const dim = active.locator(".ao-hand button.ao-card.is-dim");
-  if ((await dim.count()) > 0) {
-    await dim.first().click({ force: true });
-    await expect(dim.first()).toHaveAttribute("aria-pressed", "false");
+  // my turn: a card that cannot go down stays low and a tap says why
+  const low = active.locator(".ao-hand button.ao-card:not(.is-up)");
+  if ((await low.count()) > 0) {
+    await low.first().click({ force: true });
+    await expect(low.first()).toHaveAttribute("aria-pressed", "false");
     await expect(active.locator(".gf-status__detail")).toContainText("만 가능");
   }
   // hand cards never show less than 44px each
@@ -194,7 +194,10 @@ test("allout end-game vote is a non-blocking chip and a majority ends to lobby",
   await expect(guest.locator(".gf-vote")).toBeVisible({ timeout: 10_000 });
   await expect(host.locator(".ui-scrim")).toHaveCount(0);
   await expect(guest.locator(".ui-scrim")).toHaveCount(0);
-  await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/2 · 과반 2");
+  // one box per connected seat, like a surrender vote: 1 yes, 1 waiting
+  await expect(host.locator(".gf-vote__tally")).toHaveAttribute("aria-label", "끝내기 투표 · 찬성 1 · 반대 0 · 접속 2 · 과반 2");
+  await expect(host.locator('.gf-vote__box[data-v="yes"]')).toHaveCount(1);
+  await expect(host.locator('.gf-vote__box[data-v="wait"]')).toHaveCount(1);
   await expect(host.locator(".gf-vote .ui-btn")).toHaveCount(0); // proposer already voted
   await expect(guest.locator(".gf-vote .ui-btn")).toHaveCount(2);
 

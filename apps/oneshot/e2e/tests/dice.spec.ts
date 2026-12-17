@@ -126,7 +126,7 @@ test("host end vote from round 2 ends on the results (scores so far), and 한 �
 
   // proposer auto-voted yes: the band shows the tally against CONNECTED seats
   // and "voted" instead of buttons; guests get agree/reject
-  await expect(host.locator(".gf-vote__tally")).toHaveText("끝내기 투표 · 찬성 1/3 · 과반 2", { timeout: 10_000 });
+  await expect(host.locator(".gf-vote__tally")).toHaveAttribute("aria-label", "끝내기 투표 · 찬성 1 · 반대 0 · 접속 3 · 과반 2", { timeout: 10_000 });
   await expect(host.locator(".gf-vote__voted")).toBeVisible();
   await expect(guest2.getByRole("button", { name: "찬성", exact: true })).toBeVisible({ timeout: 10_000 });
 

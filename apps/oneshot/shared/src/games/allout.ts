@@ -9,7 +9,8 @@ import type { TurnSecondsOption } from "../schema/domain";
 // 권위 서버: 덱/딜/검증/랜덤/승패/점수는 서버 모듈에만. 손패·뽑은 카드는
 // getStateFor(playerId)로만 전달하고 getPublicState()엔 handCount만 노출한다.
 // 색 선택(+4/+7/Exchange/Reflect/색변환)과 Exchange 대상은 play 액션 payload에
-// 실어 보내 별도 대기 phase 없이 처리한다(추방 데드락 회피).
+// 실어 보낸다. 단 Exchange의 색은 바뀐 손패를 본 뒤 고른다(colorPendingPlayerId →
+// allout:color). 그동안 차례는 그 사람에게 있고, 시간 초과·건너뛰기·추방이 색을 대신 정한다.
 
 export type AlloutColor = "red" | "yellow" | "blue" | "green";
 export const ALLOUT_COLORS: AlloutColor[] = ["red", "yellow", "blue", "green"];
@@ -63,7 +64,7 @@ export type AlloutTop = {
 
 export type AlloutLastAuto = {
   playerId: string;
-  kind: "take" | "draw" | "pass";
+  kind: "take" | "draw" | "pass" | "color";
   reason: "timeout" | "skip";
   seq: number;
 };
@@ -89,7 +90,10 @@ export type AlloutPublicState = {
   // can fly cards seat↔pile. `seq` bumps on each event to detect "new". lastPlay's
   // cardIds already live on the public discard pile; lastDraw exposes only the count.
   lastPlay: { byPlayerId: string; cardIds: string[]; seq: number } | null;
-  lastDraw: { playerId: string; count: number; seq: number } | null;
+  /** `passed`: the drawn card could not be played, so the turn moved on at once */
+  lastDraw: { playerId: string; count: number; seq: number; passed?: boolean } | null;
+  /** who played an Exchange and is now naming the next colour (their new hand in view) */
+  colorPendingPlayerId: string | null;
   // --- added ---
   turnSeconds: TurnSecondsOption; // 0 = 무제한
   turnDeadline: number | null; // epoch ms the server draws-and-passes for the current player
@@ -112,6 +116,7 @@ export const ALLOUT_ACTIONS = {
   pass: "allout:pass", // draw 후 안 내고 턴 종료
   nextRound: "allout:nextRound", // host: roundEnd -> 다음 라운드
   timeout: "allout:timeout", // any client: deadline passed (server re-checks its clock)
+  color: "allout:color", // after an Exchange: name the next colour { color }
 } as const;
 
 // 덱 배수: 9명 이상이면 2배.

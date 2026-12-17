@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AlloutCard, AlloutTop } from "@oneshot/shared";
-import { aroundSeats, canStart, compatible, drawnCardPlayable, handStep } from "./rules";
+import { aroundSeats, canStart, compatible, handStep } from "./rules";
 
 const num = (color: "red" | "yellow" | "blue" | "green", value: number): AlloutCard => ({
   id: `${color}${value}`,
@@ -16,7 +16,9 @@ describe("allout client rules", () => {
     expect(canStart(num("red", 9), table, "red", 0)).toBe(true);
     expect(canStart(num("blue", 5), table, "red", 0)).toBe(true);
     expect(canStart(num("blue", 9), table, "red", 0)).toBe(false);
-    expect(canStart({ id: "s", kind: "shield", color: "red" }, table, "red", 0)).toBe(false);
+    // an idle shield plays like a plain card of its colour
+    expect(canStart({ id: "s", kind: "shield", color: "red" }, table, "red", 0)).toBe(true);
+    expect(canStart({ id: "s", kind: "shield", color: "blue" }, table, "red", 0)).toBe(false);
     expect(canStart({ id: "s", kind: "shield", color: "red" }, table, "red", 4)).toBe(true);
     expect(canStart({ id: "r", kind: "reflect" }, table, "red", 4)).toBe(true);
     expect(canStart(num("red", 9), table, "red", 4)).toBe(false);
@@ -26,20 +28,6 @@ describe("allout client rules", () => {
     expect(compatible(num("blue", 5), num("red", 5))).toBe(true);
     expect(compatible(num("blue", 6), num("red", 5))).toBe(false);
     expect(compatible({ id: "a", kind: "plus4" }, { id: "b", kind: "plus4" })).toBe(true);
-  });
-
-  it("a drawn card may borrow the colour match from a sibling", () => {
-    const table = top(num("red", 5), "red");
-    const drawn = num("blue", 9);
-    expect(drawnCardPlayable(drawn, [drawn], table, "red", 0, true)).toBe(false);
-    expect(drawnCardPlayable(drawn, [drawn, num("red", 9)], table, "red", 0, true)).toBe(true);
-  });
-
-  it("a drawn exchange with nobody left to swap with is not playable (the server's rule)", () => {
-    const table = top(num("red", 5), "red");
-    const exchange: AlloutCard = { id: "x", kind: "exchange" };
-    expect(drawnCardPlayable(exchange, [exchange], table, "red", 0, true)).toBe(true);
-    expect(drawnCardPlayable(exchange, [exchange], table, "red", 0, false)).toBe(false);
   });
 
   it("seats me at the bottom and keeps every seat on the ring", () => {

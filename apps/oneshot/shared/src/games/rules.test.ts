@@ -24,12 +24,18 @@ describe("allout rules", () => {
     expect(alloutParseSet([blue9, { id: "w", kind: "wild" }])).toMatchObject({ ok: false, key: "allout.sameKind" });
   });
 
-  it("a sibling supplies the colour match; idle defence is refused", () => {
+  it("a sibling supplies the colour match; an idle shield is a plain same-colour card, an idle reflect is refused", () => {
     const set = alloutParseSet([blue9, red9]);
     expect(set.ok && alloutSetRefusal(set, [blue9, red9], table)).toBeNull();
     const shield: AlloutCard = { id: "s", kind: "shield", color: "red" };
     const one = alloutParseSet([shield]);
-    expect(one.ok && alloutSetRefusal(one, [shield], table)).toMatchObject({ key: "allout.shieldIdle" });
+    expect(one.ok && alloutSetRefusal(one, [shield], table)).toBeNull();
+    const other: AlloutCard = { id: "s2", kind: "shield", color: "green" };
+    const two = alloutParseSet([other]);
+    expect(two.ok && alloutSetRefusal(two, [other], table)).toMatchObject({ key: "allout.matchKind" });
+    const reflect: AlloutCard = { id: "f", kind: "reflect" };
+    const three = alloutParseSet([reflect]);
+    expect(three.ok && alloutSetRefusal(three, [reflect], table)).toMatchObject({ key: "allout.reflectIdle" });
   });
 
   it("an exchange needs someone to swap with; a drawn card must be in the set", () => {

@@ -55,21 +55,19 @@ const faceText = (card: TCard): string | null =>
           ? "+7"
           : null;
 
-export type AlloutCardState = "normal" | "dim";
-
 type Props = {
   card: TCard;
   size?: "hand" | "table";
   selected?: boolean;
-  /** unplayable right now: dimmed face, the colour stays on the edge */
-  state?: AlloutCardState;
+  /** in the hand: can go down now — raised */
+  up?: boolean;
   /** the card just drawn */
   drawn?: boolean;
   /** on the table: the colour named for a colourless card — the card takes it */
   chosen?: AlloutColor;
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "children">;
 
-export const AlloutCardFace = ({ card, size = "hand", selected, state = "normal", drawn, chosen, onClick, className, ...rest }: Props) => {
+export const AlloutCardFace = ({ card, size = "hand", selected, up, drawn, chosen, onClick, className, ...rest }: Props) => {
   const t = useT();
   const text = faceText(card);
   const own = cardColor(card);
@@ -87,7 +85,7 @@ export const AlloutCardFace = ({ card, size = "hand", selected, state = "normal"
     `ao-card--${color}`,
     named && "is-named",
     selected && "is-sel",
-    state === "dim" && "is-dim",
+    up && "is-up",
     drawn && "is-drawn",
     className,
   );
@@ -106,7 +104,6 @@ export const AlloutCardFace = ({ card, size = "hand", selected, state = "normal"
       className={cls}
       aria-label={name}
       aria-pressed={!!selected}
-      aria-disabled={state === "dim" || undefined}
       onClick={onClick}
     >
       {body}
