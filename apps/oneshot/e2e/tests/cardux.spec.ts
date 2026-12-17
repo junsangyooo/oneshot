@@ -4,8 +4,8 @@ import { closeAll, openSeats, pickGame } from "./helpers/room";
 
 /* Card UX of the two hand games on the game frame: turn gating (off-turn a
    hand is not pressable and there is no dock), readable faces (one value per
-   card, skill cards carry their name, the current colour is named), and both
-   themes. Requires dev servers (client :5173 + server :2567). */
+   card, skill cards are a pictogram with no text, the top card always wears a
+   colour), and both themes. Requires dev servers (client :5173 + server :2567). */
 
 test.describe("allout card UX", () => {
   test("turn gating, card faces, named colour, both themes", async ({ browser }) => {
@@ -20,9 +20,10 @@ test.describe("allout card UX", () => {
     await expect(host.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
     await expect(guest.locator(".ao-hand .ao-card").first()).toBeVisible({ timeout: 10_000 });
 
-    // the current colour is a chip with its NAME on both screens
+    // the current colour is the top card itself (no caption under the table)
     for (const page of [host, guest]) {
-      await expect(page.locator(".ao-color")).toContainText(/지금 색 (빨강|노랑|파랑|초록)/);
+      await expect(page.locator(".ao-top")).toHaveAttribute("data-color", /^(red|yellow|blue|green)$/);
+      await expect(page.locator(".ao-color")).toHaveCount(0);
     }
 
     // exactly one of the two has the turn (= the dock)
@@ -54,23 +55,29 @@ test.describe("allout card UX", () => {
       await expect(active.locator(".ao-play")).toBeEnabled();
     }
 
-    // (3) faces: every card says ONE thing — a number / +n, or a pictogram with its name
+    // (3) faces: every card says ONE thing — a number / +n, or a pictogram with
+    // no text on it (the name is in the label)
     const faces = await active.locator(".ao-hand .ao-card").evaluateAll((els) =>
       els.map((el) => ({
         value: el.querySelectorAll(".ao-card__v").length,
         skill: el.querySelectorAll(".ao-pic").length,
-        name: el.querySelector(".ao-card__k")?.textContent ?? "",
+        text: el.textContent ?? "",
+        name: el.getAttribute("aria-label") ?? "",
       })),
     );
     for (const face of faces) {
       expect(face.value + face.skill).toBe(1);
-      if (face.skill) expect(face.name).toMatch(/실드|리플렉트|익스체인지|리버스|색변환/);
+      if (face.skill) {
+        expect(face.text).toBe("");
+        expect(face.name).toMatch(/실드|리플렉트|익스체인지|리버스|색변환/);
+      }
     }
 
     // (4) the other theme keeps everything visible
     const other = (await active.evaluate(() => document.documentElement.dataset.theme)) === "pop" ? "arcade" : "pop";
     await active.evaluate((theme) => document.documentElement.setAttribute("data-theme", theme), other);
-    await expect(active.locator(".ao-color")).toBeVisible();
+    await expect(active.locator(".ao-top")).toBeVisible();
+    await expect(active.locator(".ao-deck__n")).toBeVisible();
     await expect(active.locator(".ao-hand .ao-card").first()).toBeVisible();
     await expect(active.locator(".ao-play")).toBeVisible();
 

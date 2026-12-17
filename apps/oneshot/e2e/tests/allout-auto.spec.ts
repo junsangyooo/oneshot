@@ -4,9 +4,10 @@ import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pic
 
 /* ALL OUT on the game frame. Drives a real 2-player game with attack-hungry
    bots until one player is attacked while holding no response card, then
-   verifies the screen says so (no dead button) and the server resolves it
-   WITHOUT any press. Also: the end vote is the frame's non-blocking chip, and
-   a hand never leaks to the other seat. */
+   verifies that only [받기] is live (every card dimmed, 내기 locked), that
+   nothing moves on by itself, and that the press takes the cards. Also: the
+   end vote is the frame's non-blocking chip, and a hand never leaks to the
+   other seat. */
 
 // One bot step: resolve local decisions, then play (attacks first) / draw / pass.
 const step = async (page: Page): Promise<void> => {
@@ -26,7 +27,6 @@ const step = async (page: Page): Promise<void> => {
     return;
   }
   if ((await page.locator(".ao-play").count()) === 0) return; // not my turn: no dock
-  if (await page.locator(".ao-table[data-auto]").count()) return; // hands off — the server acts
 
   const playable = page.locator(".ao-hand button.ao-card:not(.is-dim)");
   if ((await playable.count()) > 0) {
@@ -67,7 +67,7 @@ const startAllout = async (browser: Browser, { maxRounds = false } = {}) => {
   return { ...seats, host, guest };
 };
 
-test("allout auto-take resolves an unanswerable attack without a button", async ({ browser }) => {
+test("allout: an unanswerable attack leaves only [받기], and nothing moves on by itself", async ({ browser }) => {
   test.setTimeout(240_000);
   const { contexts, host, guest } = await startAllout(browser, { maxRounds: true });
 
@@ -76,7 +76,7 @@ test("allout auto-take resolves an unanswerable attack without a button", async 
 
   for (let iter = 0; iter < 400 && !autoPage; iter += 1) {
     for (const p of pages) {
-      if (await p.locator('.ao-table[data-auto="take"]').count()) {
+      if (await p.locator('.ao-table[data-only="take"]').count()) {
         autoPage = p;
         break;
       }
@@ -93,12 +93,28 @@ test("allout auto-take resolves an unanswerable attack without a button", async 
 
   expect(autoPage, "an unanswerable attack should come up within the driven game").not.toBeNull();
 
-  // no dead option: the dock is folded and the status line says why
-  await expect(autoPage!.locator(".gf-dock")).toHaveCount(0);
-  await expect(autoPage!.locator(".gf-status__title")).toHaveText("막을 카드 없음");
-  // hands off: the server takes the cards by itself (state + attack chip clear)
-  await expect(autoPage!.locator(".ao-table[data-auto]")).toHaveCount(0, { timeout: 8_000 });
-  await expect(autoPage!.locator(".ao-attack")).toHaveCount(0, { timeout: 8_000 });
+  const page = autoPage!;
+  const pending = Number(await page.locator(".ao-table").getAttribute("data-attack"));
+  expect(pending).toBeGreaterThan(0);
+  // only one move: [n장 받기] is the primary button, 내기 is locked, every card is dimmed
+  const take = page.locator(".ao-draw");
+  await expect(take).toBeEnabled();
+  await expect(take).toHaveClass(/ui-btn--primary/);
+  await expect(take).toHaveText(`${pending}장 받기`);
+  await expect(page.locator(".ao-play")).toBeDisabled();
+  await expect(page.locator(".ao-hand button.ao-card:not(.is-dim)")).toHaveCount(0);
+  await expect(page.locator(".gf-status__title")).toHaveText(`막을 카드 없음 · ${pending}장 받기`);
+  // nothing moves on by itself (the old auto-take fired after 2.3 s)
+  const before = await page.locator(".ao-hand .ao-card").count();
+  await page.waitForTimeout(4_000);
+  await expect(page.locator('.ao-table[data-only="take"]')).toHaveCount(1);
+  await expect(page.locator(".ao-hand .ao-card")).toHaveCount(before);
+  // the press takes them all and hands the turn on
+  await take.click();
+  await expect(page.locator(".ao-attack")).toHaveCount(0, { timeout: 8_000 });
+  // (a short deck can give fewer than the stack)
+  await expect.poll(() => page.locator(".ao-hand .ao-card").count(), { timeout: 8_000 }).toBeGreaterThan(before);
+  await expect(page.locator(".gf-dock")).toHaveCount(0);
 
   await closeAll(contexts);
 });
@@ -119,12 +135,16 @@ test("allout shows the table to both seats and a hand only to its owner", async 
   expect(await leaked(guest, hostIds)).toEqual([]);
   expect(await leaked(host, guestIds)).toEqual([]);
 
-  // the table is public: same top card, the current colour always carries its
-  // NAME (never colour alone), and the other seat is only a card count
+  // the table is public: same top card, always in one of the four colours (a
+  // colour-changing card wears the named one) and named in its label; no colour
+  // caption under the table; the deck shows its count above the pile
   const top = await host.locator(".ao-top").getAttribute("data-card");
   await expect(guest.locator(".ao-top")).toHaveAttribute("data-card", top!);
   for (const page of [host, guest]) {
-    await expect(page.locator(".ao-color")).toContainText(/지금 색 (빨강|노랑|파랑|초록)/);
+    await expect(page.locator(".ao-top")).toHaveAttribute("data-color", /^(red|yellow|blue|green)$/);
+    await expect(page.locator(".ao-top")).toHaveAttribute("aria-label", /^(빨강|노랑|파랑|초록) /);
+    await expect(page.locator(".ao-color")).toHaveCount(0);
+    await expect(page.locator(".ao-deck__n")).toHaveText(/^\d+$/);
     // a phone shows the opponent as one line (me left out — my hand is below);
     // wider screens show both seats
     if ((await page.locator(".gf-players--line").count()) > 0) {
@@ -220,7 +240,7 @@ test("allout: a late joiner watches the table and sees no hand", async ({ browse
   // the table is public: the same top card, the named colour, both seats as card counts
   const top = await host.locator(".ao-top").getAttribute("data-card");
   await expect(watcher.locator(".ao-top")).toHaveAttribute("data-card", top!);
-  await expect(watcher.locator(".ao-color")).toContainText(/지금 색 (빨강|노랑|파랑|초록)/);
+  await expect(watcher.locator(".ao-top")).toHaveAttribute("data-color", /^(red|yellow|blue|green)$/);
   await expect(watcher.locator(".gf-seat")).toHaveCount(2);
   await expect(watcher.locator(".gf-seat.is-turn")).toHaveCount(1);
   for (const seat of await watcher.locator(".gf-seat").all()) await expect(seat).toContainText("7장");

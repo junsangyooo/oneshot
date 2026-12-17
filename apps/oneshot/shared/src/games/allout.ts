@@ -61,16 +61,10 @@ export type AlloutTop = {
   color: AlloutColor; // 매칭 기준 색(색무관 카드면 지정색)
 };
 
-// Beats before the server acts for a player with no decision left. Kept longer
-// than the old client-side timers (1.6s / 1.3s) so a screen that still sends
-// its own draw/pass wins the race instead of colliding with the server.
-export const ALLOUT_AUTO_TAKE_MS = 2300; // under attack, nothing to answer with
-export const ALLOUT_AUTO_PASS_MS = 2000; // drew a card that cannot be played
-
 export type AlloutLastAuto = {
   playerId: string;
   kind: "take" | "draw" | "pass";
-  reason: "timeout" | "noMove" | "skip";
+  reason: "timeout" | "skip";
   seq: number;
 };
 
@@ -99,10 +93,7 @@ export type AlloutPublicState = {
   // --- added ---
   turnSeconds: TurnSecondsOption; // 0 = 무제한
   turnDeadline: number | null; // epoch ms the server draws-and-passes for the current player
-  /** Set when the current player has no decision left (must take the attack /
-   * drew an unplayable card): the server acts at this time. */
-  autoActAt: number | null;
-  autoActKind: "take" | "pass" | null;
+  /** What the server last did for a player (turn timer, host skip). */
   lastAuto: AlloutLastAuto | null;
   /** Why the last round ended, when it was not the usual way: "stall" =
    * nobody could play and nothing was left to draw (ranked by hand count). */

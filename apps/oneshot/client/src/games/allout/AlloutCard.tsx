@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes } from "react";
-import type { AlloutCard as TCard } from "@oneshot/shared";
+import type { AlloutCard as TCard, AlloutColor } from "@oneshot/shared";
 import { useT } from "../../i18n";
 import { cardColor } from "./rules";
 
@@ -7,7 +7,8 @@ const cx = (...parts: Array<string | false | null | undefined>): string => parts
 
 /* Skill pictograms on a 24-unit grid (product/_work/codex/cards4/generate.py).
    They draw in the card's ink (currentColor); only the colour wheel carries
-   the four game colours. */
+   the four game colours (in the card's ink once a colour was named). No name
+   text on the card: the pictogram says it, aria-label names it. */
 const Pictogram = ({ kind }: { kind: "shield" | "reflect" | "exchange" | "reverse" | "wild" }) => (
   <svg className={`ao-pic ao-pic--${kind}`} viewBox="0 0 24 24" aria-hidden="true">
     {kind === "shield" ? (
@@ -42,7 +43,7 @@ const Pictogram = ({ kind }: { kind: "shield" | "reflect" | "exchange" | "revers
   </svg>
 );
 
-/** what the card says, once: a number, "+n", or a pictogram with its name */
+/** what the card says, once: a number, "+n", or (null) a pictogram alone */
 const faceText = (card: TCard): string | null =>
   card.kind === "number"
     ? String(card.value)
@@ -64,22 +65,27 @@ type Props = {
   state?: AlloutCardState;
   /** the card just drawn */
   drawn?: boolean;
+  /** on the table: the colour named for a colourless card — the card takes it */
+  chosen?: AlloutColor;
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "children">;
 
-export const AlloutCardFace = ({ card, size = "hand", selected, state = "normal", drawn, onClick, className, ...rest }: Props) => {
+export const AlloutCardFace = ({ card, size = "hand", selected, state = "normal", drawn, chosen, onClick, className, ...rest }: Props) => {
   const t = useT();
   const text = faceText(card);
-  const color = cardColor(card);
+  const own = cardColor(card);
+  const named = own === "wild" && chosen ? chosen : null;
+  const color = named ?? own;
   const name =
     card.kind === "number"
       ? `${t(`allout.color.${card.color}`)} ${card.value}`
-      : "color" in card
-        ? `${t(`allout.color.${card.color}`)} ${t(`allout.card.${card.kind}`)}`
+      : color !== "wild"
+        ? `${t(`allout.color.${color}`)} ${t(`allout.card.${card.kind}`)}`
         : t(`allout.card.${card.kind}`);
   const cls = cx(
     "ao-card",
     `ao-card--${size}`,
     `ao-card--${color}`,
+    named && "is-named",
     selected && "is-sel",
     state === "dim" && "is-dim",
     drawn && "is-drawn",
@@ -89,10 +95,7 @@ export const AlloutCardFace = ({ card, size = "hand", selected, state = "normal"
     text !== null ? (
       <span className="ao-card__v">{text}</span>
     ) : (
-      <>
-        <Pictogram kind={card.kind as "shield" | "reflect" | "exchange" | "reverse" | "wild"} />
-        <span className="ao-card__k">{t(`allout.card.${card.kind}`)}</span>
-      </>
+      <Pictogram kind={card.kind as "shield" | "reflect" | "exchange" | "reverse" | "wild"} />
     );
   const data = { "data-card": card.id, "data-kind": card.kind, "data-color": color };
   return onClick ? (

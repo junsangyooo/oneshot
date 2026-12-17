@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlloutCard, UpstageCard } from "@oneshot/shared";
 import {
   ALLOUT_ACTIONS,
-  ALLOUT_AUTO_PASS_MS,
-  ALLOUT_AUTO_TAKE_MS,
   DICE_ACTIONS,
   KING_ACTIONS,
   RUMMIKUB_ACTIONS,
@@ -82,7 +80,6 @@ describe("allout — turn timer", () => {
     core.forTest_setTop(N("top", "red", 7), "red");
     core.forTest_setHand("p0", [N("c1", "red", 3), N("c2", "blue", 9)]);
     core.forTest_rearm();
-    expect(module.getPublicState().autoActAt).toBeNull();
 
     expect(advance(module, 29_000)).toBe(false);
     expect(module.getPublicState().currentTurnPlayerId).toBe("p0");
@@ -103,7 +100,6 @@ describe("allout — turn timer", () => {
     core.forTest_setHand("p0", [P2("mine", "red"), N("c2", "blue", 9)]); // could answer, but does nothing
     core.forTest_setPending(4, "p2");
     core.forTest_rearm();
-    expect(module.getPublicState().autoActAt).toBeNull(); // has a response → not forced
 
     expect(advance(module, 15_000)).toBe(true);
     const pub = module.getPublicState();
@@ -139,65 +135,34 @@ describe("allout — turn timer", () => {
   });
 });
 
-describe("allout — forced moves run on the server (no client auto-pass)", () => {
-  it("auto-takes an attack the player cannot answer", () => {
-    const { module, core } = startAllout(3, 0); // even with no turn timer
+describe("allout — no move left: the player still acts, nothing moves on by itself", () => {
+  it("an attack with no answer waits for the player to take it", () => {
+    const { module, core } = startAllout(3, 0);
     core.forTest_setTop(P2("top", "red"), "red");
     core.forTest_setHand("p0", [N("c1", "blue", 3), N("c2", "green", 9)]);
     core.forTest_setPending(2, "p2");
     core.forTest_rearm();
-    expect(module.getPublicState()).toMatchObject({
-      autoActKind: "take",
-      autoActAt: Date.now() + ALLOUT_AUTO_TAKE_MS,
-    });
+    expect(advance(module, 10 * 60_000)).toBe(false);
+    expect(module.getPublicState()).toMatchObject({ currentTurnPlayerId: "p0", pendingAttack: 2 });
 
-    expect(advance(module, ALLOUT_AUTO_TAKE_MS - 100)).toBe(false);
-    expect(advance(module, 100)).toBe(true);
+    expect(act(module, "p0", ALLOUT_ACTIONS.draw)).toMatchObject({ ok: true });
     const pub = module.getPublicState();
     expect(pub.players.find((p) => p.playerId === "p0")!.handCount).toBe(4);
     expect(pub.currentTurnPlayerId).toBe("p1");
-    expect(pub.lastAuto).toMatchObject({ playerId: "p0", kind: "take", reason: "noMove" });
-    expect(pub.autoActAt).toBeNull();
+    expect(pub.lastAuto).toBeNull();
   });
 
-  it("auto-passes after drawing a card that cannot be played, but waits when it can", () => {
+  it("an unplayable drawn card waits for the player to pass", () => {
     const { module, core } = startAllout(3, 0);
     core.forTest_setTop(N("top", "red", 7), "red");
     core.forTest_setHand("p0", [N("c1", "blue", 3)]);
     core.forTest_rearm();
     expect(act(module, "p0", ALLOUT_ACTIONS.draw)).toMatchObject({ ok: true });
+    expect(advance(module, 10 * 60_000)).toBe(false);
+    expect(module.getPublicState()).toMatchObject({ currentTurnPlayerId: "p0", drawnPendingPlayerId: "p0" });
 
-    const drawnId = module.getStateFor("p0").drawnCardId!;
-    const drawn = module.getStateFor("p0").hand.find((c) => c.id === drawnId)!;
-    const playable =
-      drawn.kind === "plus4" ||
-      drawn.kind === "plus7" ||
-      drawn.kind === "wild" ||
-      drawn.kind === "exchange" ||
-      ("color" in drawn && drawn.color === "red" && drawn.kind !== "shield") ||
-      (drawn.kind === "number" && drawn.value === 7);
-
-    const pub = module.getPublicState();
-    if (playable) {
-      expect(pub.autoActAt).toBeNull();
-      expect(advance(module, 60_000)).toBe(false); // unlimited + a real choice → wait
-    } else {
-      expect(pub).toMatchObject({ autoActKind: "pass", autoActAt: Date.now() + ALLOUT_AUTO_PASS_MS });
-      expect(advance(module, ALLOUT_AUTO_PASS_MS)).toBe(true);
-      const after = module.getPublicState();
-      expect(after.currentTurnPlayerId).toBe("p1");
-      expect(after.lastAuto).toMatchObject({ playerId: "p0", kind: "pass", reason: "noMove" });
-    }
-  });
-
-  it("counts a same-number set as playable when only a sibling matches the color", () => {
-    const { module, core } = startAllout(3, 0);
-    // under no attack, holding red 4 + blue 4 on a red top is a legal set → no force
-    core.forTest_setTop(P2("top", "red"), "red");
-    core.forTest_setPending(2, "p2");
-    core.forTest_setHand("p0", [P2("b", "blue"), N("c2", "green", 9)]); // +2 stacks on a +2 top
-    core.forTest_rearm();
-    expect(module.getPublicState().autoActAt).toBeNull();
+    expect(act(module, "p0", ALLOUT_ACTIONS.pass)).toMatchObject({ ok: true });
+    expect(module.getPublicState()).toMatchObject({ currentTurnPlayerId: "p1", drawnPendingPlayerId: null, lastAuto: null });
   });
 });
 

@@ -1,9 +1,10 @@
 /* =========================================================
    ALLOUT — stage and hand (the frame owns everything else).
-   Cards: one value, centred. Skill cards = pictogram + name,
-   +2/+4/+7 = the number only, no colour-shape marks on cards.
-   Selected = edge only (in the card's ink). Unplayable =
-   dimmed face, the colour stays on the edge.
+   Cards: one value, centred. Skill cards = pictogram only (no
+   name text), +2/+4/+7 = the number only, no colour-shape marks.
+   A colour-changing card on the table takes the named colour.
+   Selected = edge only (in the card's ink). Unplayable = the
+   colour washed toward grey, the full colour on the edge.
    ========================================================= */
 .scr--allout {
   --ao-card-w: 52px;
@@ -36,20 +37,21 @@
 .scr--allout .ao-pic__yellow { fill: var(--allout-yellow); }
 .scr--allout .ao-pic__green { fill: var(--allout-green); }
 .scr--allout .ao-pic__blue { fill: var(--allout-blue); }
-.scr--allout .ao-card__k {
-  max-width: 100%; overflow: hidden; white-space: nowrap; letter-spacing: -0.04em;
-  font-family: var(--type-body-family); font-weight: var(--type-body-strong-style); font-size: var(--type-card-label-size); line-height: 1.2;
-}
-.gf[data-band="tablet"].scr--allout .ao-card__k, .gf[data-band="wide"].scr--allout .ao-card__k { font-size: var(--type-caption-size); }
+/* a colour was named: the card wears it, the wheel turns to a pinwheel in its ink */
+.scr--allout .ao-card.is-named .ao-pic__red, .scr--allout .ao-card.is-named .ao-pic__green { fill: currentColor; }
+.scr--allout .ao-card.is-named .ao-pic__yellow, .scr--allout .ao-card.is-named .ao-pic__blue { fill: none; }
 .scr--allout button.ao-card { cursor: pointer; touch-action: manipulation; }
 .scr--allout button.ao-card:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: var(--space-hairline); z-index: 1; }
 /* selected: an inner edge in the card's ink */
 .scr--allout .ao-card.is-sel {
   box-shadow: inset 0 0 0 var(--space-hairline) var(--ao-hue), inset 0 0 0 calc(var(--space-hairline) + var(--border-width-strong)) var(--ao-on), var(--shadow-raised);
 }
-/* unplayable: dimmed face, colour on the edge */
-.scr--allout .ao-card.is-dim { background: var(--bg-disabled); color: var(--text-dimmed); border-color: var(--ao-hue); }
-.scr--allout .ao-card.is-dim .ao-pic--wild { opacity: 0.5; }
+/* unplayable: a tint of its colour on the disabled face, full colour on the edge.
+   The tint stops where dimmed text still reads 4.5:1 in both themes (black, the
+   colourless cards' hue, tints darkest, so it gets less). */
+.scr--allout .ao-card.is-dim { --ao-tint: 20%; background: color-mix(in srgb, var(--ao-hue) var(--ao-tint), var(--bg-disabled)); color: var(--text-dimmed); border-color: var(--ao-hue); }
+.scr--allout .ao-card--wild.is-dim { --ao-tint: 12%; }
+.scr--allout .ao-card.is-dim .ao-pic--wild { opacity: 0.7; }
 .scr--allout .ao-card.is-dim.is-sel { box-shadow: inset 0 0 0 calc(var(--space-hairline) + var(--border-width-strong)) var(--ao-hue), var(--shadow-raised); }
 
 /* ---------- hand ---------- */
@@ -78,17 +80,24 @@
 .scr--allout .ao-fit .gf-fit__inner { min-height: 100%; box-sizing: border-box; display: grid; place-items: center; padding: var(--space-control); }
 .scr--allout .ao-center { position: relative; display: grid; justify-items: center; gap: var(--space-control); }
 .scr--allout .ao-center .hk-feed { position: absolute; bottom: calc(100% + var(--space-control)); left: 50%; translate: -50% 0; }
-.scr--allout .ao-center__cards { display: flex; align-items: flex-start; gap: var(--space-section); padding-right: var(--elevation-x); }
-.scr--allout .ao-deck { display: grid; justify-items: center; gap: var(--space-snug); }
+/* top padding = the deck count's line, kept inside the box the stage fits */
+.scr--allout .ao-center__cards { display: flex; align-items: flex-start; gap: var(--space-section); padding: calc(var(--type-caption-size) + var(--space-hairline)) var(--elevation-x) 0 0; }
+.scr--allout .ao-deck { position: relative; display: grid; justify-items: center; }
+/* the draw pile: backs peeking out down-right under the top one (thinner as it runs down) */
+.scr--allout .ao-pile { --ao-off: 3px; position: relative; display: block; padding: 0 calc(var(--ao-off) * var(--ao-layers)) calc(var(--ao-off) * var(--ao-layers)) 0; }
+.scr--allout .ao-pile__slot { position: relative; display: block; }
+.scr--allout .ao-pile__slot:not(:last-child) { position: absolute; left: calc(var(--ao-off) * var(--ao-i)); top: calc(var(--ao-off) * var(--ao-i)); }
+.scr--allout .ao-pile__slot:not(:first-child) .ao-pile__card { box-shadow: none; }
 .scr--allout .ao-deck--btn { margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .scr--allout .ao-deck--btn:disabled { cursor: default; }
 .scr--allout .ao-deck--btn:focus-visible { outline: var(--border-width-strong) solid var(--focus-ring); outline-offset: var(--space-hairline); border-radius: var(--radius-tile); }
 /* which way play runs: a sign, not a control — no pill, no border, no shadow */
 .scr--allout .ao-dirchip { display: inline-grid; place-items: center; color: var(--text-muted); }
-.scr--allout .ao-deck__n { color: var(--text-muted); font-size: var(--type-caption-size); white-space: nowrap; }
+/* the count floats above the pile: the pile and the top card keep one top edge */
+.scr--allout .ao-deck__n { position: absolute; bottom: calc(100% + var(--space-hairline)); left: 50%; translate: -50% 0; color: var(--text-muted); font-family: var(--type-numeral-family); font-size: var(--type-caption-size); line-height: 1; white-space: nowrap; }
 .scr--allout .ao-chips { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-inline); }
-.scr--allout .ao-color, .ao-colorsheet .ao-colorbtn { background: var(--ao-hue); color: var(--ao-on); }
-.scr--allout .ao-shape, .ao-colorsheet .ao-shape { flex: 0 0 auto; width: var(--size-14); height: var(--size-14); fill: currentColor; }
+.ao-colorsheet .ao-colorbtn { background: var(--ao-hue); color: var(--ao-on); }
+.ao-colorsheet .ao-shape { flex: 0 0 auto; width: var(--size-14); height: var(--size-14); fill: currentColor; }
 .scr--allout .ao-dir { width: var(--size-icon-sm); height: var(--size-icon-sm); }
 .scr--allout .ao-dir--ccw { transform: scaleX(-1); }
 .scr--allout .ao-drawn { display: flex; align-items: center; gap: var(--space-control); }

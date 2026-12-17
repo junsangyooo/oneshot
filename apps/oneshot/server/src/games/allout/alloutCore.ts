@@ -16,8 +16,6 @@ import type {
   TurnSecondsOption,
 } from "@oneshot/shared";
 import {
-  ALLOUT_AUTO_PASS_MS,
-  ALLOUT_AUTO_TAKE_MS,
   DEFAULT_TURN_SECONDS,
   TURN_SECONDS_OPTIONS,
   ALLOUT_BANKRUPT_MAX,
@@ -31,7 +29,6 @@ import {
   alloutAttackAmount,
   alloutColorOf,
   alloutDeckCopies,
-  alloutHasLegalPlay,
   alloutIsColorless,
   alloutParseSet,
   alloutSetRefusal,
@@ -121,8 +118,6 @@ export class AlloutCore {
   // timers (server-authoritative; driven by tick())
   private turnSeconds: TurnSecondsOption = DEFAULT_TURN_SECONDS;
   private turnDeadline: number | null = null;
-  private autoActAt: number | null = null; // no decision left → the server acts
-  private autoActKind: "take" | "pass" | null = null;
   private lastAuto: AlloutLastAuto | null = null;
   private autoSeq = 0;
   private tickNow: number | null = null;
@@ -154,8 +149,6 @@ export class AlloutCore {
     this.result = null;
     this.turnSeconds = DEFAULT_TURN_SECONDS;
     this.turnDeadline = null;
-    this.autoActAt = null;
-    this.autoActKind = null;
     this.lastAuto = null;
     this.autoSeq = 0;
   }
@@ -267,7 +260,7 @@ export class AlloutCore {
 
     this.advanceAfterEffect(playerId, parsed);
     this.checkRoundOver();
-    this.armTurn(true);
+    this.armTurn();
     return ok();
   }
 
@@ -287,7 +280,7 @@ export class AlloutCore {
       if (this.isActive(playerId)) this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       else this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       this.checkRoundOver();
-      this.armTurn(true);
+      this.armTurn();
       return ok();
     }
 
@@ -305,11 +298,10 @@ export class AlloutCore {
       this.drawnPending = null;
       this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
       this.checkRoundOver();
-      this.armTurn(true);
+      this.armTurn();
       return ok();
     }
-    // Same turn, same deadline — only the "drew an unplayable card" beat starts.
-    this.armTurn(false);
+    // Same turn, same deadline: play the drawn card or pass.
     return ok();
   }
 
@@ -323,7 +315,7 @@ export class AlloutCore {
     this.drawnPending = null;
     this.currentTurnId = this.nextActiveAfter(playerId, this.direction);
     this.checkRoundOver();
-    this.armTurn(true);
+    this.armTurn();
     return ok();
   }
 
@@ -341,10 +333,6 @@ export class AlloutCore {
     if (this.result || this.phase !== "play" || !this.currentTurnId) return false;
     this.tickNow = now;
     try {
-      if (this.autoActAt !== null && now >= this.autoActAt) {
-        this.forcedMove("noMove");
-        return true;
-      }
       if (this.turnDeadline !== null && now >= this.turnDeadline) {
         this.forcedMove("timeout");
         return true;
@@ -415,7 +403,7 @@ export class AlloutCore {
     if (!this.checkRoundOver() && this.stallPasses >= this.activeCount()) {
       this.endRoundByStall();
     }
-    this.armTurn(true);
+    this.armTurn();
   }
 
   private canDrawAny(): boolean {
@@ -426,42 +414,15 @@ export class AlloutCore {
     return this.tickNow ?? Date.now();
   }
 
-  // (Re)start the clocks for whoever holds the turn now. resetDeadline=false
-  // keeps the running turn deadline (the same turn continues after a draw).
-  private armTurn(resetDeadline: boolean): void {
+  // Start the turn clock for whoever holds the turn now.
+  private armTurn(): void {
     const turn = this.phase === "play" ? this.currentTurnId : null;
-    if (!turn) {
-      this.turnDeadline = null;
-      this.autoActAt = null;
-      this.autoActKind = null;
-      return;
-    }
-    if (resetDeadline) {
-      this.turnDeadline = this.turnSeconds !== 0 ? this.now() + this.turnSeconds * 1000 : null;
-    }
-    const drew = this.drawnPending?.playerId === turn;
-    const stuck = (drew || this.pendingAttack > 0) && !this.hasLegalPlay(turn);
-    if (stuck) {
-      this.autoActKind = drew ? "pass" : "take";
-      this.autoActAt = this.now() + (drew ? ALLOUT_AUTO_PASS_MS : ALLOUT_AUTO_TAKE_MS);
-    } else {
-      this.autoActAt = null;
-      this.autoActKind = null;
-    }
-  }
-
-  // Is there ANY legal set in this hand right now? (shared rule)
-  private hasLegalPlay(playerId: string): boolean {
-    return alloutHasLegalPlay(this.hands.get(playerId) ?? [], this.table(), {
-      mustInclude: this.drawnPending?.playerId === playerId ? this.drawnPending.cardId : null,
-      exchangePartner: this.order.some((id) => id !== playerId && this.isActive(id)),
-    });
+    this.turnDeadline = turn && this.turnSeconds !== 0 ? this.now() + this.turnSeconds * 1000 : null;
   }
 
   private table(): AlloutTable {
     return { top: this.topCard(), activeColor: this.activeColor, pendingAttack: this.pendingAttack };
   }
-
 
   // ---- anyone: roundEnd -> next round ----
   nextRound(playerId: string): ActionResult {
@@ -526,7 +487,7 @@ export class AlloutCore {
         // The seat everyone was still waiting on left mid-stall.
         this.endRoundByStall();
       }
-      if (wasCurrent || this.phase !== "play") this.armTurn(true);
+      if (wasCurrent || this.phase !== "play") this.armTurn();
     }
   }
 
@@ -568,8 +529,6 @@ export class AlloutCore {
       lastDraw: this.lastDraw,
       turnSeconds: this.turnSeconds,
       turnDeadline: this.phase === "play" ? this.turnDeadline : null,
-      autoActAt: this.phase === "play" ? this.autoActAt : null,
-      autoActKind: this.phase === "play" ? this.autoActKind : null,
       lastAuto: this.lastAuto,
     };
   }
@@ -632,7 +591,7 @@ export class AlloutCore {
     this.activeColor = colorOf(start) ?? "red";
     this.currentTurnId = this.order[0]!;
     this.phase = "play";
-    this.armTurn(true);
+    this.armTurn();
   }
 
   private topCard(): AlloutCard {
@@ -813,8 +772,6 @@ export class AlloutCore {
     this.result = { ranking, winnerPlayerIds: winners, summary, canceled };
     this.phase = "ended";
     this.turnDeadline = null;
-    this.autoActAt = null;
-    this.autoActKind = null;
   }
 
   // ----- test-only helpers (deterministic scenarios) -----
@@ -842,6 +799,6 @@ export class AlloutCore {
   }
   /** @internal test-only: re-run the clocks after rigging hands/turn. */
   forTest_rearm(): void {
-    this.armTurn(true);
+    this.armTurn();
   }
 }

@@ -147,27 +147,31 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const exchangePartner = !!pub?.players.some((p) => p.playerId !== currentPlayerId && !p.finished && !p.bankrupt);
   const drawnPlayable =
     !drawn || !drawnCard ? true : drawnCardPlayable(drawnCard, hand, pub?.top ?? null, activeColor, pending, exchangePartner);
-  const hasResponse = !underAttack || hand.some(startable);
+  /* Nothing left to play → only the one move left is live (뽑기 / 받기 / 패스)
+     and every card is dimmed. Nothing moves on by itself. */
+  // (no hand yet — right after a reload — is not "nothing to play")
+  const onlyMove: "draw" | "take" | "pass" | null = !myTurn || !mine || hand.length === 0
+    ? null
+    : drawn
+      ? drawnPlayable
+        ? null
+        : "pass"
+      : hand.some(startable)
+        ? null
+        : underAttack
+          ? "take"
+          : "draw";
 
-  /* No decision left → the server acts for me after a beat (`autoActAt`) and
-     the screen says so, instead of a dead "받기 / 패스" button. */
-  const autoTaking = myTurn && (pub.autoActKind === "take" || (underAttack && !drawn && !hasResponse && hand.length > 0));
-  const autoPassing = myTurn && !autoTaking && (pub.autoActKind === "pass" || (drawn && !drawnPlayable));
-
-  // what the server just did for someone: a toast for me, one feed line for the rest
+  // what the server just did for someone (turn timer, host skip): a toast for me, one feed line for the rest
   useAutoNotice(pub?.lastAuto, (auto) => {
     if (auto.playerId === currentPlayerId) {
       notify(
         auto.reason === "skip"
           ? t("hand.auto.skipped")
-          : auto.reason === "timeout"
-            ? // an away seat is moved on without drawing
-              t(auto.kind === "pass" ? "hand.auto.timeout" : "allout.toast.timeout")
-            : auto.kind === "take"
-              ? t("allout.toast.autoTake")
-              : t("allout.toast.autoPass"),
+          : // an away seat is moved on without drawing
+            t(auto.kind === "pass" ? "hand.auto.timeout" : auto.kind === "take" ? "allout.toast.timeoutTake" : "allout.toast.timeout"),
       );
-    } else if (auto.reason !== "noMove") {
+    } else {
       pushFeed(
         fmt(t(auto.reason === "skip" ? "hand.feed.skipped" : "hand.feed.timeout"), {
           name: playerName(roomState, auto.playerId),
@@ -249,7 +253,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const ranking = pub.lastRoundRanking ?? order;
   const first = selected.length > 0 ? (hand.find((c) => c.id === selected[0]) ?? null) : null;
   const iAmOut = phase === "play" && seated && (myPub.finished || myPub.bankrupt);
-  const acting = myTurn && !autoTaking && !autoPassing;
+  const acting = myTurn;
 
   /* ---------- seats ---------- */
   const seatExtra = (id: string): Partial<FrameSeat> => {
@@ -333,7 +337,13 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
           : null;
   const need = topWord ? fmt(t("allout.s.needBoth"), { color: colorName, value: topWord }) : colorName;
   const whyNot = (): string =>
-    drawn ? t("allout.lock.drawn") : underAttack ? t("allout.lock.attack") : fmt(t("allout.lock.match"), { need });
+    onlyMove === "pass"
+      ? t("allout.s.drawnDead")
+      : drawn
+        ? t("allout.lock.drawn")
+        : underAttack
+          ? t("allout.lock.attack")
+          : fmt(t("allout.lock.match"), { need });
   const opens = (card: TCard): boolean =>
     drawn ? !!drawnCard && drawnPlayable && (card.id === drawnCard.id || compatible(card, drawnCard)) : startable(card);
   const onTapCard = (card: TCard) => {
@@ -384,10 +394,12 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     };
   } else if (myTurn && covered) {
     status = { title: t("allout.s.open") };
-  } else if (autoTaking) {
-    status = { title: t("allout.s.autoTake") };
-  } else if (autoPassing) {
-    status = { title: t("allout.s.autoPass") };
+  } else if (onlyMove === "pass") {
+    status = { title: t("allout.s.drawnDead") };
+  } else if (onlyMove === "take") {
+    status = { title: fmt(t("allout.s.noAnswer"), { n: pending }), detail: hint };
+  } else if (onlyMove === "draw") {
+    status = { title: t("allout.s.noPlay"), detail: hint };
   } else if (myTurn && drawn) {
     status = { title: t("allout.s.drawn"), detail: hint ?? (selected.length > 0 && !setHasDrawn ? t("allout.lock.drawn") : null) };
   } else if (myTurn && underAttack) {
@@ -413,16 +425,17 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   } else if (phase === "play" && acting && !covered) {
     dock = (
       <ActionDock>
+        {/* the one move left becomes the primary button; 내기 stays, locked */}
         {drawn ? (
-          <Button size="lg" className="ao-pass" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.pass)}>
+          <Button size="lg" kind={onlyMove ? "primary" : undefined} className="ao-pass" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.pass)}>
             {t("allout.play.pass")}
           </Button>
         ) : (
-          <Button size="lg" className="ao-draw" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.draw)}>
+          <Button size="lg" kind={onlyMove ? "primary" : undefined} className="ao-draw" disabled={busy || picking} onClick={() => act(ALLOUT_ACTIONS.draw)}>
             {underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")}
           </Button>
         )}
-        <Button kind="primary" size="lg" className="ao-play" disabled={!canPlay} loading={busy} onClick={submitPlay}>
+        <Button kind={onlyMove ? undefined : "primary"} size="lg" className="ao-play" disabled={!canPlay} loading={busy} onClick={submitPlay}>
           {selected.length > 0 ? fmt(t("allout.play.playN"), { n: selected.length }) : t("allout.play.play")}
         </Button>
       </ActionDock>
@@ -452,7 +465,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
       )
     ) : undefined;
 
-  const auto = autoTaking ? "take" : autoPassing ? "pass" : undefined;
   return (
     <>
       <GameFrame
@@ -474,7 +486,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
         forfeit={{ available: phase !== "ended" }}
       >
         {phase === "play" ? (
-          <div className={`ao-table${around ? " ao-table--around" : ""}${picking ? " is-picking" : ""}`} data-gf-main="" data-auto={auto} data-attack={pending} data-color={activeColor}>
+          <div className={`ao-table${around ? " ao-table--around" : ""}${picking ? " is-picking" : ""}`} data-gf-main="" data-only={onlyMove ?? undefined} data-attack={pending} data-color={activeColor}>
             {around
               ? aroundSeats(order, seated ? currentPlayerId : null).map((pos) => {
                   const seat = seats.find((s) => s.id === pos.id);
@@ -509,25 +521,20 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                     type="button"
                     className="ao-deck ao-deck--btn"
                     disabled={busy || picking}
-                    aria-label={underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")}
+                    aria-label={`${underAttack ? fmt(t("allout.play.take"), { n: pending }) : t("allout.play.draw")} · ${fmt(t("allout.pile"), { n: pub.drawPileCount })}`}
                     onClick={() => act(ALLOUT_ACTIONS.draw)}
                   >
-                    <CardBack className="ao-card ao-card--table" />
-                    <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>
+                    <DeckPile count={pub.drawPileCount} />
                   </button>
                 ) : (
-                  <div className="ao-deck">
-                    <CardBack className="ao-card ao-card--table" />
-                    <span className="ao-deck__n">{fmt(t("allout.pile"), { n: pub.drawPileCount })}</span>
+                  <div className="ao-deck" role="img" aria-label={fmt(t("allout.pile"), { n: pub.drawPileCount })}>
+                    <DeckPile count={pub.drawPileCount} />
                   </div>
                 )}
-                {topCard ? <AlloutCardFace key={topCard.id} card={topCard} size="table" className="ao-top" /> : null}
+                {/* a colour-changing card takes the colour that was named */}
+                {topCard ? <AlloutCardFace key={topCard.id} card={topCard} chosen={pub.top?.color} size="table" className="ao-top" /> : null}
               </div>
               <div className="ao-chips">
-                <span className={`ui-chip ao-color ao-color--${activeColor}`}>
-                  <ColorShape color={activeColor} />
-                  <span>{fmt(t("allout.color.now"), { color: colorName })}</span>
-                </span>
                 <span
                   className="ao-dirchip"
                   role="img"
@@ -575,6 +582,26 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
           {t("allout.color.cancel")}
         </Button>
       </Sheet>
+    </>
+  );
+};
+
+/** The draw pile: a thick stack of backs (thinner as it runs down) with the
+    count above it in grey. */
+const DeckPile = ({ count }: { count: number }) => {
+  const layers = Math.max(1, Math.min(5, Math.ceil(count / 8)));
+  return (
+    <>
+      <span className="ao-deck__n" aria-hidden="true">
+        {count}
+      </span>
+      <span className="ao-pile" data-layers={layers} style={{ "--ao-layers": layers - 1 } as CSSProperties}>
+        {Array.from({ length: layers }, (_, i) => (
+          <span key={i} className="ao-pile__slot" style={{ "--ao-i": layers - 1 - i } as CSSProperties}>
+            <CardBack className="ao-card ao-card--table ao-pile__card" />
+          </span>
+        ))}
+      </span>
     </>
   );
 };
