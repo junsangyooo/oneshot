@@ -54,7 +54,7 @@ export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) =
 | `className` | 게임 스코프 클래스(`scr--foo`) |
 | `subtitle` | 상단바 게임 이름 뒤에 붙는 말("설정") |
 | `round` | `{ current, total?, unit?: "round" \| "game" \| "turn" }` → `R1/3` · `판 2/5` · `턴 14`. 라운드가 없으면 `null` |
-| `status` | `{ title, detail?, timerUntil?, progress?, end? }`. 첫 줄은 누구 차례/내 할 일, 둘째 줄은 **잠긴 이유일 때만**. `timerUntil`은 **서버 시각**(epoch ms, 틀이 `useServerSkew()`를 더해 이 기기 시계로 센다 — 이 기기 시계로 잰 값이면 `- skew`로 넘긴다) 타이머 칩, `progress`("굴림 2/6")는 진행 칩 |
+| `status` | `{ title, detail?, timerUntil?, progress?, end?, quiet? }`. 첫 줄은 누구 차례/내 할 일, 둘째 줄은 **잠긴 이유일 때만**. `timerUntil`은 **서버 시각**(epoch ms, 틀이 `useServerSkew()`를 더해 이 기기 시계로 센다 — 이 기기 시계로 잰 값이면 `- skew`로 넘긴다) 타이머 칩, `progress`("굴림 2/6")는 진행 칩. `quiet: true`면 줄이 보이지 않고 화면 낭독기만 읽는다(무대가 이미 말할 때 — 올아웃: 차례는 빛나는 좌석, 낼 카드는 올라간 카드, 시계는 게임이 `Timer`로 직접 단다). 방장 대기·연결 끊김이 생기면 틀이 다시 보인다 |
 | `players` | 아래 3절 |
 | `children` | 무대. `stageBare`면 테두리 패널 없이 |
 | `loading` | 게임 상태 도착 전: 무대 자리 표시 + 상태 줄 "불러오는 중" |
@@ -81,7 +81,7 @@ export const FooGameScreen = ({ roomState, currentPlayerId }: GameScreenProps) =
 |---|---|
 | **관전자** | `currentPlayerId`가 `roomState.players`에 없으면 관전이다. "관전 중" 칩, 비밀 칸·도크 제거(관전 중인 **방장**의 도크는 남긴다 — 설정·다음 라운드), 루트에 `data-watching="1"`. 나 표시는 자연히 0개 |
 | **방 나가기** | ⋯ 메뉴·뒤로가기 → 확인 → `room:leave`(자리를 버림). 방장이면 "진행은 ○○에게 넘어가요"를 덧붙인다. 재연결 배너의 [기다리지 않고 홈으로]는 자리를 남긴다 |
-| **다른 게임** | 공개 상태의 `phase`가 `"setup"`이면 방장에게 ⋯ 메뉴 항목과 `SetupFrame` 설정 카드 머리의 ✕(`.gf-setup__close`)로 `room:returnToLobby` (로비에 고르기 시트가 열린다) |
+| **게임 변경** | 공개 상태의 `phase`가 `"setup"`이면 방장에게 ⋯ 메뉴 항목과 `SetupFrame` 설정 카드 머리의 ✕(`.gf-setup__close`)로 `room:returnToLobby` (로비에 고르기 시트가 열린다) |
 | **재촉·건너뛰기** | `roomState.turnWait`(차례 시간이 없는 대기)를 읽어 방장에게만: 상태 줄에 "○○ 끊김" + `끊김 0:07` → [건너뛰기] / [재촉하기]. 좌석 메뉴에는 잠긴 버튼 + 남은 시간 |
 | **임시 방장** | 깃발 + 아바타 위 '임시'. 좁은 좌석에서도 손패 수를 밀어내지 않는다 |
 
@@ -162,7 +162,7 @@ players={{
   방장은 옵션 줄(키트 `Stepper`·`Segmented`·`Toggle`, 카드형은 `ChoiceGroup` + `ChoiceCard`)을, 참가자는 요약 칩 + 룰 3줄을 본다.
   상태 줄(방장 "게임 설정" 또는 `hostStatus` · 참가자 "방장 설정 중"), 도크의 [시작], 그 잠금(누른 순간부터 서버 답·거절·5초까지, `gated`)은 `SetupFrame`이 한다.
   `payload`는 누를 때 읽는다. 아직 못 시작하면 `disabled` + 이유는 `hostStatus`(왕게임 "모드 선택", 라이어 "주제 선택").
-  방장의 옵션은 대화상자처럼 생긴 카드 하나다: 머리에 게임 이름과 ✕(설정 닫기 → 로비). 설정 화면에는 링크를 달지 않는다 — 전체 규칙은 상단바 `?`, 다른 게임은 ✕·⋯ 메뉴.
+  방장의 옵션은 대화상자처럼 생긴 카드 하나다: 머리에 게임 이름과 ✕(설정 닫기 → 로비). 설정 화면에는 링크를 달지 않는다 — 전체 규칙은 상단바 `?`, 게임 변경은 ✕·⋯ 메뉴.
   폰·가로 폰의 방장에게는 룰 3줄을 접고 반직관 규칙 칩만 남긴다(옵션이 무대를 다 쓴다. 전체 규칙은 상단바 `?`가 한 탭 거리).
   가로 폰에서 옵션이 많으면 설정 무대만 세로로 스크롤한다 — 플레이 화면에는 없는 예외다.
 - **손패 가림**: `const [covered, uncover] = useHandCover()` — 앱 화면으로 돌아오면 `true`. `privateZone`을 `<HandCover label onOpen={uncover} art={…} />`로

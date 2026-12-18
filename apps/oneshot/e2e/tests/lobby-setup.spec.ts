@@ -49,7 +49,7 @@ test("phone: picking a game with options opens its sheet once, for the host only
   await closeAll(contexts);
 });
 
-test("phone: after a game, 다른 게임 → pick 스도쿠 lands on its options, not straight on start", async ({ browser }) => {
+test("phone: after a game, 게임 변경 → pick 스도쿠 lands on its options, not straight on start", async ({ browser }) => {
   const { contexts, pages } = await openSeats(browser, ["호스트", "지영"], PHONE);
   const [host, guest] = pages as [Page, Page];
 
@@ -62,7 +62,7 @@ test("phone: after a game, 다른 게임 → pick 스도쿠 lands on its options
   await host.getByRole("button", { name: "최종 결과 보기" }).click({ timeout: 15_000 });
   await expect(host.locator(".scr--results")).toBeVisible({ timeout: 10_000 });
 
-  // 다른 게임: the lobby opens with the picker; the host picks 스도쿠
+  // 게임 변경: the lobby opens with the picker; the host picks 스도쿠
   await host.locator(".results-next").click();
   await expect(host.locator(".picker-sheet")).toBeVisible({ timeout: 10_000 });
   await host.locator('.picker .ui-gamecard:has(.ui-gamecard__name:text-is("스도쿠"))').click();

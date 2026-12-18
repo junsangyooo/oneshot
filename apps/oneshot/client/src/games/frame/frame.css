@@ -260,7 +260,6 @@ button.gf-seat:hover { background: var(--bg-raised); }
 .gf[data-band="landscape"] .gf-rail .gf-seat__count { position: absolute; top: calc(var(--size-24) - var(--size-10)); left: 50%; transform: translateX(-50%); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--space-hairline); border: var(--border-width-hairline) solid var(--border-default); background: var(--bg-raised); color: var(--text-primary); font-size: var(--type-card-label-size); line-height: 1.2; }
 .gf[data-band="landscape"] .gf-rail .gf-seat__pin { width: var(--size-14); height: var(--size-14); border-width: var(--border-width-hairline); }
 .gf[data-band="landscape"] .gf-rail .gf-seat__pin .ui-icon { width: var(--size-10); height: var(--size-10); }
-.gf[data-band="landscape"] .gf-rail .ui-chip--me { display: none; }
 .gf[data-band="landscape"] .gf-rail .gf-more { min-height: var(--size-touch); }
 
 /* ---------- sheets ---------- */
@@ -344,7 +343,7 @@ button.gf-seat:hover { background: var(--bg-raised); }
 }
 /* a phone has no room for 17+ avatars beside names: my row keeps its me-coloured border */
 .gf[data-band="phone"] .gf-result--micro .result-row { grid-template-columns: minmax(var(--size-20), auto) minmax(0, 1fr) auto; min-height: var(--size-32); padding-inline: var(--space-snug); }
-.gf[data-band="phone"] .gf-result--micro .result-row .ui-avatar, .gf[data-band="phone"] .gf-result--micro .result-row .ui-chip--me { display: none; }
+.gf[data-band="phone"] .gf-result--micro .result-row .ui-avatar { display: none; }
 .gf[data-band="landscape"] .gf-result { flex-direction: row; }
 .gf[data-band="landscape"] .gf-result__rows { flex: 1 1 0; align-content: start; }
 .gf[data-band="landscape"] .gf-result .result-row { min-height: var(--size-32); padding: var(--space-hairline) var(--space-inline); gap: var(--space-snug); grid-template-columns: var(--size-24) auto minmax(0, 1fr) auto; font-size: var(--type-label-size); }

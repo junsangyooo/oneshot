@@ -159,7 +159,6 @@
   background: var(--bg-raised); color: var(--text-primary); font-family: var(--type-numeral-family); font-size: var(--type-card-label-size); line-height: 1.3;
 }
 /* the me-coloured border already says "me"; the chip would squeeze the name out */
-.scr--rummikub .rk-rail[data-shape="col"] .ui-chip--me { display: none; }
 .scr--rummikub .rk-rail[data-shape="col"] .gf-seat__pin { width: var(--size-14); height: var(--size-14); border-width: var(--border-width-hairline); }
 .scr--rummikub .rk-rail[data-shape="col"] .gf-seat__pin .ui-icon { width: var(--size-10); height: var(--size-10); }
 /* row seats (tablet landscape, wide) */

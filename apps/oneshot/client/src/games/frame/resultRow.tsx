@@ -53,7 +53,8 @@ export const ResultRow = ({ row, as: Tag = "li" }: { row: ResultRowData; as?: "l
       </span>
       <Avatar avatarKey={row.avatarKey} size="sm" />
       <span className="result-row__name">
-        {row.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+        {/* (the row is lit in my colour: the word is for screen readers) */}
+        {row.me ? <span className="sr-only">{t("seat.me")}</span> : null}
         <NickText className="result-row__nick" name={row.nickname} />
         {row.tag ? <span className="result-row__tag">{row.tag}</span> : null}
         {row.last ? <Chip kind="last">{t("results.last")}</Chip> : null}

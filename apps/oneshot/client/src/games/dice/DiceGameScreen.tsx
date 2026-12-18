@@ -188,7 +188,8 @@ const DiceCell = ({
   const head = (
     <div className="dc-cell__head">
       <Avatar avatarKey={avatarKey} size="sm" />
-      {isMe ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+      {/* (my cell is lit in my colour: the word is for screen readers) */}
+      {isMe ? <span className="sr-only">{t("seat.me")}</span> : null}
       <NickText className="dc-cell__name" name={name} />
       {host || tempHost ? (
         <span className="dc-cell__host" title={t(tempHost && !host ? "role.temp" : "role.host")}>
@@ -544,7 +545,6 @@ const DiceRoundResult = ({
     last,
     tag: p.roll?.auto ? t("dice.cell.autoTag") : null,
     value: p.roll ? (roomy ? `${p.roll.d1}${op}${p.roll.d2} = ${valueOf(pub, p.roll)}` : valueOf(pub, p.roll)) : "–",
-    sub: pub.totalRounds > 1 ? fmt(t("dice.roundEnd.total"), { n: p.cumulativeScore }) : null,
   }));
 
   // the first group that shares a rank: show the dice behind the tie

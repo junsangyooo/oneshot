@@ -143,7 +143,7 @@ export const SetupStage = ({
   const { band } = useFrame();
   const send = useRoomStore((state) => state.send);
   // nothing is dealt yet: closing the setup goes back to the lobby, picker open
-  // (the same step as the ⋯ menu's 다른 게임)
+  // (the same step as the ⋯ menu's 게임 변경)
   const close = () => {
     useRoomStore.getState().setPickerRequested(true);
     send({ type: "room:returnToLobby" });

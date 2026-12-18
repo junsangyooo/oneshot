@@ -76,7 +76,7 @@ test("host creates, guest joins, host reaches kinggame setup", async ({ browser 
   await expect(guest.locator(".gf-setup__close")).toHaveCount(0);
   for (const page of [host, guest]) {
     await expect(page.locator(".gf-setup")).not.toContainText("규칙 전체 보기");
-    await expect(page.locator(".gf-setup")).not.toContainText("다른 게임");
+    await expect(page.locator(".gf-setup")).not.toContainText("게임 변경");
   }
 
   // no hardcoded default: start stays locked until a mode is picked
@@ -188,10 +188,10 @@ test("results: only the host gets next-action buttons; 'pick next game' opens th
   await expect(guest.locator(".results-dock .results-leave")).toHaveText("방 나가기");
   await expect(guest.getByText("방장 선택 중")).toBeVisible();
   await expect(guest.locator(".results-replay, .results-next")).toHaveCount(0);
-  // host: [다른 게임] [한 판 더 — primary] / back to lobby
+  // host: [게임 변경] [한 판 더 — primary] / back to lobby
   await expect(host.locator(".results-replay")).toHaveText("한 판 더");
   await expect(host.locator(".results-replay")).toHaveClass(/ui-btn--primary/);
-  await expect(host.locator(".results-next")).toHaveText("다른 게임");
+  await expect(host.locator(".results-next")).toHaveText("게임 변경");
   await expect(host.getByRole("button", { name: "로비로" })).toBeVisible();
 
   // one tap from results to the picker sheet (host device only)

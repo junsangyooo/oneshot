@@ -469,7 +469,6 @@ export const PlayerSeat = ({
   const flagged = host || tempHost;
   // cards: the "me" chip sits on the status line, so the name keeps the whole
   // width (a 4-letter name next to the chip was cut on a phone)
-  const meOnStatus = me && layout === "card" && !!status;
   const body = (
     <>
       <span className="ui-seat__face">
@@ -491,12 +490,12 @@ export const PlayerSeat = ({
       </span>
       <span className="ui-seat__body">
         <span className="ui-seat__name">
-          {me && !meOnStatus ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+          {/* (the seat is lit in my colour: the word is for screen readers) */}
+          {me ? <span className="sr-only">{t("seat.me")}</span> : null}
           <NickText className="ui-seat__nick" name={nickname} />
         </span>
         {status ? (
           <span className="ui-seat__status">
-            {meOnStatus ? <Chip kind="me">{t("seat.me")}</Chip> : null}
             <span>{status}</span>
           </span>
         ) : null}

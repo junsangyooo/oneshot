@@ -72,8 +72,7 @@ const solve = (clues: number[]): number[] => {
 };
 
 /** An empty cell and a digit that is WRONG there but clashes with nothing on
-    the board (the client refuses to send a visible clash, so only this kind
-    of mistake reaches the server). */
+    the board (a mistake you could not have seen coming). */
 const findWrong = (board: number[], solution: number[], skip: number[] = []): { index: number; value: number } => {
   for (let i = 0; i < 81; i += 1) {
     if (board[i] !== 0 || skip.includes(i)) continue;
@@ -81,6 +80,17 @@ const findWrong = (board: number[], solution: number[], skip: number[] = []): { 
     if (wrong) return { index: i, value: wrong };
   }
   throw new Error("no cell with two visible candidates");
+};
+
+/** An empty cell and a digit already in its row: a visible clash. */
+const findClash = (board: number[], skip: number[] = []): { index: number; value: number } => {
+  for (let i = 0; i < 81; i += 1) {
+    if (board[i] !== 0 || skip.includes(i)) continue;
+    const row = Math.floor(i / 9);
+    const value = board.slice(row * 9, row * 9 + 9).find((v) => v !== 0);
+    if (value) return { index: i, value };
+  }
+  throw new Error("no empty cell beside a filled one");
 };
 
 const cell = (page: Page, index: number) => page.locator(`.scr--sudoku .su-cell[data-cell="${index}"]`);
@@ -174,6 +184,14 @@ test.describe("sudoku", () => {
     await expect(key(host, wrong.value)).toBeDisabled();
     await cell(guest, wrong.index).click();
     await expect(key(guest, wrong.value)).not.toHaveClass(/is-struck/);
+
+    // ---- a digit that clashes with its row is pointed at AND counts as a mistake ----
+    const clash = findClash(await readBoard(host), [wrong.index]);
+    await cell(host, clash.index).click();
+    await key(host, clash.value).click();
+    await expect(host.locator(".scr--sudoku .su-cell.is-clash").first()).toBeVisible();
+    await expect(statusTitle(host)).toHaveText("실수 2/3");
+    await expect(cell(host, clash.index)).not.toHaveAttribute("data-value", /.+/);
 
     await closeAll(contexts);
   });

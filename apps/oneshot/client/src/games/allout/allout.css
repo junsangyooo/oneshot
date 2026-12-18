@@ -120,7 +120,16 @@
   position: absolute; width: 172px; translate: -50% -50%;
   left: calc(50% + var(--ao-x) * (50% - 98px)); top: calc(50% + var(--ao-y) * (50% - 42px));
 }
-.scr--allout .ao-seat .gf-seat { width: 100%; box-sizing: border-box; }
+.scr--allout .ao-seat .gf-seat { width: 100%; box-sizing: border-box; padding-right: calc(var(--ao-seatcard-w) + var(--space-control) * 2); }
+/* the hand count: a little card (with one more peeking behind it) at the seat's end — decoration, it takes no taps */
+.scr--allout .ao-seat { --ao-seatcard-w: 24px; }
+.scr--allout .ao-seatcards {
+  position: absolute; right: var(--space-control); top: 50%; translate: 0 -50%; pointer-events: none;
+  display: grid; place-items: center; width: var(--ao-seatcard-w); aspect-ratio: 5 / 7; box-sizing: border-box;
+  border: var(--border-width) solid var(--border-default); border-radius: calc(var(--radius-tile) / 2); background: var(--bg-raised); color: var(--text-primary);
+  font-family: var(--type-numeral-family); font-weight: var(--type-numeral-style); font-size: var(--type-caption-size); line-height: 1;
+  box-shadow: -3px 3px 0 calc(var(--border-width) * -1) var(--bg-subtle), -3px 3px 0 0 var(--border-default);
+}
 .scr--allout .ao-table.is-picking .ao-seat button.gf-seat:not(.is-unpickable) { border-color: var(--accent-default); background: var(--accent-subtle); }
 .gf[data-band="tablet"].scr--allout .ao-seat { width: 148px; left: calc(50% + var(--ao-x) * (50% - 86px)); }
 

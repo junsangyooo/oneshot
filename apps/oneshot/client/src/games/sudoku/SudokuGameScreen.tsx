@@ -256,14 +256,10 @@ const SudokuBoard = ({
       showWrong(index, value);
       return;
     }
-    // the same digit is already in this row / column / box: point at it
-    // instead of spending a shared life on a certain mistake
+    // the same digit is already in this row / column / box: point at it — it is
+    // still sent, and counts as a mistake like any other wrong digit
     const conflicts = sudokuConflicts(cells, index, value);
-    if (conflicts.length > 0) {
-      setClash(conflicts);
-      showWrong(index, value);
-      return;
-    }
+    if (conflicts.length > 0) setClash(conflicts);
     // nothing went out (link lost): nothing to wait for
     if (act(SUDOKU_ACTIONS.place, { row: sudokuRow(index), col: sudokuCol(index), value }) === null) return;
     setPending((prev) => ({ ...prev, [index]: value }));

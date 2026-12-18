@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { fmt, useT } from "../../i18n";
-import { Avatar, Chip, Icon, NickText } from "../../ui/kit";
+import { Avatar, Icon, NickText } from "../../ui/kit";
 import type { AvatarSize } from "../../ui/kit";
 import { chipSeats, compactSeats, lineSeats, turnWindow } from "./layout";
 import type { FrameSeat, PlayerVariant, SizeBand } from "./layout";
@@ -122,7 +122,8 @@ const SeatView = ({
   );
   const name = (
     <span className="gf-seat__name">
-      {seat.me ? <Chip kind="me">{t("seat.me")}</Chip> : null}
+      {/* (the seat is lit in my colour: the word is for screen readers) */}
+      {seat.me ? <span className="sr-only">{t("seat.me")}</span> : null}
       <NickText className="gf-seat__nick" name={seat.nickname} />
     </span>
   );

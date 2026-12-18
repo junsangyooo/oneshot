@@ -34,7 +34,7 @@ import {
   seatsFromRoom,
   useSizeBand,
 } from "../frame";
-import { notify, useActionLock, useEndVote } from "../frame";
+import { Timer, notify, useActionLock, useEndVote, useServerSkew } from "../frame";
 import type { FrameSeat, FrameStatus, ResultRowData, SizeBand } from "../frame";
 import { isBool, isIntIn, isTurnSeconds, useSetupMemory } from "../frame/useSetupMemory";
 import type { GameScreenProps } from "../manifest";
@@ -82,11 +82,11 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
 
   const hand = mine?.hand ?? NO_CARDS;
   const [selected, setSelected] = useState<string[]>([]);
-  const [hint, setHint] = useState<string | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [covered, uncover] = useHandCover();
   const [feed, pushFeed] = useFeed();
+  const skew = useServerSkew();
 
 
   const turnSig = `${pub?.phase}|${pub?.roundNumber}|${pub?.currentTurnPlayerId}|${pub?.pendingAttack}|${pub?.drawnPendingPlayerId}`;
@@ -98,7 +98,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   // a new turn starts with nothing picked and no local decision open
   useEffect(() => {
     setSelected([]);
-    setHint(null);
     setColorOpen(false);
     setPicking(false);
   }, [turnSig]);
@@ -272,10 +271,6 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
     const gp = pubOf(id);
     return gp != null && !gp.finished && !gp.bankrupt;
   });
-  const nextId =
-    phase === "play" && pub.currentTurnPlayerId && liveOrder.length > 1
-      ? liveOrder[(liveOrder.indexOf(pub.currentTurnPlayerId) + 1) % liveOrder.length]
-      : null;
   const around = phase === "play" && order.length >= 2 && order.length <= (AROUND_MAX[band] ?? 0);
 
   /* ---------- exchange target / colour / send ---------- */
@@ -331,39 +326,36 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   const onTapCard = (card: TCard) => {
     if (!acting || picking) return;
     if (selected.includes(card.id)) {
-      setSelected(selected.filter((id) => id !== card.id));
-      setHint(null);
+      // the others only joined the drawn card: dropping it drops them too
+      setSelected(card.id === drawnId ? [] : selected.filter((id) => id !== card.id));
       return;
     }
     if (first && compatible(card, first)) {
       setSelected([...selected, card.id]);
-      setHint(null);
       return;
     }
     if (opens(card)) {
-      // another number / kind starts a new set — say why the old one was dropped
+      // another number / kind starts a new set
       setSelected([card.id]);
-      setHint(first ? t("allout.lock.multi") : null);
       return;
     }
-    setHint(whyNot());
+    // a card that stays low says why when tapped
+    notify(whyNot());
   };
   // raised in the hand: what can go down now — once a set is started, the set
   // and what can still join it (another card starts a new set when tapped)
   const raised = (card: TCard): boolean =>
     acting && (selected.includes(card.id) || (first ? compatible(card, first) : opens(card)));
-  // a drawn-card play must contain the drawn card
-  const setHasDrawn = !drawn || !drawnCard || selected.includes(drawnCard.id);
-  const canPlay = acting && selected.length > 0 && setHasDrawn && !picking;
+  const canPlay = acting && selected.length > 0 && !picking;
 
   /* ---------- status ---------- */
   const turnName = pub.currentTurnPlayerId ? nameOf(pub.currentTurnPlayerId) : "—";
   let status: FrameStatus;
   if (phase === "roundEnd") {
     status = {
-      title: isFinal ? t("allout.result.finalTitle") : fmt(t("allout.result.title"), { n: pub.roundNumber }),
+      title: t("allout.result.title"),
       // a stalled round (nobody could play, nothing to draw) says so
-      detail: t(pub.roundEndReason === "stall" ? "allout.result.stall" : "allout.result.sub"),
+      detail: pub.roundEndReason === "stall" ? t("allout.result.stall") : null,
     };
   } else if (phase === "ended") {
     status = { title: t("allout.ended") };
@@ -383,19 +375,23 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
   } else if (phase === "play" && pub.colorPendingPlayerId) {
     status = { title: fmt(t("allout.s.colorOf"), { name: nameOf(pub.colorPendingPlayerId) }) };
   } else if (onlyMove === "take") {
-    status = { title: fmt(t("allout.s.noAnswer"), { n: pending }), detail: hint };
+    status = { title: fmt(t("allout.s.noAnswer"), { n: pending }) };
   } else if (onlyMove === "draw") {
-    status = { title: t("allout.s.noPlay"), detail: hint };
+    status = { title: t("allout.s.noPlay") };
   } else if (myTurn && drawn) {
-    status = { title: t("allout.s.drawn"), detail: hint ?? (selected.length > 0 && !setHasDrawn ? t("allout.lock.drawn") : null) };
+    status = { title: t("allout.s.drawn") };
   } else if (myTurn && underAttack) {
-    status = { title: fmt(t("allout.s.attack"), { n: pending }), detail: hint };
+    status = { title: fmt(t("allout.s.attack"), { n: pending }) };
   } else if (myTurn) {
-    status = { title: fmt(t("allout.s.turn"), { need }), detail: hint };
+    status = { title: fmt(t("allout.s.turn"), { need }) };
   } else {
     status = { title: fmt(t("allout.s.turnOf"), { name: turnName }) };
   }
-  if (phase === "play" && !picking) status = { ...status, timerUntil: pub.turnDeadline };
+  // in play the table says it all: whose turn is the lit seat, what can go down
+  // is raised, the clock sits by the pile — the line is for screen readers only
+  // (picking a target keeps it: it carries the [취소])
+  if (phase === "play" && !picking) status = { ...status, quiet: true };
+  const turnUntil = phase === "play" && pub.turnDeadline ? pub.turnDeadline + skew : null;
 
   /* ---------- dock ---------- */
   let dock: ReactNode = null;
@@ -498,6 +494,9 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                   const seat = seats.find((s) => s.id === pos.id);
                   if (!seat) return null;
                   const pickable = candidates.includes(seat.id);
+                  // still holding cards: the count is a little card, not words
+                  const gp = pubOf(seat.id);
+                  const inPlay = gp && !gp.finished && !gp.bankrupt ? gp : null;
                   return (
                     <div
                       className="ao-seat"
@@ -505,14 +504,14 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                       style={{ "--ao-x": pos.x, "--ao-y": pos.y } as CSSProperties}
                     >
                       <StageSeat
-                        seat={seat}
+                        seat={inPlay ? { ...seat, count: undefined } : seat}
                         shape="row"
                         size="sm"
-                        sub={seat.id === nextId ? t("frame.seat.next") : undefined}
                         onPress={picking && !seat.me ? () => onPickTarget(seat.id) : undefined}
                         disabled={picking && !pickable}
                         disabledReason={picking && !pickable ? reasonFor(seat) : undefined}
                       />
+                      {inPlay ? <SeatCards count={inPlay.handCount} label={cardsLabel(inPlay.handCount)} /> : null}
                     </div>
                   );
                 })
@@ -560,6 +559,7 @@ export const AlloutGameScreen = ({ roomState, privateState, currentPlayerId }: G
                 >
                   <DirectionIcon clockwise={pub.direction === 1} />
                 </span>
+                {turnUntil ? <Timer until={turnUntil} /> : null}
               </div>
             </Center>
           </div>
@@ -611,6 +611,14 @@ const DeckPile = ({ count }: { count: number }) => {
     </>
   );
 };
+
+/** A seat's hand count around the table: a little card with the number on it
+    (the word is for screen readers). */
+const SeatCards = ({ count, label }: { count: number; label: string }) => (
+  <span className="ao-seatcards" role="img" aria-label={label}>
+    <span aria-hidden="true">{count}</span>
+  </span>
+);
 
 /** The middle of the table. Around a ring of seats it sits in the centre as it
     is; alone on a phone it shrinks to fit before anything is cut off. */

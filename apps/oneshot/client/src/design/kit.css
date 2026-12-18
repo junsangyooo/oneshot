@@ -203,7 +203,7 @@ button.ui-seat:hover { background: var(--bg-subtle); }
 /* 17+ players: one tight row per seat */
 .ui-seat--compact { gap: var(--space-snug); padding: var(--space-tight); border-color: transparent; background: transparent; }
 .ui-seat--compact .ui-seat__name { font-weight: var(--type-body-style); }
-.ui-seat--compact .ui-seat__status, .ui-seat--compact .ui-chip--me { display: none; }
+.ui-seat--compact .ui-seat__status { display: none; }
 .ui-seat--tile.is-me, .ui-seat--compact.is-me { border-color: var(--me-default); background: var(--bg-raised); }
 .ui-seat--compact .ui-seat__flag, .ui-seat--compact .ui-seat__off { position: static; order: 3; border: 0; background: transparent; }
 .ui-seat--compact .ui-seat__face { display: flex; align-items: center; gap: var(--space-tight); }

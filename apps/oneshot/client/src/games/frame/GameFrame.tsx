@@ -59,6 +59,10 @@ export type FrameStatus = {
   progress?: string | null;
   /** anything else for the end of the line (e.g. a host "skip" chip) */
   end?: ReactNode;
+  /** the stage already says it (whose turn is a lit seat, what can go down is
+      raised): the line is read to screen readers only and takes no room. It
+      shows again when the frame has something to add (a host's wait, a lost link). */
+  quiet?: boolean;
 };
 
 export type FramePlayers = {
@@ -233,7 +237,8 @@ const clock = (seconds: number): string =>
    re-renders every second. */
 const TimerText = ({ until }: { until: number }) => <>{clock(useCountdown(until))}</>;
 
-const Timer = ({ until }: { until: number }) => {
+/** the turn clock chip; `until` is on this device's clock (add `useServerSkew()`) */
+export const Timer = ({ until }: { until: number }) => {
   const urgent = useReached(until - 10_000);
   return (
     <Chip kind="timer" icon="clock" className={cx("gf-timer", urgent && "is-urgent")}>
@@ -242,28 +247,34 @@ const Timer = ({ until }: { until: number }) => {
   );
 };
 
-const StatusLine = ({ status, inline = false }: { status: FrameStatus; inline?: boolean }) => (
-  <div
-    className={cx("gf-status", inline && "gf-status--inline", status.detail && "has-detail")}
-    aria-live="polite"
-  >
-    <div className="gf-status__text">
+const StatusLine = ({ status, inline = false }: { status: FrameStatus; inline?: boolean }) =>
+  status.quiet ? (
+    <div className="sr-only" aria-live="polite">
       <p className="gf-status__title">{status.title}</p>
       {status.detail ? <p className="gf-status__detail">{status.detail}</p> : null}
     </div>
-    {status.progress || status.timerUntil || status.end ? (
-      <div className="gf-status__end">
-        {status.end}
-        {status.progress ? (
-          <Chip kind="progress" icon="check" className="gf-progress">
-            {status.progress}
-          </Chip>
-        ) : null}
-        {status.timerUntil ? <Timer until={status.timerUntil} /> : null}
+  ) : (
+    <div
+      className={cx("gf-status", inline && "gf-status--inline", status.detail && "has-detail")}
+      aria-live="polite"
+    >
+      <div className="gf-status__text">
+        <p className="gf-status__title">{status.title}</p>
+        {status.detail ? <p className="gf-status__detail">{status.detail}</p> : null}
       </div>
-    ) : null}
-  </div>
-);
+      {status.progress || status.timerUntil || status.end ? (
+        <div className="gf-status__end">
+          {status.end}
+          {status.progress ? (
+            <Chip kind="progress" icon="check" className="gf-progress">
+              {status.progress}
+            </Chip>
+          ) : null}
+          {status.timerUntil ? <Timer until={status.timerUntil} /> : null}
+        </div>
+      ) : null}
+    </div>
+  );
 
 /** A seat the game draws inside its stage (`players.display: "stage"`). Same
     as `Seat`, plus the host's seat menu when the game gives it no press of its
@@ -614,6 +625,7 @@ export const GameFrame = ({
     ? status
     : {
         ...status,
+        quiet: false,
         title:
           waitFor.disconnectedSince != null
             ? fmt(t("hand.wait.off"), { name: waitName })

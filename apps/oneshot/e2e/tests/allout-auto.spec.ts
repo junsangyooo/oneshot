@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame } from "./helpers/room";
+import { closeAll, expectWatching, joinAsSpectator, openGameMenu, openSeats, pickGame, toast } from "./helpers/room";
 
 /* ALL OUT on the game frame. Drives a real 2-player game with attack-hungry
    bots until one player is attacked while holding no response card, then
@@ -154,7 +154,13 @@ test("allout shows the table to both seats and a hand only to its owner", async 
       await expect(page.locator(".gf-seat.is-turn")).toHaveCount(1);
       await expect(page.locator(".gf-seat.is-me")).toHaveCount(1);
     }
-    await expect(page.locator(".gf-seat:not(.is-me)")).toContainText("7장");
+    // the hand count: words on a phone's line, a little card around the table
+    const ring = page.locator(".ao-seat:has(.gf-seat:not(.is-me)) .ao-seatcards");
+    if ((await ring.count()) > 0) {
+      await expect(ring).toHaveAttribute("aria-label", "7장");
+      await expect(ring).toHaveText("7");
+      await expect(page.locator(".ao-seat .gf-seat__sub")).toHaveCount(0); // no "다음 · 7장"
+    } else await expect(page.locator(".gf-seat:not(.is-me)")).toContainText("7장");
   }
 
   // exactly one seat has the turn and therefore the dock; the other only watches
@@ -166,12 +172,18 @@ test("allout shows the table to both seats and a hand only to its owner", async 
   await expect(waiting.locator(".gf-dock")).toHaveCount(0);
   await expect(waiting.locator(".ao-hand button.ao-card")).toHaveCount(0); // not pressable off-turn
 
+  // the table says whose turn it is: no status line, the clock sits by the pile
+  for (const p of [active, waiting]) {
+    await expect(p.locator(".gf-status")).toHaveCount(0);
+    await expect(p.locator(".ao-chips .gf-timer")).toBeVisible();
+  }
+
   // my turn: a card that cannot go down stays low and a tap says why
   const low = active.locator(".ao-hand button.ao-card:not(.is-up)");
   if ((await low.count()) > 0) {
     await low.first().click({ force: true });
     await expect(low.first()).toHaveAttribute("aria-pressed", "false");
-    await expect(active.locator(".gf-status__detail")).toContainText("만 가능");
+    await expect(toast(active)).toContainText("만 가능");
   }
   // hand cards never show less than 44px each
   const lefts = await active.locator(".ao-hand .ao-card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().left));
@@ -246,7 +258,9 @@ test("allout: a late joiner watches the table and sees no hand", async ({ browse
   await expect(watcher.locator(".ao-top")).toHaveAttribute("data-color", /^(red|yellow|blue|green)$/);
   await expect(watcher.locator(".gf-seat")).toHaveCount(2);
   await expect(watcher.locator(".gf-seat.is-turn")).toHaveCount(1);
-  for (const seat of await watcher.locator(".gf-seat").all()) await expect(seat).toContainText("7장");
+  const counts = watcher.locator(".ao-seatcards");
+  if ((await counts.count()) > 0) for (const c of await counts.all()) await expect(c).toHaveAttribute("aria-label", "7장");
+  else for (const seat of await watcher.locator(".gf-seat").all()) await expect(seat).toContainText("7장");
   // SECRET ISOLATION: no hand, and none of the players' card ids anywhere in the page
   await expect(watcher.locator(".ao-hand .ao-card")).toHaveCount(0);
   const leaked = await watcher.evaluate(
